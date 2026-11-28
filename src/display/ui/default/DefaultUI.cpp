@@ -3,6 +3,9 @@
 
 #include <WiFi.h>
 #include <display/core/AutoTuning.h>
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+#include <display/core/OnBoardOptimizationMode.h>
+#endif
 #include <display/core/Controller.h>
 #include <display/core/ProfileImage.h>
 #include <display/core/process/BrewProcess.h>
@@ -325,6 +328,23 @@ static void autoTuningLocalChanged(lv_event_t *event) {
     auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
     ui->setAutoTuningLocalOptimization(lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED));
 }
+
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+static void autoTuningLiveAssistChanged(lv_event_t *event) {
+    auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
+    ui->setAutoTuningLiveAssist(lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED));
+}
+
+static void autoTuningTargetChanged(lv_event_t *event) {
+    auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
+    ui->setAutoTuningTargetFromIndex(lv_dropdown_get_selected(lv_event_get_target(event)));
+}
+
+static void recipeDomainShadowLogChanged(lv_event_t *event) {
+    auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
+    ui->setAutoTuningShadowLogging(lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED));
+}
+#endif
 
 static void autoTuningCommunityChanged(lv_event_t *event) {
     auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
@@ -865,15 +885,17 @@ void DefaultUI::showAutoTuningSettings() {
     lv_obj_set_style_pad_all(body, 0, 0);
     lv_obj_set_style_pad_bottom(body, 18, 0);
 
-    createAutoTuningLabel(body, "Auto Tuning", 4, 10, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
+    lv_coord_t y = 3;
+    createAutoTuningLabel(body, "Auto Tuning", 4, y + 7, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
     autoTuningEnabledSwitch = lv_switch_create(body);
-    lv_obj_set_pos(autoTuningEnabledSwitch, bodyWidth - 66, 3);
+    lv_obj_set_pos(autoTuningEnabledSwitch, bodyWidth - 66, y);
     lv_obj_set_size(autoTuningEnabledSwitch, 58, 32);
     lv_obj_add_event_cb(autoTuningEnabledSwitch, autoTuningEnabledChanged, LV_EVENT_VALUE_CHANGED, this);
+    y += 49;
 
-    createAutoTuningLabel(body, "Provider", 4, 62, 116, &lv_font_montserrat_16, themeColor(0));
+    createAutoTuningLabel(body, "Provider", 4, y + 10, 116, &lv_font_montserrat_16, themeColor(0));
     autoTuningProviderDropdown = lv_dropdown_create(body);
-    lv_obj_set_pos(autoTuningProviderDropdown, 124, 52);
+    lv_obj_set_pos(autoTuningProviderDropdown, 124, y);
     lv_obj_set_size(autoTuningProviderDropdown, bodyWidth - 132, 40);
     lv_dropdown_set_options(autoTuningProviderDropdown, "Off-board\nOn-board");
     lv_obj_set_style_bg_color(autoTuningProviderDropdown, themeColor(1), 0);
@@ -881,28 +903,53 @@ void DefaultUI::showAutoTuningSettings() {
     lv_obj_set_style_border_color(autoTuningProviderDropdown, themeColor(0), 0);
     lv_obj_set_style_radius(autoTuningProviderDropdown, 8, 0);
     lv_obj_add_event_cb(autoTuningProviderDropdown, autoTuningProviderChanged, LV_EVENT_VALUE_CHANGED, this);
+    y += 55;
 
-    createAutoTuningLabel(body, "Local optimization", 4, 116, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
+    createAutoTuningLabel(body, "Dial-In", 4, y + 9, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
     autoTuningLocalSwitch = lv_switch_create(body);
-    lv_obj_set_pos(autoTuningLocalSwitch, bodyWidth - 66, 107);
+    lv_obj_set_pos(autoTuningLocalSwitch, bodyWidth - 66, y);
     lv_obj_set_size(autoTuningLocalSwitch, 58, 32);
     lv_obj_add_event_cb(autoTuningLocalSwitch, autoTuningLocalChanged, LV_EVENT_VALUE_CHANGED, this);
+    y += 50;
 
-    createAutoTuningLabel(body, "Community upload", 4, 166, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    createAutoTuningLabel(body, "Live Assist", 4, y + 9, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
+    autoTuningLiveAssistSwitch = lv_switch_create(body);
+    lv_obj_set_pos(autoTuningLiveAssistSwitch, bodyWidth - 66, y);
+    lv_obj_set_size(autoTuningLiveAssistSwitch, 58, 32);
+    lv_obj_add_event_cb(autoTuningLiveAssistSwitch, autoTuningLiveAssistChanged, LV_EVENT_VALUE_CHANGED, this);
+    y += 50;
+
+    createAutoTuningLabel(body, "Target", 4, y + 10, 116, &lv_font_montserrat_16, themeColor(0));
+    autoTuningTargetDropdown = lv_dropdown_create(body);
+    lv_obj_set_pos(autoTuningTargetDropdown, 124, y);
+    lv_obj_set_size(autoTuningTargetDropdown, bodyWidth - 132, 40);
+    lv_dropdown_set_options(autoTuningTargetDropdown, "Recipe\nProfile warp\nBoth (6D)");
+    lv_obj_set_style_bg_color(autoTuningTargetDropdown, themeColor(1), 0);
+    lv_obj_set_style_text_color(autoTuningTargetDropdown, themeColor(0), 0);
+    lv_obj_set_style_border_color(autoTuningTargetDropdown, themeColor(0), 0);
+    lv_obj_set_style_radius(autoTuningTargetDropdown, 8, 0);
+    lv_obj_add_event_cb(autoTuningTargetDropdown, autoTuningTargetChanged, LV_EVENT_VALUE_CHANGED, this);
+    y += 54;
+#endif
+
+    createAutoTuningLabel(body, "Community upload", 4, y + 9, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
     autoTuningCommunitySwitch = lv_switch_create(body);
-    lv_obj_set_pos(autoTuningCommunitySwitch, bodyWidth - 66, 157);
+    lv_obj_set_pos(autoTuningCommunitySwitch, bodyWidth - 66, y);
     lv_obj_set_size(autoTuningCommunitySwitch, 58, 32);
     lv_obj_add_event_cb(autoTuningCommunitySwitch, autoTuningCommunityChanged, LV_EVENT_VALUE_CHANGED, this);
+    y += 47;
 
     const AutoTuning::RecipeDomain recipeDomain = controller->getSettings().getRLRecipeDomain();
     autoTuningDoseTarget =
-        createRecipeDomainSpinbox(body, "Dose target (g)", 204, bodyWidth, controller->getSettings().getTargetGrindVolume(),
+        createRecipeDomainSpinbox(body, "Dose target (g)", y, bodyWidth, controller->getSettings().getTargetGrindVolume(),
                                   recipeDomain.doseMinG, recipeDomain.doseMaxG);
     lv_obj_add_event_cb(autoTuningDoseTarget, autoTuningDoseTargetChanged, LV_EVENT_VALUE_CHANGED, this);
+    y += 50;
 
-    createAutoTuningLabel(body, "Taste goal", 4, 266, 116, &lv_font_montserrat_16, themeColor(0));
+    createAutoTuningLabel(body, "Taste goal", 4, y + 12, 116, &lv_font_montserrat_16, themeColor(0));
     autoTuningTasteGoalButton = lv_btn_create(body);
-    lv_obj_set_pos(autoTuningTasteGoalButton, 124, 254);
+    lv_obj_set_pos(autoTuningTasteGoalButton, 124, y);
     lv_obj_set_size(autoTuningTasteGoalButton, bodyWidth - 132, 40);
     lv_obj_set_style_radius(autoTuningTasteGoalButton, 8, 0);
     lv_obj_set_style_bg_color(autoTuningTasteGoalButton, themeColor(0), 0);
@@ -912,10 +959,11 @@ void DefaultUI::showAutoTuningSettings() {
     lv_label_set_long_mode(autoTuningTasteGoalButtonLabel, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_color(autoTuningTasteGoalButtonLabel, themeColor(1), 0);
     lv_obj_center(autoTuningTasteGoalButtonLabel);
+    y += 50;
 
-    createAutoTuningLabel(body, "Optimizer", 4, 316, 116, &lv_font_montserrat_16, themeColor(0));
+    createAutoTuningLabel(body, "Optimizer", 4, y + 12, 116, &lv_font_montserrat_16, themeColor(0));
     autoTuningAdvancedButton = lv_btn_create(body);
-    lv_obj_set_pos(autoTuningAdvancedButton, 124, 304);
+    lv_obj_set_pos(autoTuningAdvancedButton, 124, y);
     lv_obj_set_size(autoTuningAdvancedButton, bodyWidth - 132, 40);
     lv_obj_set_style_radius(autoTuningAdvancedButton, 8, 0);
     lv_obj_set_style_bg_color(autoTuningAdvancedButton, themeColor(0), 0);
@@ -924,32 +972,23 @@ void DefaultUI::showAutoTuningSettings() {
     lv_label_set_text(advancedLabel, "Advanced");
     lv_obj_set_style_text_color(advancedLabel, themeColor(1), 0);
     lv_obj_center(advancedLabel);
+    y += 56;
 
     autoTuningStopButton = lv_btn_create(body);
-    lv_obj_set_pos(autoTuningStopButton, 4, 360);
-    lv_obj_set_size(autoTuningStopButton, bodyWidth - 12, 52);
+    lv_obj_set_pos(autoTuningStopButton, 4, y);
+    lv_obj_set_size(autoTuningStopButton, bodyWidth - 12, 50);
     lv_obj_set_style_bg_color(autoTuningStopButton, themeColor(0), 0);
     lv_obj_add_event_cb(autoTuningStopButton, [](lv_event_t *event) {
         static_cast<DefaultUI *>(lv_event_get_user_data(event))->confirmStopOptimization();
     }, LV_EVENT_CLICKED, this);
     lv_obj_t *stopLabel = lv_label_create(autoTuningStopButton);
-    lv_label_set_text(stopLabel, "Stop & use best shot");
+    lv_label_set_text(stopLabel, "Use best recipe");
     lv_obj_set_style_text_color(stopLabel, themeColor(1), 0);
     lv_obj_center(stopLabel);
-    autoTuningResumeButton = lv_btn_create(body);
-    lv_obj_set_pos(autoTuningResumeButton, 4, 424);
-    lv_obj_set_size(autoTuningResumeButton, bodyWidth - 12, 48);
-    lv_obj_set_style_bg_color(autoTuningResumeButton, themeColor(0), 0);
-    lv_obj_add_event_cb(autoTuningResumeButton, [](lv_event_t *event) {
-        static_cast<DefaultUI *>(lv_event_get_user_data(event))->resumeOptimization();
-    }, LV_EVENT_CLICKED, this);
-    lv_obj_t *resumeLabel = lv_label_create(autoTuningResumeButton);
-    lv_label_set_text(resumeLabel, "Resume exploration");
-    lv_obj_set_style_text_color(resumeLabel, themeColor(1), 0);
-    lv_obj_center(resumeLabel);
+    y += 64;
 
-    autoTuningStatusLabel = createAutoTuningLabel(body, "", 4, 486, bodyWidth - 12, &lv_font_montserrat_16, themeColor(0));
-    autoTuningSummaryLabel = createAutoTuningLabel(body, "", 4, 574, bodyWidth - 12, &lv_font_montserrat_14, themeColor(3));
+    autoTuningStatusLabel = createAutoTuningLabel(body, "", 4, y, bodyWidth - 12, &lv_font_montserrat_16, themeColor(0));
+    autoTuningSummaryLabel = createAutoTuningLabel(body, "", 4, y + 88, bodyWidth - 12, &lv_font_montserrat_14, themeColor(3));
 
     updateAutoTuningSettingsModal();
 }
@@ -969,7 +1008,7 @@ void DefaultUI::confirmStopOptimization() {
     lv_obj_center(card);
     lv_obj_set_style_bg_color(card, themeColor(1), 0);
     lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
-    createAutoTuningLabel(card, "Keep your best recipe?", 8, 8, width - 48, &lv_font_montserrat_20, themeColor(0));
+    createAutoTuningLabel(card, "Use best recipe?", 8, 8, width - 48, &lv_font_montserrat_20, themeColor(0));
     lv_obj_t *body = lv_obj_create(card);
     lv_obj_set_pos(body, 0, 48);
     lv_obj_set_size(body, width - 32, height - 210);
@@ -979,8 +1018,9 @@ void DefaultUI::confirmStopOptimization() {
     String description = String("Bean: ") + controller->getSettings().getRLBeanContextName() +
         "\nProfile: " + controller->getProfileManager()->getSelectedProfile().label +
         "\nGoal: " + AutoTuning::activeTasteGoalSummary(controller->getSettings()) +
-        "\n\nStop exploring and restore the best recorded shot for this profile. "
-        "An unanswered comparison will be discarded. Move the grinder manually to the restored setting.";
+        "\n\nRestore the best recorded recipe and turn Dial-In off. "
+        "Any unanswered comparison will be discarded. Move the grinder manually to the restored setting. "
+        "Live Assist stays as configured.";
     lv_obj_t *label = createAutoTuningLabel(body, description.c_str(), 0, 0, width - 70, &lv_font_montserrat_16, themeColor(0));
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
     for (int choice = 0; choice < 2; ++choice) {
@@ -994,7 +1034,7 @@ void DefaultUI::confirmStopOptimization() {
             static_cast<DefaultUI *>(lv_event_get_user_data(event))->finishStopConfirmation(false);
         }, LV_EVENT_CLICKED, this);
         lv_obj_t *buttonLabel = lv_label_create(button);
-        lv_label_set_text(buttonLabel, choice == 0 ? "Stop & restore best" : "Keep optimizing");
+        lv_label_set_text(buttonLabel, choice == 0 ? "Use best recipe" : "Cancel");
         lv_obj_set_style_text_color(buttonLabel, themeColor(1), 0);
         lv_obj_center(buttonLabel);
     }
@@ -1026,8 +1066,13 @@ void DefaultUI::resumeOptimization() {
 void DefaultUI::closeAutoTuningSettings() {
     if (autoTuningStopConfirmation) lv_obj_del(autoTuningStopConfirmation);
     autoTuningStopConfirmation = nullptr;
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    if (autoTuningLiveAssistConfirmation) lv_obj_del(autoTuningLiveAssistConfirmation);
+    autoTuningLiveAssistConfirmation = nullptr;
+    autoTuningLiveAssistSwitch = nullptr;
+    autoTuningTargetDropdown = nullptr;
+#endif
     autoTuningStopButton = nullptr;
-    autoTuningResumeButton = nullptr;
     autoTuningControlError = "";
     closeTasteGoalSettings();
     closeRecipeDomainSettings();
@@ -1060,11 +1105,13 @@ void DefaultUI::setAutoTuningEnabled(const bool enabled) {
         settings->setRLAutoTuningEnabled(enabled);
         if (!enabled) {
             settings->setRLLocalOptimizationEnabled(false);
+            settings->setRLOptimizationPaused(true);
         }
     });
     if (pluginManager) {
         pluginManager->trigger("settings:changed");
         pluginManager->trigger("rl:settings:changed");
+        pluginManager->trigger("rl:restore:state");
     }
     updateAutoTuningSettingsModal();
     markDirty();
@@ -1088,13 +1135,166 @@ void DefaultUI::setAutoTuningProviderFromIndex(const uint16_t index) {
 void DefaultUI::setAutoTuningLocalOptimization(const bool enabled) {
     Settings &settings = controller->getSettings();
     const bool providerEnabled = AutoTuning::Router(settings.getRLOptimizerConfiguration()).enabled();
-    settings.setRLLocalOptimizationEnabled(providerEnabled && enabled);
+    const bool active = providerEnabled && enabled;
+    settings.batchUpdate([&](Settings *s) {
+        s->setRLLocalOptimizationEnabled(active);
+        s->setRLOptimizationPaused(!active);
+        if (active) {
+            s->setRLRestoreBestStatus("");
+            s->setRLRestoreBestRequestId("");
+        }
+    });
     if (pluginManager) {
+        if (active) {
+            Event resumeEv;
+            resumeEv.id = "rl:optimization:resume-exploration";
+            pluginManager->trigger(resumeEv);
+        }
         pluginManager->trigger("rl:settings:changed");
+        pluginManager->trigger("rl:restore:state");
     }
     updateAutoTuningSettingsModal();
     markDirty();
 }
+
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+void DefaultUI::setAutoTuningLiveAssist(const bool enabled) {
+    if (controller == nullptr) {
+        return;
+    }
+    AutoTuning::OnBoardOptimizerPort *onBoard = controller->getOnBoardOptimizer();
+    if (onBoard == nullptr || !onBoard->ready()) {
+        updateAutoTuningSettingsModal();
+        return;
+    }
+    if (enabled) {
+        if (controller->isActive()) {
+            autoTuningControlError = "Stop brewing before enabling Live Assist";
+            updateAutoTuningSettingsModal();
+            return;
+        }
+        confirmLiveAssistEnable();
+        updateAutoTuningSettingsModal();
+        return;
+    }
+    autoTuningControlError = "";
+    controller->getSettings().setRLOnBoardShadowOnly(true);
+    onBoard->setShadowModeOnly(true);
+    controller->getSettings().save(true);
+    if (pluginManager) {
+        pluginManager->trigger("rl:settings:changed");
+        pluginManager->trigger("rl:restore:state");
+    }
+    updateAutoTuningSettingsModal();
+    markDirty();
+}
+
+void DefaultUI::confirmLiveAssistEnable() {
+    if (autoTuningLiveAssistConfirmation != nullptr) {
+        return;
+    }
+    autoTuningLiveAssistConfirmation = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(autoTuningLiveAssistConfirmation, LV_HOR_RES, LV_VER_RES);
+    lv_obj_set_style_bg_color(autoTuningLiveAssistConfirmation, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(autoTuningLiveAssistConfirmation, LV_OPA_60, 0);
+    lv_obj_clear_flag(autoTuningLiveAssistConfirmation, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *card = lv_obj_create(autoTuningLiveAssistConfirmation);
+    const lv_coord_t width = autoTuningCardWidth();
+    const lv_coord_t height = autoTuningCardHeight();
+    lv_obj_set_size(card, width, height);
+    lv_obj_center(card);
+    lv_obj_set_style_bg_color(card, themeColor(1), 0);
+    lv_obj_clear_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    createAutoTuningLabel(card, "Enable Live Assist?", 8, 8, width - 48, &lv_font_montserrat_20, themeColor(0));
+    lv_obj_t *label = createAutoTuningLabel(
+        card,
+        "Live Assist dynamically adjusts pump pressure/flow at 4 Hz within +/-2.5 bar and +/-1.2 ml/s "
+        "with a 500 ms safety lease.",
+        8, 56, width - 56, &lv_font_montserrat_16, themeColor(0));
+    lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+    for (int choice = 0; choice < 2; ++choice) {
+        lv_obj_t *button = lv_btn_create(card);
+        lv_obj_set_pos(button, 4, height - 152 + choice * 60);
+        lv_obj_set_size(button, width - 48, 52);
+        lv_obj_set_style_bg_color(button, themeColor(0), 0);
+        lv_obj_add_event_cb(button, choice == 0 ? +[](lv_event_t *event) {
+            static_cast<DefaultUI *>(lv_event_get_user_data(event))->finishLiveAssistConfirmation(true);
+        } : +[](lv_event_t *event) {
+            static_cast<DefaultUI *>(lv_event_get_user_data(event))->finishLiveAssistConfirmation(false);
+        }, LV_EVENT_CLICKED, this);
+        lv_obj_t *buttonLabel = lv_label_create(button);
+        lv_label_set_text(buttonLabel, choice == 0 ? "Enable Live Assist" : "Cancel");
+        lv_obj_set_style_text_color(buttonLabel, themeColor(1), 0);
+        lv_obj_center(buttonLabel);
+    }
+}
+
+void DefaultUI::finishLiveAssistConfirmation(const bool confirmed) {
+    if (autoTuningLiveAssistConfirmation != nullptr) {
+        lv_obj_del(autoTuningLiveAssistConfirmation);
+        autoTuningLiveAssistConfirmation = nullptr;
+    }
+    if (confirmed && controller != nullptr) {
+        AutoTuning::OnBoardOptimizerPort *onBoard = controller->getOnBoardOptimizer();
+        if (controller->isActive()) {
+            autoTuningControlError = "Stop brewing before enabling Live Assist";
+        } else if (onBoard != nullptr && onBoard->ready()) {
+            autoTuningControlError = "";
+            controller->getSettings().setRLOnBoardShadowOnly(false);
+            onBoard->setShadowModeOnly(false);
+            controller->getSettings().save(true);
+            if (pluginManager) {
+                pluginManager->trigger("rl:settings:changed");
+                pluginManager->trigger("rl:restore:state");
+            }
+        }
+    }
+    updateAutoTuningSettingsModal();
+    markDirty();
+}
+
+void DefaultUI::setAutoTuningTargetFromIndex(const uint16_t index) {
+    if (controller == nullptr || controller->isActive()) {
+        updateAutoTuningSettingsModal();
+        return;
+    }
+    AutoTuning::OnBoardOptimizerPort *onBoard = controller->getOnBoardOptimizer();
+    if (onBoard == nullptr || !onBoard->ready()) {
+        updateAutoTuningSettingsModal();
+        return;
+    }
+    const OnBoardOpt::ControlMode target =
+        index == 1 ? OnBoardOpt::ControlMode::SplineOnly
+                   : (index == 2 ? OnBoardOpt::ControlMode::Joint6D : OnBoardOpt::ControlMode::RecipeOnly);
+    if (onBoard->setControlMode(static_cast<std::uint8_t>(target))) {
+        controller->getSettings().setRLOnBoardControlMode(OnBoardOpt::controlModeKey(target));
+        controller->getSettings().save(true);
+        if (pluginManager) {
+            pluginManager->trigger("rl:settings:changed");
+            pluginManager->trigger("rl:restore:state");
+        }
+    }
+    updateAutoTuningSettingsModal();
+    markDirty();
+}
+
+void DefaultUI::setAutoTuningShadowLogging(const bool enabled) {
+    if (controller == nullptr) {
+        return;
+    }
+    controller->getSettings().setRLOnBoardShadowLogging(enabled);
+    if (AutoTuning::OnBoardOptimizerPort *onBoard = controller->getOnBoardOptimizer()) {
+        onBoard->setShadowLoggingEnabled(enabled);
+    }
+    controller->getSettings().save(true);
+    if (pluginManager) {
+        pluginManager->trigger("rl:settings:changed");
+        pluginManager->trigger("rl:restore:state");
+    }
+    updateAutoTuningSettingsModal();
+    markDirty();
+}
+#endif
 
 void DefaultUI::setAutoTuningCommunityUpload(const bool enabled) {
     Settings &settings = controller->getSettings();
@@ -1189,6 +1389,14 @@ void DefaultUI::showRecipeDomainSettings() {
     recipeDomainOutputMax =
         createRecipeDomainSpinbox(body, "Output max (g)", 196, bodyWidth, domain.targetOutputMaxG,
                                   AutoTuning::RECIPE_DOMAIN_OUTPUT_MIN_G, AutoTuning::RECIPE_DOMAIN_OUTPUT_MAX_G);
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    createAutoTuningLabel(body, "Shadow logging", 4, 255, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
+    recipeDomainShadowLogSwitch = lv_switch_create(body);
+    lv_obj_set_pos(recipeDomainShadowLogSwitch, bodyWidth - 66, 246);
+    lv_obj_set_size(recipeDomainShadowLogSwitch, 58, 32);
+    setAutoTuningSwitchState(recipeDomainShadowLogSwitch, controller->getSettings().isRLOnBoardShadowLogging(), true);
+    lv_obj_add_event_cb(recipeDomainShadowLogSwitch, recipeDomainShadowLogChanged, LV_EVENT_VALUE_CHANGED, this);
+#endif
 
     recipeDomainStatusLabel =
         createAutoTuningLabel(card, "", 20, cardHeight - 78, cardWidth - 190, &lv_font_montserrat_14, themeColor(3));
@@ -1215,6 +1423,9 @@ void DefaultUI::closeRecipeDomainSettings() {
     recipeDomainOutputMin = nullptr;
     recipeDomainOutputMax = nullptr;
     recipeDomainStatusLabel = nullptr;
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    recipeDomainShadowLogSwitch = nullptr;
+#endif
 }
 
 void DefaultUI::saveRecipeDomainSettings() {
@@ -1495,7 +1706,28 @@ void DefaultUI::updateAutoTuningSettingsModal() {
         if (lv_spinbox_get_value(autoTuningDoseTarget) != value) lv_spinbox_set_value(autoTuningDoseTarget, value);
     }
 
-    setAutoTuningSwitchState(autoTuningLocalSwitch, settings.isRLLocalOptimizationEnabled(), providerEnabled);
+    const bool dialInOn = settings.isRLLocalOptimizationEnabled() && !settings.isRLOptimizationPaused();
+    const bool canEnableDialIn = providerEnabled && (!settings.getRLBeanContextId().isEmpty() || dialInOn);
+    setAutoTuningSwitchState(autoTuningLocalSwitch, dialInOn, canEnableDialIn);
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    const bool onBoardReady = router.useOnBoardOptimizer() && controller->getOnBoardOptimizer() != nullptr &&
+                              controller->getOnBoardOptimizer()->ready();
+    const bool liveAssistOn = onBoardReady && !settings.isRLOnBoardShadowOnly();
+    setAutoTuningSwitchState(autoTuningLiveAssistSwitch, liveAssistOn, onBoardReady && !controller->isActive());
+    if (autoTuningTargetDropdown != nullptr) {
+        const String obMode = settings.getRLOnBoardControlMode();
+        const uint16_t targetIdx = obMode == "spline_only" ? 1 : (obMode == "joint_6d" ? 2 : 0);
+        lv_dropdown_set_selected(autoTuningTargetDropdown, targetIdx);
+        if (onBoardReady && !controller->isActive()) {
+            lv_obj_clear_state(autoTuningTargetDropdown, LV_STATE_DISABLED);
+        } else {
+            lv_obj_add_state(autoTuningTargetDropdown, LV_STATE_DISABLED);
+        }
+    }
+    if (recipeDomainShadowLogSwitch != nullptr) {
+        setAutoTuningSwitchState(recipeDomainShadowLogSwitch, settings.isRLOnBoardShadowLogging(), onBoardReady);
+    }
+#endif
     setAutoTuningSwitchState(autoTuningCommunitySwitch, settings.isRLCommunityUploadEnabled(), true);
     if (autoTuningTasteGoalButtonLabel != nullptr) {
         const String summary = AutoTuning::activeTasteGoalSummary(settings);
@@ -1512,22 +1744,30 @@ void DefaultUI::updateAutoTuningSettingsModal() {
     }
 
     String status = String(autoTuningProviderLabel(mode)) + " - " + router.providerStatus();
-    if (providerEnabled && settings.isRLLocalOptimizationEnabled() && settings.getRLBeanContextId().isEmpty()) {
-        status += "\nSelect a bean context to optimize";
+    if (providerEnabled) {
+        status += String("\nDial-In: ") + (dialInOn ? "On" : "Off");
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+        if (onBoardReady) {
+            status += String(" | Live Assist: ") + (liveAssistOn ? "On" : "Off");
+        }
+#endif
+        if (!dialInOn && settings.getRLBeanContextId().isEmpty()) {
+            status += "\nSelect a bean to enable Dial-In";
+        }
     }
     lv_label_set_text(autoTuningStatusLabel, status.c_str());
 
     const String restoreStatus = settings.getRLRestoreBestStatus();
-    const bool controlsReady = providerEnabled && mode == AutoTuning::PROVIDER_OFF_BOARD &&
+    const bool controlsReady = providerEnabled && router.providerAvailable() &&
         !controller->isActive() && restoreStatus != "pending";
-    for (auto *button : {autoTuningStopButton, autoTuningResumeButton}) {
-        if (controlsReady) lv_obj_clear_state(button, LV_STATE_DISABLED);
-        else lv_obj_add_state(button, LV_STATE_DISABLED);
+    if (autoTuningStopButton != nullptr) {
+        if (controlsReady) lv_obj_clear_state(autoTuningStopButton, LV_STATE_DISABLED);
+        else lv_obj_add_state(autoTuningStopButton, LV_STATE_DISABLED);
     }
     String summary = router.providerSummary();
-    if (restoreStatus == "pending") summary = "Request queued. Waiting for EspressoRL. Keep the machine idle.";
+    if (restoreStatus == "pending") summary = "Restoring best recipe. Keep the machine idle.";
     else if (restoreStatus == "restored") {
-        summary = "Optimization stopped. Best dose and yield restored.";
+        summary = "Best recipe restored and Dial-In turned off.";
         JsonDocument grinders;
         if (!deserializeJson(grinders, settings.getRLGrinderContextsJson())) {
             for (JsonObjectConst grinder : grinders.as<JsonArrayConst>()) {

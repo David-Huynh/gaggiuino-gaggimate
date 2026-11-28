@@ -73,6 +73,13 @@ class DefaultUI {
     void setAutoTuningEnabled(bool enabled);
     void setAutoTuningProviderFromIndex(uint16_t index);
     void setAutoTuningLocalOptimization(bool enabled);
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    void setAutoTuningLiveAssist(bool enabled);
+    void confirmLiveAssistEnable();
+    void finishLiveAssistConfirmation(bool confirmed);
+    void setAutoTuningTargetFromIndex(uint16_t index);
+    void setAutoTuningShadowLogging(bool enabled);
+#endif
     void setAutoTuningCommunityUpload(bool enabled);
     void setAutoTuningDoseTarget(float doseG);
     void showRecipeDomainSettings();
@@ -277,13 +284,18 @@ class DefaultUI {
     lv_obj_t *autoTuningEnabledSwitch = nullptr;
     lv_obj_t *autoTuningProviderDropdown = nullptr;
     lv_obj_t *autoTuningLocalSwitch = nullptr;
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    lv_obj_t *autoTuningLiveAssistSwitch = nullptr;
+    lv_obj_t *autoTuningTargetDropdown = nullptr;
+    lv_obj_t *autoTuningLiveAssistConfirmation = nullptr;
+    lv_obj_t *recipeDomainShadowLogSwitch = nullptr;
+#endif
     lv_obj_t *autoTuningCommunitySwitch = nullptr;
     lv_obj_t *autoTuningDoseTarget = nullptr;
     lv_obj_t *autoTuningTasteGoalButton = nullptr;
     lv_obj_t *autoTuningTasteGoalButtonLabel = nullptr;
     lv_obj_t *autoTuningAdvancedButton = nullptr;
     lv_obj_t *autoTuningStopButton = nullptr;
-    lv_obj_t *autoTuningResumeButton = nullptr;
     lv_obj_t *autoTuningStopConfirmation = nullptr;
     String autoTuningControlError;
     lv_obj_t *autoTuningStatusLabel = nullptr;
