@@ -773,9 +773,16 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
 
     pluginManager->on("rl:restore:state", [this](Event const &) {
         JsonDocument doc;
+        Settings const &settings = controller->getSettings();
+        AutoTuning::Router router(settings.getRLOptimizerConfiguration(), controller->getOptimizerTransport());
         doc["tp"] = "evt:rl:status";
-        doc["rlRestoreBestStatus"] = controller->getSettings().getRLRestoreBestStatus();
-        doc["rlOptimizationPaused"] = controller->getSettings().isRLOptimizationPaused();
+        doc["rlRestoreBestStatus"] = settings.getRLRestoreBestStatus();
+        doc["rlOptimizationPaused"] = settings.isRLOptimizationPaused();
+        doc["rlLocalOptimizationEnabled"] = router.optimizationActive();
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+        doc["rlOnBoardShadowOnly"] = settings.isRLOnBoardShadowOnly();
+        doc["rlOnBoardShadowLogging"] = settings.isRLOnBoardShadowLogging();
+#endif
         broadcastJson(doc);
     });
 
@@ -1000,6 +1007,7 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
         if (event.getInt("onboard_present") > 0) {
             rlOnBoardShadowOnly = event.getInt("onboard_shadow_only") > 0;
+            rlOnBoardShadowLogging = event.getInt("onboard_shadow_logging") > 0;
             const String obMode = event.getString("onboard_control_mode");
             if (!obMode.isEmpty()) {
                 rlOnBoardControlMode = obMode;
@@ -1115,6 +1123,7 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
         doc["rlLocalShotCount"] = rlLocalShotCount;
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
         doc["rlOnBoardShadowOnly"] = settings.isRLOnBoardShadowOnly();
+        doc["rlOnBoardShadowLogging"] = settings.isRLOnBoardShadowLogging();
         doc["rlOnBoardControlMode"] = settings.getRLOnBoardControlMode();
         JsonArray activeSpl = doc["rlOnBoardActiveSpline"].to<JsonArray>();
         activeSpl.add(rlOnBoardSplineEarly);
@@ -2871,8 +2880,20 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
             settings.save(true);
             changed = true;
         } else if (type == "req:rl:local-optimization") {
-            settings.setRLLocalOptimizationEnabled(request["enabled"] | true);
+            const bool enabled = request["enabled"] | true;
+            settings.setRLLocalOptimizationEnabled(enabled);
+            settings.setRLOptimizationPaused(!enabled);
+            if (enabled) {
+                settings.setRLRestoreBestStatus("");
+                settings.setRLRestoreBestRequestId("");
+            }
             settings.save(true);
+            if (enabled && (rlCPBOStoppedByUser || rlCPBOLocallyConverged)) {
+                Event resumeEv;
+                resumeEv.id = "rl:optimization:resume-exploration";
+                pluginManager->trigger(resumeEv);
+            }
+            pluginManager->trigger("rl:restore:state");
             changed = true;
         } else if (type == "req:rl:taste-goal:set") {
             String goalError;
@@ -2970,16 +2991,21 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
             if (event.getInt("control_persisted") <= 0) {
                 response["error"] = event.getString("error");
             } else {
-                response["restore_status"] = "pending";
+                const String st = settings.getRLRestoreBestStatus();
+                response["restore_status"] = st.isEmpty() ? String("pending") : st;
             }
         } else if (type == "req:rl:optimization:pause") {
+            settings.setRLLocalOptimizationEnabled(false);
             settings.setRLOptimizationPaused(true);
             settings.save(true);
+            pluginManager->trigger("rl:restore:state");
             changed = true;
         } else if (type == "req:rl:optimization:resume" && settings.getRLRestoreBestRequestId().isEmpty() && !rlCPBOStoppedByUser) {
             settings.setRLOptimizationPaused(false);
             settings.setRLLocalOptimizationEnabled(true);
+            settings.setRLRestoreBestStatus("");
             settings.save(true);
+            pluginManager->trigger("rl:restore:state");
             changed = true;
         } else if (type == "req:rl:optimization:resume-exploration" || type == "req:rl:optimization:resume") {
             Event event;
@@ -2990,11 +3016,12 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
         } else if (type == "req:rl:onboard:mode") {
             const bool hasShadow = request["shadow_only"].is<bool>();
+            const bool hasShadowLogging = request["shadow_logging"].is<bool>();
             const bool hasControlMode = request["control_mode"].is<const char *>();
             const bool hasResetSpline = request["reset_spline"].is<bool>() && request["reset_spline"].as<bool>();
             AutoTuning::OnBoardOptimizerPort *onBoard = controller->getOnBoardOptimizer();
-            if (!hasShadow && !hasControlMode && !hasResetSpline) {
-                response["error"] = F("shadow_only, control_mode, or reset_spline is required");
+            if (!hasShadow && !hasShadowLogging && !hasControlMode && !hasResetSpline) {
+                response["error"] = F("shadow_only, shadow_logging, control_mode, or reset_spline is required");
             } else if (onBoard == nullptr || !onBoard->ready()) {
                 response["error"] = F("On-board EspressoRL optimizer is not available in this build");
             } else {
@@ -3002,7 +3029,7 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
                 if (hasShadow) {
                     const bool shadowOnly = request["shadow_only"].as<bool>();
                     if (!shadowOnly && controller->isActive()) {
-                        response["error"] = F("Stop brewing before arming live on-board actuation");
+                        response["error"] = F("Stop brewing before enabling Live Assist");
                         ok = false;
                     } else {
                         settings.setRLOnBoardShadowOnly(shadowOnly);
@@ -3010,6 +3037,13 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
                         rlOnBoardShadowOnly = shadowOnly;
                         response["onboard_shadow_only"] = shadowOnly;
                     }
+                }
+                if (ok && hasShadowLogging) {
+                    const bool shadowLogging = request["shadow_logging"].as<bool>();
+                    settings.setRLOnBoardShadowLogging(shadowLogging);
+                    onBoard->setShadowLoggingEnabled(shadowLogging);
+                    rlOnBoardShadowLogging = shadowLogging;
+                    response["onboard_shadow_logging"] = shadowLogging;
                 }
                 if (ok && hasControlMode) {
                     const String modeStr = request["control_mode"].as<String>();
@@ -3049,6 +3083,7 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
                 }
                 if (ok) {
                     settings.save(true);
+                    pluginManager->trigger("rl:restore:state");
                     changed = true;
                 }
             }
@@ -3750,6 +3785,7 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
             obTele = onBoard->runtimeTelemetry();
         } else {
             obTele.shadowModeOnly = settings.isRLOnBoardShadowOnly();
+            obTele.shadowLoggingEnabled = settings.isRLOnBoardShadowLogging();
             OnBoardOpt::ControlMode parsedMode = OnBoardOpt::ControlMode::RecipeOnly;
             OnBoardOpt::parseControlModeKey(settings.getRLOnBoardControlMode().c_str(), parsedMode);
             obTele.controlMode = static_cast<std::uint8_t>(parsedMode);
@@ -3766,6 +3802,7 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
             obTele.priorLoaded = rlOnBoardPriorLoaded;
         }
         doc["rlOnBoardShadowOnly"] = obTele.shadowModeOnly;
+        doc["rlOnBoardShadowLogging"] = obTele.shadowLoggingEnabled;
         doc["rlOnBoardControlMode"] = OnBoardOpt::controlModeKey(OnBoardOpt::controlModeFromByte(obTele.controlMode));
         JsonArray activeSpl = doc["rlOnBoardActiveSpline"].to<JsonArray>();
         activeSpl.add(obTele.activeSplineDelta[0]);

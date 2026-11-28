@@ -8,6 +8,14 @@ import { MODES } from './utils.js';
 import { t } from '@lingui/core/macro';
 import { computeWaterLevel } from '../../utils/waterLevel.js';
 import { brewStartErrorMessage } from '../../utils/brewStartError.js';
+import {
+  LIVE_ASSIST_CONFIRM_MESSAGE,
+  availableAutoTuningModes,
+  modeFlags,
+  needsLiveAssistConfirm,
+  nextAutoTuningMode,
+  resolveAutoTuningMode,
+} from '../../utils/autoTuningModes.js';
 
 const status = computed(() => machine.value.status);
 const capabilities = computed(() => machine.value.capabilities);
@@ -15,7 +23,8 @@ const connected = computed(() => machine.value.connected);
 
 export function useDashboardState() {
   const apiService = useContext(ApiServiceContext);
-  const [localOptimizationEnabled, setLocalOptimizationEnabled] = useState(true);
+  const [dialInEnabled, setDialInEnabled] = useState(false);
+  const [liveAssistEnabled, setLiveAssistEnabled] = useState(false);
   const [sendError, setSendError] = useState('');
   const [flushPending, setFlushPending] = useState(false); // flush requested, status not caught up yet
 
@@ -41,9 +50,25 @@ export function useDashboardState() {
 
   useEffect(() => {
     if (settings?.rlLocalOptimizationEnabled !== undefined) {
-      setLocalOptimizationEnabled(!!settings.rlLocalOptimizationEnabled);
+      setDialInEnabled(!!settings.rlLocalOptimizationEnabled);
     }
-  }, [settings?.rlLocalOptimizationEnabled]);
+    if (settings?.rlOnBoardShadowOnly !== undefined) {
+      setLiveAssistEnabled(settings.rlOnBoardShadowOnly === false);
+    }
+  }, [settings?.rlLocalOptimizationEnabled, settings?.rlOnBoardShadowOnly]);
+
+  useEffect(() => {
+    if (!apiService) return undefined;
+    const listenerId = apiService.on('evt:rl:status', msg => {
+      if (msg?.rlLocalOptimizationEnabled !== undefined) {
+        setDialInEnabled(!!msg.rlLocalOptimizationEnabled);
+      }
+      if (msg?.rlOnBoardShadowOnly !== undefined) {
+        setLiveAssistEnabled(msg.rlOnBoardShadowOnly === false);
+      }
+    });
+    return () => apiService.off('evt:rl:status', listenerId);
+  }, [apiService]);
 
   // ── derived ──────────────────────────────────────────────
   const isActive = !!p?.a;
@@ -138,10 +163,35 @@ export function useDashboardState() {
       tp: isGrinding ? 'req:change-grind-target' : 'req:change-brew-target',
       target,
     });
-  const toggleLocalOptimization = () => {
-    const enabled = !localOptimizationEnabled;
-    setLocalOptimizationEnabled(enabled);
-    apiService.send({ tp: 'req:rl:local-optimization', enabled });
+  const hasOnBoardAutoTuning =
+    settings?.rlProviderMode === 'on_board' && settings?.rlProviderStatus === 'ready';
+  const hasBeanContext = !!settings?.rlBeanContextId;
+  const autoTuningMode = resolveAutoTuningMode({
+    dialInEnabled,
+    liveAssistEnabled,
+    hasOnBoard: hasOnBoardAutoTuning,
+  });
+  const canCycleAutoTuningMode =
+    availableAutoTuningModes({ hasOnBoard: hasOnBoardAutoTuning, hasBeanContext }).length > 1;
+
+  const cycleAutoTuningMode = () => {
+    if (isActive || isStarting || !canCycleAutoTuningMode) return;
+    const nextMode = nextAutoTuningMode(autoTuningMode, {
+      hasOnBoard: hasOnBoardAutoTuning,
+      hasBeanContext,
+    });
+    if (needsLiveAssistConfirm(autoTuningMode, nextMode) && !window.confirm(LIVE_ASSIST_CONFIRM_MESSAGE)) {
+      return;
+    }
+    const nextFlags = modeFlags(nextMode);
+    if (nextFlags.dialInEnabled !== dialInEnabled) {
+      setDialInEnabled(nextFlags.dialInEnabled);
+      apiService.send({ tp: 'req:rl:local-optimization', enabled: nextFlags.dialInEnabled });
+    }
+    if (hasOnBoardAutoTuning && nextFlags.liveAssistEnabled !== liveAssistEnabled) {
+      setLiveAssistEnabled(nextFlags.liveAssistEnabled);
+      apiService.send({ tp: 'req:rl:onboard:mode', shadow_only: !nextFlags.liveAssistEnabled });
+    }
   };
 
   const displayedTarget = displayedTemperatureTarget(
@@ -207,9 +257,9 @@ export function useDashboardState() {
     isSmartGrindEnabled,
     altRelayFunction,
     autoTuningEnabled: !!settings?.rlAutoTuningEnabled,
-    localOptimizationEnabled,
+    autoTuningMode,
+    canCycleAutoTuningMode,
     beanContextName: settings?.rlBeanContextName || '',
-    hasBeanContext: !!settings?.rlBeanContextId,
     // action state
     isFlushing,
     // handlers
@@ -225,6 +275,6 @@ export function useDashboardState() {
     raiseTarget,
     lowerTarget,
     changeTarget,
-    toggleLocalOptimization,
+    cycleAutoTuningMode,
   };
 }

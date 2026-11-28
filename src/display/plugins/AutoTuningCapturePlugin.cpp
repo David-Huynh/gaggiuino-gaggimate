@@ -593,6 +593,22 @@ void AutoTuningCapturePlugin::publishShotProfile() {
         return;
     }
 
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    // When Dial-In (CPBO) is off/paused, still update the on-board hydraulic VFE world model
+    // silently so Live Assist (and shadow logging) tracks bean aging with zero prompts.
+    if (!localDeliveryRequired && controller && !shot.utility && !shot.excludeFromLocalOptimization &&
+        !shotSamples.empty()) {
+        const AutoTuning::Router router(controller->getSettings().getRLOptimizerConfiguration(),
+                                        controller->getOptimizerTransport());
+        AutoTuning::OnBoardOptimizerPort *onBoard =
+            router.useOnBoardOptimizer() ? controller->getOnBoardOptimizer() : nullptr;
+        if (onBoard != nullptr && onBoard->ready() &&
+            (!onBoard->shadowModeOnly() || onBoard->shadowLoggingEnabled())) {
+            onBoard->submitHydraulicShot(shot);
+        }
+    }
+#endif
+
     // ShotHistory snapshots its current history id from this event. The durable
     // replay is written by the record-store worker so filesystem work cannot
     // delay pump shutdown or the next controller command.

@@ -8,7 +8,6 @@ import {
 } from 'preact/hooks';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faGear } from '@fortawesome/free-solid-svg-icons/faGear';
-import { faPause } from '@fortawesome/free-solid-svg-icons/faPause';
 import { faPlay } from '@fortawesome/free-solid-svg-icons/faPlay';
 import { faPlus } from '@fortawesome/free-solid-svg-icons/faPlus';
 import { faSave } from '@fortawesome/free-solid-svg-icons/faSave';
@@ -16,6 +15,7 @@ import { faTrashCan } from '@fortawesome/free-solid-svg-icons/faTrashCan';
 import { Spinner } from '../../components/Spinner.jsx';
 import { computed } from '@preact/signals';
 import { ApiServiceContext, machine } from '../../services/ApiService.js';
+import { LIVE_ASSIST_CONFIRM_MESSAGE } from '../../utils/autoTuningModes.js';
 import { formatGrinderSettingTransition } from '../../utils/grinderRecommendation.js';
 import {
   TASTE_LEVEL_LABELS,
@@ -551,14 +551,17 @@ function runtimeHealth(settings) {
   const providerMode = settings?.rlProviderMode || 'disabled';
   if (providerMode === 'on_board') {
     if (settings?.rlProviderStatus === 'ready') {
-      const liveArmed = settings?.rlOnBoardShadowOnly === false;
+      const liveAssistOn = settings?.rlOnBoardShadowOnly === false;
+      const shadowLogOn = settings?.rlOnBoardShadowLogging !== false;
       return {
-        tone: liveArmed ? 'warning' : 'success',
+        tone: liveAssistOn ? 'warning' : 'success',
         summary:
           settings?.rlRuntimeHealthSummary ||
-          (liveArmed
-            ? 'On-board ESP32-S3 CPBO + Level 1 MPC active (Live Actuation Armed).'
-            : 'On-board ESP32-S3 CPBO + Level 1 MPC active (Shadow Mode).'),
+          (liveAssistOn
+            ? 'On-board ESP32-S3 Live Assist active.'
+            : shadowLogOn
+              ? 'On-board ESP32-S3 ready (Live Assist off, shadow logging on).'
+              : 'On-board ESP32-S3 ready (Live Assist off).'),
       };
     }
     return { tone: 'warning', summary: 'On-board optimization is not enabled in this firmware build.' };
@@ -916,14 +919,31 @@ export function AutoTuning() {
     !recommendation.saved &&
     settings.rlRecommendationMode !== 'restore_best' &&
     PROMPTABLE_RECOMMENDATION_STATUSES.has(recommendation.status || '');
-  const paused = !!settings.rlOptimizationPaused;
-  const localOn = !!settings.rlLocalOptimizationEnabled;
+  const dialInOn = !!settings.rlLocalOptimizationEnabled && !settings.rlOptimizationPaused;
+  const isOnBoardReady =
+    settings.rlProviderMode === 'on_board' && settings.rlProviderStatus === 'ready';
+  const liveAssistOn = isOnBoardReady && settings.rlOnBoardShadowOnly === false;
+  const shadowLoggingOn = settings.rlOnBoardShadowLogging !== false;
   const recipeDomain = settings.rlRecipeDomain || DEFAULT_RECIPE_DOMAIN;
   const doseTarget = optionalNumber(doseTargetDraft);
   const doseTargetValid =
     doseTarget !== undefined &&
     doseTarget >= recipeDomain.doseMinG &&
     doseTarget <= recipeDomain.doseMaxG;
+
+  const toggleDialIn = () => {
+    if (busy || (!dialInOn && !activeBean)) return;
+    run('req:rl:local-optimization', { enabled: !dialInOn });
+  };
+
+  const toggleLiveAssist = () => {
+    if (busy || !isOnBoardReady) return;
+    const enabling = !liveAssistOn;
+    if (enabling && !window.confirm(LIVE_ASSIST_CONFIRM_MESSAGE)) {
+      return;
+    }
+    run('req:rl:onboard:mode', { shadow_only: !enabling });
+  };
 
   const openBeanDrawer = () => {
     setBeanEditName(activeBean?.name || '');
@@ -955,23 +975,22 @@ export function AutoTuning() {
               tone={
                 settings.rlCPBOLocallyConverged
                   ? 'primary'
-                  : paused
-                    ? 'warning'
-                    : localOn
-                      ? 'success'
-                      : 'neutral'
+                  : dialInOn
+                    ? 'success'
+                    : 'neutral'
               }
             >
-              {settings.rlCPBOStoppedByUser
-                ? 'Optimization stopped'
-                : settings.rlCPBOLocallyConverged
-                  ? 'Local optimum found'
-                  : paused
-                    ? 'Paused'
-                    : localOn
-                      ? 'Optimizing'
-                      : 'Observation only'}
+              {settings.rlCPBOLocallyConverged
+                ? 'Dial-In: Converged'
+                : dialInOn
+                  ? 'Dial-In: On'
+                  : 'Dial-In: Off'}
             </StatusPill>
+            {isOnBoardReady && (
+              <StatusPill tone={liveAssistOn ? 'warning' : 'neutral'}>
+                {liveAssistOn ? 'Live Assist: On' : 'Live Assist: Off'}
+              </StatusPill>
+            )}
           </div>
         </div>
         <div className='flex flex-wrap gap-2'>
@@ -984,29 +1003,6 @@ export function AutoTuning() {
             <FontAwesomeIcon icon={faGear} />
             Advanced
           </button>
-          {settings.rlCPBOLocallyConverged || settings.rlCPBOStoppedByUser ? (
-            <button
-              type='button'
-              className='btn btn-primary btn-sm'
-              disabled={busy || !settings.rlCPBOOptimizationRunId}
-              onClick={() => run('req:rl:optimization:resume-exploration')}
-            >
-              <FontAwesomeIcon icon={faPlay} />
-              Resume exploration
-            </button>
-          ) : (
-            <button
-              type='button'
-              className={paused ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
-              disabled={busy}
-              onClick={() =>
-                run(paused ? 'req:rl:optimization:resume' : 'req:rl:optimization:pause')
-              }
-            >
-              <FontAwesomeIcon icon={paused ? faPlay : faPause} />
-              {paused ? 'Resume' : 'Pause'}
-            </button>
-          )}
           <button
             type='button'
             className='btn btn-error btn-outline btn-sm'
@@ -1029,54 +1025,109 @@ export function AutoTuning() {
 
       {error && <div className='alert alert-error text-sm'>{error}</div>}
 
-      <Panel title='Keep your best recipe'>
-        <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
-          <p className='max-w-xl text-sm'>
-            Satisfied with your results? Stop exploring and restore the best recorded shot for this
-            session.
-          </p>
-          <button
-            type='button'
-            className='btn btn-outline h-auto min-h-12 w-full py-3 whitespace-normal sm:w-auto sm:shrink-0'
-            disabled={
-              busy ||
-              !isConnected ||
-              !settings.rlCPBOBestShotId ||
-              settings.rlRestoreBestStatus === 'pending'
-            }
-            onClick={() => setDialog('stop-best')}
-          >
-            {settings.rlRestoreBestStatus === 'failed'
-              ? 'Retry restoring best shot'
-              : 'Stop optimization and use best shot'}
-          </button>
-        </div>
-        {!settings.rlCPBOBestShotId && (
-          <p className='mt-2 text-sm opacity-70'>
-            Available once EspressoRL has a valid shot in this session.
-          </p>
-        )}
-        <div role='status' aria-live='polite' className='mt-3 text-sm'>
-          {settings.rlRestoreBestStatus === 'pending' &&
-            'Request queued. Waiting for EspressoRL to confirm and restore the recipe. Keep the machine idle.'}
-          {settings.rlRestoreBestStatus === 'restored' &&
-            'Optimization stopped. Best dose and yield restored. Move your grinder manually to the setting shown below.'}
-          {settings.rlRestoreBestStatus === 'failed' &&
-            'The best recipe could not be restored. Check your connection, selected profile and recipe limits, then retry. The recipe has not been confirmed restored.'}
-        </div>
-        {settings.rlRestoreBestStatus === 'restored' &&
-          recommendation &&
-          settings.rlRecommendationMode === 'restore_best' && (
-            <p className='bg-base-200 mt-3 rounded-md p-3 text-sm'>
-              <strong>Move grinder: {recommendationGrind(recommendation)}</strong>
-              <br />
-              Dose {formatNumber(recommendation.nextDoseG, 1, 'g')} ? Yield{' '}
-              {formatNumber(recommendation.targetYieldG, 1, 'g')}
+      <div className={`grid grid-cols-1 gap-4 ${isOnBoardReady ? 'lg:grid-cols-2' : ''}`}>
+        <Panel
+          title='Dial-In'
+          subtitle='Between-shot recipe & profile tuning (CPBO)'
+          action={
+            <label className='flex cursor-pointer items-center gap-2 text-sm font-medium'>
+              <span>{dialInOn ? 'On' : 'Off'}</span>
+              <input
+                type='checkbox'
+                className='toggle toggle-primary'
+                checked={dialInOn}
+                disabled={busy || (!dialInOn && !activeBean)}
+                onChange={toggleDialIn}
+                aria-label='Toggle Dial-In between-shot optimization'
+              />
+            </label>
+          }
+        >
+          <div className='space-y-3'>
+            <p className='text-sm opacity-80'>
+              {dialInOn
+                ? 'Active: asks post-shot taste comparisons and proposes next-shot recipe changes.'
+                : activeBean
+                  ? 'Off: current grind, dose, yield, and active profile warp stay static with no taste prompts.'
+                  : 'Select a bean below to enable between-shot Dial-In.'}
             </p>
-          )}
-      </Panel>
+            <div className='flex flex-wrap items-center gap-2'>
+              <button
+                type='button'
+                className='btn btn-outline btn-sm'
+                disabled={
+                  busy ||
+                  !isConnected ||
+                  !settings.rlCPBOBestShotId ||
+                  settings.rlRestoreBestStatus === 'pending'
+                }
+                onClick={() => setDialog('stop-best')}
+              >
+                {settings.rlRestoreBestStatus === 'failed'
+                  ? 'Retry restoring best recipe'
+                  : 'Use best recipe'}
+              </button>
+              {!settings.rlCPBOBestShotId && (
+                <span className='text-xs opacity-65'>
+                  Available once a shot is recorded in this session.
+                </span>
+              )}
+            </div>
+            {settings.rlRestoreBestStatus && (
+              <div role='status' aria-live='polite' className='text-xs opacity-80'>
+                {settings.rlRestoreBestStatus === 'pending' &&
+                  'Restoring best recipe. Keep the machine idle.'}
+                {settings.rlRestoreBestStatus === 'restored' &&
+                  'Best recipe restored and Dial-In turned off. Move your grinder manually to the setting shown below.'}
+                {settings.rlRestoreBestStatus === 'failed' &&
+                  'Could not restore best recipe. Check connection, profile, and limits, then retry.'}
+              </div>
+            )}
+            {settings.rlRestoreBestStatus === 'restored' &&
+              recommendation &&
+              settings.rlRecommendationMode === 'restore_best' && (
+                <p className='bg-base-200 rounded-md p-2.5 text-xs'>
+                  <strong>Move grinder: {recommendationGrind(recommendation)}</strong> · Dose{' '}
+                  {formatNumber(recommendation.nextDoseG, 1, 'g')} · Yield{' '}
+                  {formatNumber(recommendation.targetYieldG, 1, 'g')}
+                </p>
+              )}
+          </div>
+        </Panel>
+
+        {isOnBoardReady && (
+          <Panel
+            title='Live Assist'
+            subtitle='Real-time 4 Hz in-shot stabilization (GP-MPC)'
+            action={
+              <label className='flex cursor-pointer items-center gap-2 text-sm font-medium'>
+                <span>{liveAssistOn ? 'On' : 'Off'}</span>
+                <input
+                  type='checkbox'
+                  className='toggle toggle-warning'
+                  checked={liveAssistOn}
+                  disabled={busy}
+                  onChange={toggleLiveAssist}
+                  aria-label='Toggle Live Assist in-shot stabilization'
+                />
+              </label>
+            }
+          >
+            <div className='space-y-2 text-sm opacity-80'>
+              <p>
+                {liveAssistOn
+                  ? 'On: dynamically adjusts pump pressure/flow at 4 Hz within ±2.5 bar / ±1.2 ml/s (500 ms deadman lease). Works even when Dial-In is off.'
+                  : shadowLoggingOn
+                    ? 'Off: pump follows your profile untouched. Shadow logging is on in the background (configurable in Advanced).'
+                    : 'Off: pump follows your profile untouched (4 Hz controller idle).'}
+              </p>
+            </div>
+          </Panel>
+        )}
+      </div>
+
       {dialog === 'stop-best' && (
-        <Modal title='Stop optimization and use best shot?' onClose={() => setDialog(null)}>
+        <Modal title='Use best recipe and turn Dial-In off?' onClose={() => setDialog(null)}>
           <div className='space-y-4'>
             {error && (
               <div role='alert' className='alert alert-error text-sm'>
@@ -1084,13 +1135,13 @@ export function AutoTuning() {
               </div>
             )}
             <p>
-              Restore the best recorded recipe for {activeBean?.name || 'this bean'}, using the
-              taste goal: {activeTasteGoalSummary}.
+              Restore the best recorded recipe for {activeBean?.name || 'this bean'} (taste goal:{' '}
+              {activeTasteGoalSummary}) and turn Dial-In off.
             </p>
             <p className='text-sm'>
-              Any unanswered comparison will be discarded without rating it. Your newest shot will
-              not automatically become the best. Dose and yield will be restored within your current
-              limits; you must move the grinder yourself.
+              Any unanswered comparison will be discarded. Dose and yield (and any profile warp)
+              will be restored within your limits; move your grinder manually. Live Assist stays as
+              currently configured.
             </p>
             <div className='flex flex-col-reverse gap-2 sm:flex-row sm:justify-end'>
               <button
@@ -1099,7 +1150,7 @@ export function AutoTuning() {
                 disabled={busy}
                 onClick={() => setDialog(null)}
               >
-                Keep optimizing
+                Cancel
               </button>
               <button
                 type='button'
@@ -1109,7 +1160,7 @@ export function AutoTuning() {
                   if (await run('req:rl:optimization:stop-best')) setDialog(null);
                 }}
               >
-                Stop and restore best
+                Use best recipe
               </button>
             </div>
           </div>
@@ -1349,25 +1400,20 @@ export function AutoTuning() {
         </div>
       </Panel>
 
-      {settings.rlProviderMode === 'on_board' && settings.rlProviderStatus === 'ready' && (
+      {isOnBoardReady && (
         <Panel
           title='On-Board Controller (ESP32-S3)'
-          subtitle='Level 1 GP-MPC live safety lease & LittleFS persistence'
-          action={
-            <StatusPill tone={settings.rlOnBoardShadowOnly === false ? 'warning' : 'success'}>
-              {settings.rlOnBoardShadowOnly === false ? 'Live Armed' : 'Shadow Mode (Safe)'}
-            </StatusPill>
-          }
+          subtitle='Dial-In search space, profile warp, and telemetry'
         >
           <div className='space-y-4'>
             <div className='space-y-2'>
               <div className='text-base-content/60 text-xs tracking-wide uppercase'>
-                Optimization target
+                Dial-In target
               </div>
               <div
                 className='join join-vertical sm:join-horizontal w-full'
                 role='radiogroup'
-                aria-label='On-board optimization target'
+                aria-label='On-board Dial-In target'
               >
                 {[
                   ['recipe_only', 'Grind / Dose / Yield'],
@@ -1391,7 +1437,7 @@ export function AutoTuning() {
                         if (
                           (settings.rlOnBoardCpboComparisons ?? 0) > 0 &&
                           !window.confirm(
-                            `Switch optimization target to ${label}? This starts a fresh CPBO run for the new search space while keeping your hydraulic world model.`,
+                            `Switch Dial-In target to ${label}? This starts a fresh CPBO run for the new search space while keeping your hydraulic world model.`,
                           )
                         ) {
                           return;
@@ -1406,10 +1452,10 @@ export function AutoTuning() {
               </div>
               {(settings.rlOnBoardControlMode === 'spline_only' ||
                 settings.rlOnBoardControlMode === 'joint_6d') &&
-                settings.rlOnBoardShadowOnly !== false && (
+                !liveAssistOn && (
                   <div className='alert alert-warning py-2 text-xs'>
-                    Shadow Mode is active — arm Live Mode so the pump applies profile warping during
-                    extraction.
+                    Live Assist is off — turn on Live Assist above so the pump applies profile
+                    warping during extraction.
                   </div>
                 )}
             </div>
@@ -1443,37 +1489,6 @@ export function AutoTuning() {
                 </button>
               </div>
             )}
-
-            <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
-              <p className='max-w-xl text-sm opacity-80'>
-                {settings.rlOnBoardShadowOnly === false
-                  ? 'Live Actuation is ARMED: CEM GP-MPC may adjust pump targets inside the ±2.5 bar / ±1.2 ml/s corridor with a 500 ms deadman lease.'
-                  : 'Shadow Mode evaluates and logs GP-MPC proposals at 4 Hz without actuating pump setpoints.'}
-              </p>
-              <button
-                type='button'
-                className={
-                  settings.rlOnBoardShadowOnly === false
-                    ? 'btn btn-outline btn-sm'
-                    : 'btn btn-warning btn-sm'
-                }
-                disabled={busy}
-                onClick={() => {
-                  const armingLive = settings.rlOnBoardShadowOnly !== false;
-                  if (
-                    armingLive &&
-                    !window.confirm(
-                      'Arm Live On-Board GP-MPC actuation? The controller will dynamically adjust pump pressure/flow within the ±2.5 bar / ±1.2 ml/s safety corridor during extraction.',
-                    )
-                  ) {
-                    return;
-                  }
-                  run('req:rl:onboard:mode', { shadow_only: !armingLive });
-                }}
-              >
-                {settings.rlOnBoardShadowOnly === false ? 'Disarm to Shadow' : 'Arm Live Mode'}
-              </button>
-            </div>
 
             <div className='grid grid-cols-2 gap-3 sm:grid-cols-4'>
               <StatCard
@@ -1536,6 +1551,31 @@ export function AutoTuning() {
           onClose={() => setDrawer(null)}
         >
           <div className='space-y-5'>
+            {isOnBoardReady && (
+              <section className='space-y-2'>
+                <h3 className='text-sm font-semibold tracking-wide uppercase'>Live Assist diagnostics</h3>
+                <label className='bg-base-200/60 flex cursor-pointer items-center justify-between gap-3 rounded-md p-3'>
+                  <div className='space-y-0.5'>
+                    <div className='text-sm font-medium'>Shadow logging while Live Assist is off</div>
+                    <div className='text-xs opacity-70'>
+                      Evaluates and logs 4 Hz GP-MPC predictions and updates the hydraulic model
+                      without changing pump setpoints.
+                    </div>
+                  </div>
+                  <input
+                    type='checkbox'
+                    className='toggle toggle-primary shrink-0'
+                    checked={shadowLoggingOn}
+                    disabled={busy}
+                    onChange={() =>
+                      run('req:rl:onboard:mode', { shadow_logging: !shadowLoggingOn })
+                    }
+                    aria-label='Toggle shadow logging while Live Assist is off'
+                  />
+                </label>
+              </section>
+            )}
+
             <section className='space-y-3'>
               <h3 className='text-sm font-semibold tracking-wide uppercase'>Search policy</h3>
               <div

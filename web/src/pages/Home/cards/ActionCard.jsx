@@ -34,10 +34,10 @@ export function ActionCard({
   raiseTarget,
   lowerTarget,
   autoTuningEnabled,
-  localOptimizationEnabled,
+  autoTuningMode = 'off',
+  canCycleAutoTuningMode = false,
   beanContextName,
-  hasBeanContext,
-  toggleLocalOptimization,
+  cycleAutoTuningMode,
   brewStartError,
   warnings = [],
   systemMessage = '',
@@ -79,9 +79,10 @@ export function ActionCard({
         <div className='col-span-full mb-3 min-w-0'>
           <OptimizationStrip
             beanContextName={beanContextName}
-            enabled={localOptimizationEnabled}
-            hasContext={hasBeanContext}
-            onToggle={toggleLocalOptimization}
+            mode={autoTuningMode}
+            canCycle={canCycleAutoTuningMode}
+            disabled={primaryActive}
+            onCycleMode={cycleAutoTuningMode}
           />
         </div>
       )}
@@ -168,10 +169,10 @@ ActionCard.propTypes = {
   stopFlush: PropTypes.func.isRequired,
   inCard: PropTypes.bool,
   autoTuningEnabled: PropTypes.bool.isRequired,
-  localOptimizationEnabled: PropTypes.bool.isRequired,
+  autoTuningMode: PropTypes.string,
+  canCycleAutoTuningMode: PropTypes.bool,
   beanContextName: PropTypes.string,
-  hasBeanContext: PropTypes.bool.isRequired,
-  toggleLocalOptimization: PropTypes.func.isRequired,
+  cycleAutoTuningMode: PropTypes.func.isRequired,
   brewStartError: PropTypes.string,
   warnings: PropTypes.array,
   systemMessage: PropTypes.string,

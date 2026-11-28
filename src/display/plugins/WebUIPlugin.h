@@ -181,6 +181,7 @@ class WebUIPlugin : public Plugin {
     int rlLocalShotCount = 0;
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     bool rlOnBoardShadowOnly = true;
+    bool rlOnBoardShadowLogging = true;
     String rlOnBoardControlMode = "recipe_only";
     float rlOnBoardSplineEarly = 0.0f;
     float rlOnBoardSplineMid = 0.0f;

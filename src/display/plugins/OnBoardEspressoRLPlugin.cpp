@@ -420,6 +420,7 @@ void OnBoardEspressoRLPlugin::setup(Controller *ctrl, PluginManager *pm) {
     if (controller_ != nullptr) {
         const Settings &s = controller_->getSettings();
         shadowModeOnly_.store(s.isRLOnBoardShadowOnly(), std::memory_order_release);
+        shadowLoggingEnabled_.store(s.isRLOnBoardShadowLogging(), std::memory_order_release);
         OnBoardOpt::ControlMode parsedMode = OnBoardOpt::ControlMode::RecipeOnly;
         OnBoardOpt::parseControlModeKey(s.getRLOnBoardControlMode().c_str(), parsedMode);
         controlMode_.store(static_cast<std::uint8_t>(parsedMode), std::memory_order_release);
@@ -499,6 +500,9 @@ void OnBoardEspressoRLPlugin::setup(Controller *ctrl, PluginManager *pm) {
             event.setInt("decision_persisted", ignoreLatestRecommendation(recId.c_str()) ? 1 : 0);
         }
     });
+
+    pm->on("rl:optimization:stop-best", [this](Event &event) { handleStopBest(event); });
+    pm->on("rl:optimization:resume-exploration", [this](Event &event) { handleResumeExploration(event); });
 
     pm->on("rl:local:reset", [this](Event const &) {
         if (!isOnBoardSelected()) {
@@ -645,6 +649,9 @@ bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted cons
     currentLiveShotId_ = event.shotId;
     shotAppliedSplineDelta_ = {0.0f, 0.0f, 0.0f};
     shotHadLiveActuation_ = false;
+    if (!isLiveMpcEnabled()) {
+        return false;
+    }
 
     bool grindConfirmedPreShot = false;
     if (controller_ != nullptr) {
@@ -696,7 +703,7 @@ bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted cons
 }
 
 bool OnBoardEspressoRLPlugin::onLiveShotSample(AutoTuning::LiveShotSample const &event) {
-    if (!isOnBoardSelected() || !workspace_ || controller_ == nullptr) {
+    if (!isOnBoardSelected() || !isLiveMpcEnabled() || !workspace_ || controller_ == nullptr) {
         return false;
     }
     // Never block the 4 Hz brew loop if the Core-1 worker is finishing a brief cleanup.
@@ -1001,6 +1008,30 @@ AutoTuning::ShotSubmissionResult OnBoardEspressoRLPlugin::submitShot(AutoTuning:
     return {AutoTuning::ShotSubmissionOutcome::Submitted, "queued_on_board"};
 }
 
+bool OnBoardEspressoRLPlugin::submitHydraulicShot(AutoTuning::ShotRecord const &shot) {
+    if (!ready() || !isOnBoardSelected() || shot.utility || shot.excludeFromLocalOptimization || shot.samples.empty()) {
+        return false;
+    }
+    auto workShot = makePsramUnique<PendingShotWork>();
+    workShot->shotId = shot.shotId;
+    workShot->machineId = shot.machineId;
+    workShot->timestamp = shot.timestamp > 0 ? shot.timestamp : EpochTime::now();
+    workShot->relativeGrindSteps = shot.recipe.grinder.relativeStepsFromReference.value_or(0.0f);
+    workShot->hydraulicGrindSteps = canonicalFinerGrindSteps(shot.recipe.grinder);
+    workShot->doseG = shot.measuredDoseG.value_or(shot.recipe.doseTargetG.value_or(18.0f));
+    workShot->targetYieldG = shot.recipe.targetYieldG.value_or(36.0f);
+    workShot->beverageOutG = shot.beverageOutG;
+    workShot->shotTimeS = shot.shotTimeS;
+    workShot->excludeFromOptimization = false;
+    workShot->hydraulicOnly = true;
+    workShot->samples.assign(shot.samples.begin(), shot.samples.end());
+
+    WorkItem item;
+    item.kind = WorkKind::IngestShot;
+    item.shot = std::move(workShot);
+    return enqueueWork(std::move(item));
+}
+
 void OnBoardEspressoRLPlugin::workerTaskEntry(void *arg) {
     static_cast<OnBoardEspressoRLPlugin *>(arg)->workerLoop();
 }
@@ -1076,6 +1107,7 @@ AutoTuning::OnBoardRuntimeTelemetry OnBoardEspressoRLPlugin::runtimeTelemetry() 
     }
     tele.ready = workspaceReady_.load(std::memory_order_acquire);
     tele.shadowModeOnly = shadowModeOnly_.load(std::memory_order_acquire);
+    tele.shadowLoggingEnabled = shadowLoggingEnabled_.load(std::memory_order_acquire);
     tele.controlMode = controlMode_.load(std::memory_order_acquire);
     tele.persistedStateLoaded = persistedStateLoaded_.load(std::memory_order_acquire);
     tele.persistenceAvailable = persistenceAvailable_.load(std::memory_order_acquire);
@@ -1263,6 +1295,193 @@ bool OnBoardEspressoRLPlugin::ignoreLatestRecommendation(const std::string &reco
     persistWork.kind = WorkKind::PersistState;
     enqueueWork(std::move(persistWork));
     return true;
+}
+
+void OnBoardEspressoRLPlugin::handleStopBest(Event &event) {
+    if (!isOnBoardSelected()) {
+        return;
+    }
+    if (!workspace_ || controller_ == nullptr) {
+        event.setInt("control_persisted", 0);
+        event.setString("error", "On-board optimizer is not ready");
+        return;
+    }
+    if (controller_->isActive()) {
+        event.setInt("control_persisted", 0);
+        event.setString("error", "Stop brewing before restoring the best recipe");
+        return;
+    }
+
+    std::string bestShotId;
+    double bestGrindSteps = 0.0;
+    double bestDoseG = 0.0;
+    double bestTargetYieldG = 0.0;
+    std::array<float, 3> bestSplineDelta{0.0f, 0.0f, 0.0f};
+    OnBoardOpt::ControlMode mode = OnBoardOpt::ControlMode::RecipeOnly;
+    std::string runId;
+    std::string beanId;
+    std::string grinderId;
+    std::string profileId;
+    std::string rawHash;
+    AutoTuning::TasteGoal goal = AutoTuning::TasteGoal::balanced();
+    {
+        std::lock_guard<std::mutex> lock(workspaceMutex_);
+        if (!workspace_->hasBestPoint || workspace_->bestPointIndex >= workspace_->points.size()) {
+            event.setInt("control_persisted", 0);
+            event.setString("error", "No recorded best shot is available in this session");
+            return;
+        }
+        const auto &bestPt = workspace_->points[workspace_->bestPointIndex];
+        bestShotId = bestPt.shotId;
+        bestGrindSteps = bestPt.grindSteps;
+        bestDoseG = bestPt.doseG;
+        bestTargetYieldG = bestPt.targetYieldG;
+        bestSplineDelta = bestPt.splineDelta;
+        mode = workspace_->controlMode;
+        runId = workspace_->optimizationRunId;
+        beanId = workspace_->activeBeanContextId;
+        grinderId = workspace_->activeGrinderContextId;
+        profileId = workspace_->activeProfileId;
+        rawHash = workspace_->activeRawProfileHash;
+        goal = workspace_->activeTasteGoal;
+    }
+
+    auto &settings = controller_->getSettings();
+    auto *profiles = controller_->getProfileManager();
+    const AutoTuning::RecipeDomain domain = settings.getRLRecipeDomain();
+    const bool applyRecipe = OnBoardOpt::modeTunesRecipe(mode);
+    const bool applySpline = OnBoardOpt::modeTunesSpline(mode);
+    const std::array<float, 3> restoredSpline =
+        applySpline ? OnBoardOpt::quantizeSplineDelta(bestSplineDelta) : std::array<float, 3>{0.0f, 0.0f, 0.0f};
+
+    if (applySpline && !OnBoardOpt::isValidSplineDelta(restoredSpline)) {
+        event.setInt("control_persisted", 0);
+        event.setString("error", "Best profile warp is outside safety bounds");
+        return;
+    }
+
+    AutoTuning::RecommendationTargets targetCheck;
+    targetCheck.nextDoseG = static_cast<float>(bestDoseG);
+    targetCheck.targetYieldG = static_cast<float>(bestTargetYieldG);
+    targetCheck.targetRatio = static_cast<float>(bestTargetYieldG / std::max(bestDoseG, 0.1));
+    targetCheck.grindDeltaStepsFromCurrent = 0.0f;
+    std::string rejectReason;
+    if (applyRecipe && !AutoTuning::validateRecommendationTargets(targetCheck, domain, rejectReason)) {
+        event.setInt("control_persisted", 0);
+        event.setString("error", rejectReason.c_str());
+        return;
+    }
+
+    if (applyRecipe) {
+        if (!profiles) {
+            event.setInt("control_persisted", 0);
+            event.setString("error", "Profile manager is unavailable");
+            return;
+        }
+        auto profile = makePsramUnique<Profile>(profiles->getSelectedProfile());
+        if (!profileId.empty() && profile->id.c_str() != profileId) {
+            event.setInt("control_persisted", 0);
+            event.setString("error", "Selected profile does not match the best shot");
+            return;
+        }
+        if (targetCheck.nextDoseG > 0.0f) {
+            controller_->setTargetGrindVolume(targetCheck.nextDoseG);
+        }
+        if (targetCheck.targetYieldG > 0.0f) {
+            if (!profile->setFinalVolumetricTarget(targetCheck.targetYieldG) || !profiles->saveProfile(*profile)) {
+                event.setInt("control_persisted", 0);
+                event.setString("error", "Unable to save profile target yield");
+                return;
+            }
+        }
+        settings.setRLRecipeChangedAt(EpochTime::now());
+    }
+
+    const AutoTuning::Timestamp nowSec = std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
+    auto rec = makePsramUnique<AutoTuning::Recommendation>();
+    rec->recommendationId = makeRecommendationId();
+    rec->sourceShotId = bestShotId;
+    rec->installId = "on_board_esp32s3";
+    rec->machineId = machineId();
+    rec->beanContextId = beanId;
+    rec->grinderContextId = grinderId;
+    rec->profileId = profileId;
+    rec->rawProfileHash = rawHash;
+    rec->tasteGoal = goal;
+    rec->createdAt = nowSec;
+    rec->updatedAt = nowSec;
+    rec->mode = AutoTuning::RecommendationMode::RestoreBest;
+    rec->status = AutoTuning::RecommendationStatus::Accepted;
+    rec->reason = "on_board_restore_best";
+    rec->optimizationRunId = runId;
+    rec->comparisonAnchorShotId = bestShotId;
+    rec->comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
+    rec->preferenceFeedbackRequired = false;
+    rec->grindDeltaStepsFromCurrent = 0.0f;
+    rec->projectedRelativeStepFromReference = static_cast<float>(bestGrindSteps);
+    rec->nextDoseG = targetCheck.nextDoseG;
+    rec->targetYieldG = targetCheck.targetYieldG;
+    rec->targetRatio = targetCheck.targetRatio;
+
+    {
+        std::lock_guard<std::mutex> lock(workspaceMutex_);
+        if (workspace_) {
+            if (applySpline) {
+                workspace_->activeSplineDelta = restoredSpline;
+            }
+            workspace_->hasPendingSplineDelta = false;
+            workspace_->pendingSplineDelta = {0.0f, 0.0f, 0.0f};
+            workspace_->pendingSplineRecId.clear();
+            workspace_->latestRecommendation = *rec;
+            workspace_->hasLatestRecommendation = true;
+            workspace_->lastRecommendationId = rec->recommendationId;
+            workspace_->lastRecommendationAt = nowSec;
+        }
+    }
+
+    // Freeze Dial-In (outer CPBO) cleanly while preserving Live Assist (inner 4 Hz GP-MPC).
+    settings.setRLLocalOptimizationEnabled(false);
+    settings.setRLOptimizationPaused(true);
+    settings.setRLRestoreBestStatus("restored");
+    settings.save(true);
+
+    if (pluginManager_ != nullptr) {
+        if (applyRecipe) {
+            pluginManager_->trigger("rl:recipe:changed");
+        }
+        Event recEv;
+        recEv.id = "rl:recommendation:received";
+        recEv.setPayload(*rec);
+        pluginManager_->trigger(recEv);
+        pluginManager_->trigger("rl:restore:state");
+        Event clear;
+        clear.id = "rl:prompts:invalidated";
+        pluginManager_->trigger(clear);
+    }
+
+    WorkItem persistWork;
+    persistWork.kind = WorkKind::PersistState;
+    enqueueWork(std::move(persistWork));
+    event.setInt("control_persisted", 1);
+}
+
+void OnBoardEspressoRLPlugin::handleResumeExploration(Event &event) {
+    if (!isOnBoardSelected() || controller_ == nullptr) {
+        return;
+    }
+    auto &settings = controller_->getSettings();
+    settings.setRLLocalOptimizationEnabled(true);
+    settings.setRLOptimizationPaused(false);
+    settings.setRLRestoreBestStatus("");
+    settings.setRLRestoreBestRequestId("");
+    settings.save(true);
+    if (pluginManager_ != nullptr) {
+        pluginManager_->trigger("rl:restore:state");
+    }
+    WorkItem refresh;
+    refresh.kind = WorkKind::RefreshStatus;
+    enqueueWork(std::move(refresh));
+    event.setInt("control_persisted", 1);
 }
 
 void OnBoardEspressoRLPlugin::loadPersistedState() {
@@ -1647,18 +1866,20 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
 
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
-        if (workspace_->activeContextKey != shot.contextKey) {
-            workspace_->resetContext(shot.contextKey, shot.beanContextId, shot.grinderContextId, shot.profileId,
-                                     shot.profileLabel, shot.rawProfileHash, shot.tasteGoal, currentMode);
-        } else if (workspace_->controlMode != currentMode) {
-            workspace_->resetCpboRunOnly(currentMode);
-        }
+        if (!shot.hydraulicOnly) {
+            if (workspace_->activeContextKey != shot.contextKey) {
+                workspace_->resetContext(shot.contextKey, shot.beanContextId, shot.grinderContextId, shot.profileId,
+                                         shot.profileLabel, shot.rawProfileHash, shot.tasteGoal, currentMode);
+            } else if (workspace_->controlMode != currentMode) {
+                workspace_->resetCpboRunOnly(currentMode);
+            }
 
-        workspace_->lastShotId = shot.shotId;
-        workspace_->lastShotAt = shot.timestamp;
-        workspace_->lastShotTimeS = shot.shotTimeS;
-        workspace_->lastShotBeverageOutG = shot.beverageOutG;
-        workspace_->lastShotTargetYieldG = shot.targetYieldG;
+            workspace_->lastShotId = shot.shotId;
+            workspace_->lastShotAt = shot.timestamp;
+            workspace_->lastShotTimeS = shot.shotTimeS;
+            workspace_->lastShotBeverageOutG = shot.beverageOutG;
+            workspace_->lastShotTargetYieldG = shot.targetYieldG;
+        }
         workspace_->hasLastShotRecipe = true;
         workspace_->lastShotHydraulicGrindSteps = shot.hydraulicGrindSteps;
         workspace_->lastShotDoseG = shot.doseG;
@@ -1707,7 +1928,8 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
         }
 
         // 2. Register recipe / spline point for CPBO and construct a pairwise preference prompt against incumbent anchor.
-        if (!shot.excludeFromOptimization && shot.hasUsableDose && workspace_->findPointByShotId(shot.shotId) < 0) {
+        if (!shot.hydraulicOnly && !shot.excludeFromOptimization && shot.hasUsableDose &&
+            workspace_->findPointByShotId(shot.shotId) < 0) {
             const AutoTuning::RecipeDomain domain = controller_->getSettings().getRLRecipeDomain();
             const double fineness = std::clamp(
                 (static_cast<double>(shot.relativeGrindSteps) + domain.grindRadiusSteps) /
@@ -1849,6 +2071,12 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
                 }
             }
         }
+    }
+
+    if (shot.hydraulicOnly) {
+        savePersistedState();
+        publishStatusEvent();
+        return;
     }
 
     // Emit canonical shot delivery acknowledgement so LocalAutoTuningStore transitions cleanly.
@@ -2294,6 +2522,7 @@ void OnBoardEspressoRLPlugin::publishStatusEvent() {
         return;
     }
     const bool shadow = shadowModeOnly_.load(std::memory_order_acquire);
+    const bool shadowLogging = shadowLoggingEnabled_.load(std::memory_order_acquire);
     const bool persisted = persistenceAvailable_.load(std::memory_order_acquire);
     Event ev;
     ev.id = "rl:status:received";
@@ -2333,13 +2562,15 @@ void OnBoardEspressoRLPlugin::publishStatusEvent() {
         ev.setInt("local_shot_count", workspace_->localShotCount);
         ev.setString("runtime_health_status", "healthy");
         ev.setString("runtime_health_summary",
-                     shadow
-                         ? "On-board ESP32-S3 CPBO + Level 1 MPC active (Shadow Mode)"
-                         : "On-board ESP32-S3 CPBO + Level 1 MPC active (Live Actuation Armed)");
+                     !shadow
+                         ? "On-board ESP32-S3 Live Assist active"
+                         : (shadowLogging ? "On-board ESP32-S3 ready (Live Assist off, shadow logging on)"
+                                          : "On-board ESP32-S3 ready (Live Assist off)"));
         ev.setString("runtime_health_storage_backend", persisted ? "littlefs_psram" : "esp32s3_psram");
         ev.setInt("runtime_health_storage_available", persisted ? 1 : 0);
         ev.setInt("onboard_present", 1);
         ev.setInt("onboard_shadow_only", shadow ? 1 : 0);
+        ev.setInt("onboard_shadow_logging", shadowLogging ? 1 : 0);
         ev.setString("onboard_control_mode", OnBoardOpt::controlModeKey(workspace_->controlMode));
         ev.setFloat("onboard_spline_early", workspace_->activeSplineDelta[0]);
         ev.setFloat("onboard_spline_mid", workspace_->activeSplineDelta[1]);

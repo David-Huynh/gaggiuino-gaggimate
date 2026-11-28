@@ -117,7 +117,7 @@ function statusText(formData) {
   }
   if (formData.rlProviderMode === 'on_board') {
     if (formData.rlProviderStatus === 'ready') {
-      return formData.rlOnBoardShadowOnly === false ? 'On-board (Live)' : 'On-board (Shadow)';
+      return formData.rlOnBoardShadowOnly === false ? 'On-board · Live Assist' : 'On-board';
     }
     return 'Not implemented';
   }

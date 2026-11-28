@@ -27,6 +27,7 @@ const AUTO_TUNING_RUNTIME_FIELDS = [
   'rlCPBOEffectiveComparisonMode',
   'rlLocalShotCount',
   'rlOnBoardShadowOnly',
+  'rlOnBoardShadowLogging',
   'rlOnBoardControlMode',
   'rlOnBoardActiveSpline',
   'rlOnBoardHasPendingSpline',

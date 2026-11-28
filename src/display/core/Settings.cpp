@@ -535,6 +535,8 @@ void Settings::setRLAutoTuningProviderMode(const String &providerMode) {
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
 void Settings::setRLOnBoardShadowOnly(const bool shadowOnly) { rlOnBoardShadowOnly.set(shadowOnly); }
 
+void Settings::setRLOnBoardShadowLogging(const bool enabled) { rlOnBoardShadowLogging.set(enabled); }
+
 void Settings::setRLOnBoardControlMode(const String &controlMode) {
     if (controlMode == "spline_only" || controlMode == "joint_6d") {
         rlOnBoardControlMode.set(controlMode);

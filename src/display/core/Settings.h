@@ -423,6 +423,7 @@ class Settings {
     String getRLAutoTuningProviderMode() const { return rlAutoTuningProviderMode.get(); }
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     bool isRLOnBoardShadowOnly() const { return rlOnBoardShadowOnly.get(); }
+    bool isRLOnBoardShadowLogging() const { return rlOnBoardShadowLogging.get(); }
     String getRLOnBoardControlMode() const { return rlOnBoardControlMode.get(); }
 #endif
     String getRLBeanContextId() const { return rlBeanContextId.get(); }
@@ -555,6 +556,7 @@ class Settings {
     void setRLAutoTuningProviderMode(const String &providerMode);
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     void setRLOnBoardShadowOnly(bool shadowOnly);
+    void setRLOnBoardShadowLogging(bool enabled);
     void setRLOnBoardControlMode(const String &controlMode);
 #endif
     void setRLBeanContextId(const String &contextId);
@@ -756,6 +758,7 @@ class Settings {
     Property<String> rlAutoTuningProviderMode{registry, "rl_provider", "disabled"};
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     Property<bool> rlOnBoardShadowOnly{registry, "rl_ob_shad", true};
+    Property<bool> rlOnBoardShadowLogging{registry, "rl_ob_slog", true};
     Property<String> rlOnBoardControlMode{registry, "rl_ob_mode", "recipe_only"};
 #endif
     Property<String> rlBeanContextId{registry, "rl_ctx_id", ""};

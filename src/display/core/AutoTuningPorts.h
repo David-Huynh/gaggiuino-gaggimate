@@ -64,6 +64,7 @@ class LocalOptimizationStorePort {
 struct OnBoardRuntimeTelemetry {
     bool ready = false;
     bool shadowModeOnly = true;
+    bool shadowLoggingEnabled = true;
     std::uint8_t controlMode = 0; // 0=recipe_only, 1=spline_only, 2=joint_6d
     bool persistedStateLoaded = false;
     bool persistenceAvailable = false;
@@ -98,11 +99,14 @@ class OnBoardOptimizerPort {
     virtual bool ready() const = 0;
     virtual bool shadowModeOnly() const = 0;
     virtual void setShadowModeOnly(bool shadowOnly) = 0;
+    virtual bool shadowLoggingEnabled() const { return true; }
+    virtual void setShadowLoggingEnabled(bool) {}
     virtual std::uint8_t controlMode() const { return 0; }
     virtual bool setControlMode(std::uint8_t) { return false; }
     virtual bool resetActiveSplineDelta() { return false; }
     virtual OnBoardRuntimeTelemetry runtimeTelemetry() const { return OnBoardRuntimeTelemetry{}; }
     virtual ShotSubmissionResult submitShot(ShotRecord const &shot, ShotDeliveryAttempt const &attempt) = 0;
+    virtual bool submitHydraulicShot(ShotRecord const &) { return false; }
     virtual bool onLiveShotStarted(LiveShotStarted const &event) = 0;
     virtual bool onLiveShotSample(LiveShotSample const &event) = 0;
     virtual bool onLiveShotEnded(LiveShotEnded const &event) = 0;

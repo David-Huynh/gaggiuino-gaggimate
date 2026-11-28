@@ -356,6 +356,32 @@ static void test_router_onboard_and_offboard_isolation() {
     TEST_ASSERT_TRUE(offBoardRouter.acceptOffBoardStatus());
     TEST_ASSERT_TRUE(offBoardRouter.acceptOptimizerStatus());
     TEST_ASSERT_TRUE(offBoardRouter.optimizationActive());
+
+    // 3. Dial-In OFF (paused or no bean selected) freezes outer CPBO (optimizationActive == false)
+    //    while keeping on-board provider available for Live Assist / shadow logging.
+    cfg.providerMode = AutoTuning::ProviderMode::OnBoard;
+    cfg.localOptimizationEnabled = false;
+    cfg.optimizationPaused = true;
+    cfg.beanContextSelected = false;
+    AutoTuning::Router assistOnlyRouter(cfg, &fakeTransport);
+    TEST_ASSERT_FALSE(assistOnlyRouter.optimizationActive());
+    TEST_ASSERT_FALSE(assistOnlyRouter.acceptActionableRecommendations());
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    TEST_ASSERT_TRUE(assistOnlyRouter.useOnBoardOptimizer());
+#else
+    TEST_ASSERT_FALSE(assistOnlyRouter.useOnBoardOptimizer());
+#endif
+
+    // 4. Master Auto Tuning disabled turns off BOTH outer CPBO and on-board inner loop.
+    cfg.autoTuningEnabled = false;
+    AutoTuning::Router disabledRouter(cfg, &fakeTransport);
+    TEST_ASSERT_FALSE(disabledRouter.useOnBoardOptimizer());
+    TEST_ASSERT_FALSE(disabledRouter.optimizationActive());
+
+    // 5. OnBoardRuntimeTelemetry defaults: Live Assist OFF (shadowModeOnly=true), shadow logging ON.
+    AutoTuning::OnBoardRuntimeTelemetry defaultTele;
+    TEST_ASSERT_TRUE(defaultTele.shadowModeOnly);
+    TEST_ASSERT_TRUE(defaultTele.shadowLoggingEnabled);
 }
 
 // ---------------------------------------------------------------------------
