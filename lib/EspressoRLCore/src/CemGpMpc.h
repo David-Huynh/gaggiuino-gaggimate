@@ -70,13 +70,14 @@ class CemGpMpcController {
         std::array<float, MAX_MPC_HORIZON> targetQCurve{};
         std::array<float, MAX_MPC_HORIZON> bestPlan{};
         std::array<std::array<float, MAX_MPC_HORIZON>, MAX_CEM_CANDIDATES> clampedPlans{};
-        std::array<double, MAX_CEM_CANDIDATES> costs{};
+        std::array<float, MAX_CEM_CANDIDATES> costs{};
         std::array<std::size_t, MAX_CEM_CANDIDATES> order{};
         std::array<float, MAX_MPC_HORIZON> rawPlan{};
         std::array<float, MAX_MPC_HORIZON> pPlanBuf{};
         std::array<float, MAX_MPC_HORIZON> qPlanBuf{};
         RolloutOutput pred{};
         RolloutScratch rolloutWs{};
+        MpcTickContext tickCtx{};
     };
     Scratch scratch_{};
 

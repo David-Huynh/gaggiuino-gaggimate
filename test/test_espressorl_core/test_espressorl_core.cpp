@@ -1760,6 +1760,291 @@ static void test_onboard_cpbo_pipeline_end_to_end_modes_bounds_and_cancellation(
     TEST_ASSERT_TRUE(out.cancelled && !out.valid);
 }
 
+static void test_fast_vfe_tick_mean_and_qr_cache_exact_parity(void) {
+    // 1. Empty / Shot #1 state: zero-weight short-circuit must return exact 0.0f.
+    FixedBasisVfeNystromGP gp;
+    TEST_ASSERT_FALSE(gp.hasNonZeroWeights());
+    ResidualGpTickContext tickCtx;
+    gp.prepareTickMeanContext(0.0f, 18.0f, tickCtx);
+    TEST_ASSERT_FALSE(tickCtx.active);
+    TEST_ASSERT_EQUAL_UINT32(0u, static_cast<std::uint32_t>(tickCtx.count));
+    TEST_ASSERT_FLOAT_WITHIN(1e-7f, 0.0f, FixedBasisVfeNystromGP::predictMeanFast(22.0f, 8.5f, tickCtx));
+    TEST_ASSERT_FLOAT_WITHIN(1e-7f, 0.0f, gp.predictMean(buildHydraulicFeature(22.0f, 8.5f, 0.0f, 18.0f)));
+
+    // 2. Train with well-separated observations across (V, P, grind, dose) so Pivoted Cholesky expands
+    //    well past the 16-pt scaffold, and verify exact parity between predictMeanFast, predictMean, and predict.
+    std::vector<FeatureVec4> zRows;
+    std::vector<float> yVals;
+    zRows.reserve(128);
+    yVals.reserve(128);
+    for (int i = 0; i < 128; ++i) {
+        const float v = 4.0f + 1.1f * static_cast<float>((i * 7) % 90);
+        const float p = 1.5f + 1.3f * static_cast<float>((i * 3) % 10);
+        const float g = -9.0f + 2.0f * static_cast<float>((i * 5) % 10);
+        const float d = 13.0f + 1.5f * static_cast<float>((i * 11) % 9);
+        zRows.push_back(buildHydraulicFeature(v, p, g, d));
+        yVals.push_back(0.28f * std::sin(0.09f * v) - 0.04f * (p - 6.0f) + 0.06f * g);
+    }
+    gp.refreshFromHistory(zRows.data(), yVals.data(), zRows.size(), 0.25f);
+    TEST_ASSERT_TRUE(gp.hasNonZeroWeights());
+    TEST_ASSERT_TRUE(gp.basisSize() >= 40u && gp.basisSize() <= MAX_NYSTROM_BASIS);
+
+    for (float g : {-1.5f, 0.0f, 2.0f}) {
+        for (float d : {17.5f, 18.5f}) {
+            gp.prepareTickMeanContext(g, d, tickCtx);
+            TEST_ASSERT_TRUE(tickCtx.active);
+            TEST_ASSERT_TRUE(tickCtx.count > 0u);
+            for (float v : {8.0f, 20.0f, 36.0f, 52.0f}) {
+                for (float p : {3.0f, 6.0f, 9.0f}) {
+                    const FeatureVec4 z = buildHydraulicFeature(v, p, g, d);
+                    const float fastMean = FixedBasisVfeNystromGP::predictMeanFast(v, p, tickCtx);
+                    const float refMean = gp.predictMean(z);
+                    float fullMean = 0.0f;
+                    float fullVar = 0.0f;
+                    gp.predict(z, fullMean, fullVar);
+                    TEST_ASSERT_FLOAT_WITHIN(1e-5f, refMean, fastMean);
+                    TEST_ASSERT_FLOAT_WITHIN(2e-4f, fullMean, fastMean);
+                    TEST_ASSERT_TRUE(std::isfinite(fullVar) && fullVar > 0.0f);
+                }
+            }
+        }
+    }
+
+    // 3. Invalid inputs to prepareTickMeanContext safely deactivate context.
+    gp.prepareTickMeanContext(std::numeric_limits<float>::quiet_NaN(), 18.0f, tickCtx);
+    TEST_ASSERT_FALSE(tickCtx.active);
+    TEST_ASSERT_FLOAT_WITHIN(1e-7f, 0.0f, FixedBasisVfeNystromGP::predictMeanFast(20.0f, 8.0f, tickCtx));
+
+    // 4. SquareRootBayesianLinearF32 cached vs uncached solve parity.
+    SquareRootBayesianLinearF32 qr(8, 0.95f);
+    const float phi[8] = {0.4f, -0.2f, 0.7f, 0.1f, -0.5f, 0.3f, 0.2f, -0.1f};
+    qr.updateRow(phi, 0.6f, 2.0f);
+    float mUnsolved = 0.0f, vUnsolved = 0.0f;
+    qr.predict(phi, mUnsolved, vUnsolved);
+    qr.solveWeights();
+    float mSolved = 0.0f, vSolved = 0.0f;
+    qr.predict(phi, mSolved, vSolved);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, vUnsolved, vSolved);
+    TEST_ASSERT_TRUE(std::isfinite(mSolved) && vSolved > 0.0f && vSolved < 1.0f);
+}
+
+static void test_fast_mpc_tick_rollout_parity_bounds_and_invalid_inputs(void) {
+    CombinedHydraulicPredictor pred;
+    std::vector<FeatureVec4> zRows;
+    std::vector<float> yVals;
+    for (int i = 0; i < 80; ++i) {
+        const float v = 6.0f + 0.6f * static_cast<float>(i % 45);
+        const float p = 3.0f + 0.7f * static_cast<float>(i % 9);
+        zRows.push_back(buildHydraulicFeature(v, p, 0.5f, 18.0f));
+        yVals.push_back(0.22f * std::cos(0.08f * v) - 0.03f * (p - 7.0f));
+    }
+    pred.residualGP().refreshFromHistory(zRows.data(), yVals.data(), zRows.size(), 0.30f);
+
+    // Feed live observations so Matérn-3/2 Kalman filter has non-zero offset & rate.
+    pred.resetShot();
+    for (int k = 0; k < 6; ++k) {
+        pred.observeTick(8.5f, 2.1f + 0.15f * static_cast<float>(k), 14.0f + 1.5f * static_cast<float>(k), 0.5f, 18.0f,
+                         true);
+    }
+
+    HydraulicState st;
+    st.elapsedS = 10.0f;
+    st.pressureBar = 8.5f;
+    st.pumpFlowMlS = 2.6f;
+    st.beverageFlowGS = 2.6f;
+    st.waterPumpedMl = 24.0f;
+    st.weightG = 12.0f;
+    st.pumpMode = PumpMode::PRESSURE;
+    st.liveOffset = pred.liveFilter().offset();
+    st.liveRate = pred.liveFilter().rate();
+    st.liveCov00 = pred.liveFilter().cov00();
+    st.liveCov01 = pred.liveFilter().cov01();
+    st.liveCov11 = pred.liveFilter().cov11();
+
+    constexpr std::size_t H = 16;
+    std::array<PumpMode, H> modes{};
+    modes.fill(PumpMode::PRESSURE);
+    std::array<float, H> baseP{}, baseQ{}, candP{};
+    baseP.fill(8.5f);
+    baseQ.fill(0.0f);
+    for (std::size_t i = 0; i < H; ++i) {
+        candP[i] = 8.5f - 2.0f * (static_cast<float>(i) / static_cast<float>(H - 1));
+    }
+
+    MpcTickContext tickCtx;
+    RolloutScratch ws;
+    RolloutOutput exactOut, fastOut;
+    pred.prepareMpcTick(st, modes.data(), baseP.data(), baseQ.data(), H, 0.5f, 18.0f, tickCtx);
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(H), static_cast<std::uint32_t>(tickCtx.steps));
+
+    // Mean trajectory on perturbed candidate must match exact rolloutWithScratch tightly; std envelope stays close.
+    pred.rolloutWithScratch(st, modes.data(), candP.data(), baseQ.data(), H, 0.5f, 18.0f, true, exactOut, ws);
+    pred.rolloutMpcFast(st, modes.data(), candP.data(), baseQ.data(), tickCtx, fastOut, ws);
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(H), static_cast<std::uint32_t>(fastOut.steps));
+    for (std::size_t i = 0; i < H; ++i) {
+        TEST_ASSERT_FLOAT_WITHIN(5e-4f, exactOut.pressureBar[i], fastOut.pressureBar[i]);
+        TEST_ASSERT_FLOAT_WITHIN(5e-4f, exactOut.beverageFlowGS[i], fastOut.beverageFlowGS[i]);
+        TEST_ASSERT_FLOAT_WITHIN(1e-3f, exactOut.weightG[i], fastOut.weightG[i]);
+        TEST_ASSERT_FLOAT_WITHIN(0.08f, exactOut.pressureStdBar[i], fastOut.pressureStdBar[i]);
+        TEST_ASSERT_FLOAT_WITHIN(0.08f, exactOut.beverageFlowStdGS[i], fastOut.beverageFlowStdGS[i]);
+    }
+
+    // Invalid inputs & boundary horizon clamping.
+    MpcTickContext badCtx;
+    pred.prepareMpcTick(st, nullptr, baseP.data(), baseQ.data(), H, 0.5f, 18.0f, badCtx);
+    TEST_ASSERT_EQUAL_UINT32(0u, static_cast<std::uint32_t>(badCtx.steps));
+    pred.prepareMpcTick(st, modes.data(), baseP.data(), baseQ.data(), 0, 0.5f, 18.0f, badCtx);
+    TEST_ASSERT_EQUAL_UINT32(0u, static_cast<std::uint32_t>(badCtx.steps));
+    HydraulicState nanSt = st;
+    nanSt.pressureBar = std::numeric_limits<float>::quiet_NaN();
+    pred.prepareMpcTick(nanSt, modes.data(), baseP.data(), baseQ.data(), H, 0.5f, 18.0f, badCtx);
+    TEST_ASSERT_EQUAL_UINT32(0u, static_cast<std::uint32_t>(badCtx.steps));
+    pred.rolloutMpcFast(st, modes.data(), candP.data(), baseQ.data(), badCtx, fastOut, ws);
+    TEST_ASSERT_EQUAL_UINT32(0u, static_cast<std::uint32_t>(fastOut.steps));
+
+    // End-to-end CEM-MPC with fast tick path still enforces hard corridors and rescues channeling surge.
+    HydraulicControlEnvelope env;
+    CemGpMpcConfig cfg;
+    cfg.horizonSteps = 16;
+    cfg.candidateCount = 24;
+    cfg.cemIterations = 2;
+    CemGpMpcController mpc(pred, env, SplineTrajectoryBasis{3, 1.0f}, cfg);
+    std::array<float, H> refFlow{};
+    refFlow.fill(1.8f);
+    const std::array<float, 3> zeroSpline{0.0f, 0.0f, 0.0f};
+    st.liveOffset = 0.75f; // severe channeling surge
+    st.liveRate = 0.10f;
+    const ControlCommand cmd = mpc.computeCommand(st, modes.data(), baseP.data(), baseQ.data(), refFlow.data(), H,
+                                                  zeroSpline.data(), zeroSpline.size(), 0.5f, 18.0f, 36.0f, true);
+    TEST_ASSERT_FALSE(cmd.fallbackUsed);
+    TEST_ASSERT_TRUE(cmd.pressureTargetBar < baseP[0] - 0.1f);
+    TEST_ASSERT_TRUE(cmd.pressureTargetBar >= baseP[0] - env.maxBasePressureDeltaBar - 1e-4f);
+    TEST_ASSERT_TRUE(cmd.pressureTargetBar <= env.maxPressureBar);
+}
+
+static void test_propose_initial_cpbo_exploration_all_modes_prior_and_bounds(void) {
+    CpboRecipeDomain domain;
+    domain.grindRadiusSteps = 10.0;
+    domain.doseMinG = 14.0;
+    domain.doseMaxG = 22.0;
+    domain.targetOutputMinG = 20.0;
+    domain.targetOutputMaxG = 60.0;
+
+    CpboObservedPoint shot1;
+    TEST_ASSERT_TRUE(buildCpboObservedPoint(OnBoardOpt::ControlMode::RecipeOnly, domain, 0.0, 18.0, 36.0, 36.2,
+                                            {0.0f, 0.0f, 0.0f}, shot1));
+
+    // 1. RecipeOnly without prior (higher_is_finer) -> gentle +1.0 step finer probe, no spline.
+    InitialCpboExplorationInput in;
+    in.mode = OnBoardOpt::ControlMode::RecipeOnly;
+    in.domain = domain;
+    in.baselinePoint = shot1;
+    in.higherIsCoarser = false;
+    InitialCpboExplorationResult out;
+    TEST_ASSERT_TRUE(proposeInitialCpboExploration(in, out));
+    TEST_ASSERT_TRUE(out.valid);
+    TEST_ASSERT_FALSE(out.usedCommunityPrior);
+    TEST_ASSERT_FALSE(out.hasSplineDelta);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.0, out.nextGrindRel);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.0, out.nextGrindDeltaFromBaseline);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 18.0, out.nextDoseG);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 36.0, out.nextYieldG);
+
+    // 2. RecipeOnly with higher_is_coarser -> gentle -1.0 step (finer direction on dial).
+    in.higherIsCoarser = true;
+    TEST_ASSERT_TRUE(proposeInitialCpboExploration(in, out));
+    TEST_ASSERT_TRUE(out.valid);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, -1.0, out.nextGrindRel);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, -1.0, out.nextGrindDeltaFromBaseline);
+
+    // 3. Domain-edge boundary: baseline already at +10.0 finer edge -> steps coarser (+9.0) inside domain.
+    CpboObservedPoint edgeShot;
+    TEST_ASSERT_TRUE(buildCpboObservedPoint(OnBoardOpt::ControlMode::RecipeOnly, domain, 10.0, 18.0, 36.0, 36.0,
+                                            {0.0f, 0.0f, 0.0f}, edgeShot));
+    in.higherIsCoarser = false;
+    in.baselinePoint = edgeShot;
+    TEST_ASSERT_TRUE(proposeInitialCpboExploration(in, out));
+    TEST_ASSERT_TRUE(out.valid);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 9.0, out.nextGrindRel);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, -1.0, out.nextGrindDeltaFromBaseline);
+    TEST_ASSERT_TRUE(out.nextGrindRel >= -domain.grindRadiusSteps && out.nextGrindRel <= domain.grindRadiusSteps);
+
+    // 4. SplineOnly without prior -> locks recipe to baseline and emits INITIAL_EXPLORATION_SPLINE_GS.
+    in.mode = OnBoardOpt::ControlMode::SplineOnly;
+    in.baselinePoint = shot1;
+    TEST_ASSERT_TRUE(proposeInitialCpboExploration(in, out));
+    TEST_ASSERT_TRUE(out.valid && out.hasSplineDelta);
+    TEST_ASSERT_FALSE(out.usedCommunityPrior);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.0, out.nextGrindDeltaFromBaseline);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, OnBoardOpt::INITIAL_EXPLORATION_SPLINE_GS[0], out.nextSplineDelta[0]);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, OnBoardOpt::INITIAL_EXPLORATION_SPLINE_GS[1], out.nextSplineDelta[1]);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, OnBoardOpt::INITIAL_EXPLORATION_SPLINE_GS[2], out.nextSplineDelta[2]);
+    TEST_ASSERT_TRUE(OnBoardOpt::isValidSplineDelta(out.nextSplineDelta));
+
+    // 5. Joint6D without prior -> emits both gentle recipe probe and bounded spline warp.
+    in.mode = OnBoardOpt::ControlMode::Joint6D;
+    TEST_ASSERT_TRUE(proposeInitialCpboExploration(in, out));
+    TEST_ASSERT_TRUE(out.valid && out.hasSplineDelta);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.0, out.nextGrindDeltaFromBaseline);
+    TEST_ASSERT_TRUE(OnBoardOpt::isValidSplineDelta(out.nextSplineDelta));
+
+    // 6. ETP1 community prior gate: unapproved prior ignored; approved prior steers selection across all 3 modes.
+    CombinedHydraulicPredictor pred;
+    TrajectoryTastePrior prior;
+    prior.valid = true;
+    prior.approved = false; // unapproved must be ignored!
+    prior.decayComparisons = 4.0f;
+    prior.featureMean.fill(0.0f);
+    prior.featureScale.fill(1.0f);
+    prior.bucketCount = 1u;
+    prior.buckets[0].goalHash = 0ULL;
+    prior.buckets[0].priorScale = 0.35f;
+    prior.buckets[0].confidence = 0.85f;
+    prior.buckets[0].linearWeights[0] = 2.0f; // favor higher yield / ratio
+
+    in.mode = OnBoardOpt::ControlMode::RecipeOnly;
+    in.communityPrior = &prior;
+    in.hydraulicPredictor = &pred;
+    TEST_ASSERT_TRUE(proposeInitialCpboExploration(in, out));
+    TEST_ASSERT_FALSE(out.usedCommunityPrior);
+
+    prior.approved = true;
+    TEST_ASSERT_TRUE(proposeInitialCpboExploration(in, out));
+    TEST_ASSERT_TRUE(out.valid && out.usedCommunityPrior);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.55, out.confidence);
+    TEST_ASSERT_TRUE(out.nextGrindRel >= -domain.grindRadiusSteps && out.nextGrindRel <= domain.grindRadiusSteps);
+    TEST_ASSERT_TRUE(out.nextYieldG >= domain.targetOutputMinG && out.nextYieldG <= domain.targetOutputMaxG);
+
+    in.mode = OnBoardOpt::ControlMode::SplineOnly;
+    TEST_ASSERT_TRUE(proposeInitialCpboExploration(in, out));
+    TEST_ASSERT_TRUE(out.valid && out.usedCommunityPrior && out.hasSplineDelta);
+    TEST_ASSERT_TRUE(OnBoardOpt::isValidSplineDelta(out.nextSplineDelta));
+
+    in.mode = OnBoardOpt::ControlMode::Joint6D;
+    TEST_ASSERT_TRUE(proposeInitialCpboExploration(in, out));
+    TEST_ASSERT_TRUE(out.valid && out.usedCommunityPrior && out.hasSplineDelta);
+    TEST_ASSERT_TRUE(OnBoardOpt::isValidSplineDelta(out.nextSplineDelta));
+
+    // 7. Zero-trust rejection of invalid inputs & out-of-envelope baseline jumps.
+    InitialCpboExplorationInput bad = in;
+    bad.domain.doseMaxG = bad.domain.doseMinG;
+    TEST_ASSERT_FALSE(proposeInitialCpboExploration(bad, out));
+    TEST_ASSERT_FALSE(out.valid);
+
+    bad = in;
+    bad.baselinePoint.grindSteps = std::numeric_limits<double>::quiet_NaN();
+    TEST_ASSERT_FALSE(proposeInitialCpboExploration(bad, out));
+
+    bad = in;
+    bad.baselinePoint.doseG = 0.0;
+    TEST_ASSERT_FALSE(proposeInitialCpboExploration(bad, out));
+
+    bad = in;
+    bad.mode = OnBoardOpt::ControlMode::RecipeOnly;
+    bad.baselinePoint.grindSteps = 45.0; // would require >20 step jump to enter [-10, +10]
+    TEST_ASSERT_FALSE(proposeInitialCpboExploration(bad, out));
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -1801,5 +2086,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_taste_goal_canonical_fingerprint_and_bucket_hash_python_parity);
     RUN_TEST(test_hydraulic_residual_extraction_filtering_and_bounds);
     RUN_TEST(test_onboard_cpbo_pipeline_end_to_end_modes_bounds_and_cancellation);
+    RUN_TEST(test_fast_vfe_tick_mean_and_qr_cache_exact_parity);
+    RUN_TEST(test_fast_mpc_tick_rollout_parity_bounds_and_invalid_inputs);
+    RUN_TEST(test_propose_initial_cpbo_exploration_all_modes_prior_and_bounds);
     return UNITY_END();
 }

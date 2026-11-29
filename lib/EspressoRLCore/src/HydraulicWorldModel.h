@@ -86,12 +86,28 @@ class SquareRootBayesianLinearF32 {
   private:
     std::size_t dim_ = 0;
     float forgetting_ = 0.95f;
+    bool solveCacheValid_ = true;
     std::array<float, MAX_NYSTROM_BASIS * MAX_NYSTROM_BASIS> rMat_{};
+    std::array<float, MAX_NYSTROM_BASIS * MAX_NYSTROM_BASIS> rTransposed_{};
+    std::array<float, MAX_NYSTROM_BASIS> invDiag_{};
     std::array<float, MAX_NYSTROM_BASIS> rhs_{};
     std::array<float, MAX_NYSTROM_BASIS> muW_{};
 
+    void rebuildSolveCache();
     float &rAt(std::size_t row, std::size_t col) { return rMat_[row * MAX_NYSTROM_BASIS + col]; }
     float rAt(std::size_t row, std::size_t col) const { return rMat_[row * MAX_NYSTROM_BASIS + col]; }
+};
+
+/// Tick-invariant pre-factored 2D (V, P) kernel context for exact zero-division predictMeanFast().
+/// Kept inside caller-owned scratch (PSRAM on ESP32-S3) so hot MPC rollouts stay stack-free.
+struct ResidualGpTickContext {
+    std::size_t count = 0;
+    bool active = false;
+    float invLenV = 0.0f;
+    float invLenP = 0.0f;
+    std::array<float, MAX_NYSTROM_BASIS> scaledAnchorV{};
+    std::array<float, MAX_NYSTROM_BASIS> scaledAnchorP{};
+    std::array<float, MAX_NYSTROM_BASIS> effWeight{};
 };
 
 /// Cross-shot Fixed-Basis VFE Nyström GP with coarse (V, P) scaffold + Pivoted Cholesky.
@@ -103,11 +119,16 @@ class FixedBasisVfeNystromGP {
 
     void reset();
     std::size_t basisSize() const { return anchorCount_; }
+    bool hasNonZeroWeights() const { return hasNonZeroWeights_; }
     std::uint32_t choleskyFallbackCount() const { return choleskyFallbacks_; }
 
     void predict(const FeatureVec4 &z, float &outMean, float &outVar) const;
     /// Fast exact O(M) posterior mean prediction using precomputed L_MM^{-T} * mu_w (zero stack buffers).
     float predictMean(const FeatureVec4 &z) const;
+    /// Pre-factor tick-invariant (grind, dose) RBF weights once per MPC tick for exact 2D (V, P) mean queries.
+    void prepareTickMeanContext(float relativeGrindSteps, float doseInG, ResidualGpTickContext &ctx) const;
+    /// Exact O(M_active) posterior mean evaluation using tick-invariant context (zero float divisions).
+    static float predictMeanFast(float waterPumpedMl, float pressureBar, const ResidualGpTickContext &ctx);
     float novelty(const FeatureVec4 &z) const;
 
     /// Fast float32 QR update from one completed shot (keeps existing anchors).
@@ -118,7 +139,9 @@ class FixedBasisVfeNystromGP {
 
   private:
     ResidualGPConfig cfg_{};
+    std::array<float, HYDRAULIC_FEATURE_DIM> invLen_{};
     std::size_t anchorCount_ = 0;
+    bool hasNonZeroWeights_ = false;
     std::uint32_t choleskyFallbacks_ = 0;
     std::array<FeatureVec4, MAX_NYSTROM_BASIS> anchors_{};
     std::array<float, MAX_NYSTROM_BASIS * MAX_NYSTROM_BASIS> lMmInv_{};
@@ -186,6 +209,25 @@ struct RolloutScratch {
     std::array<float, MAX_MPC_HORIZON> wLo{};
 };
 
+/// Tick-invariant precomputed MPC rollout context (Kalman forecast, base-horizon GP variance,
+/// pre-factored 2D GP mean kernel weights, and physics reciprocals). Caller-owned in PSRAM.
+struct MpcTickContext {
+    std::size_t steps = 0;
+    float mPhys = 0.0f;
+    float invEta = 1.25f;
+    float invPressureTrackTau = 1.0f / 0.35f;
+    float invComplianceVfill = 1.0f / 4.0f;
+    float dtSub = 0.125f;
+    float flowStepAlpha = 0.375f;
+    float pObsVar = 0.0f;
+    float qObsVar = 0.0f;
+    float wStepVar = 0.0f;
+    ResidualGpTickContext gpMeanCtx{};
+    std::array<float, MAX_MPC_HORIZON> liveOffsets{};
+    std::array<float, MAX_MPC_HORIZON> totalEllStd{};
+    std::array<float, MAX_MPC_HORIZON> meanG{};
+};
+
 /// Unified gray-box predictor combining f_phys + VFE Nyström g_past + Matérn-3/2 delta_live.
 class CombinedHydraulicPredictor {
   public:
@@ -211,6 +253,18 @@ class CombinedHydraulicPredictor {
                             const float *flowTargets, std::size_t horizonSteps, float relativeGrindSteps,
                             float doseInG, bool propagateUncertainty, RolloutOutput &out,
                             RolloutScratch &scratch) const;
+
+    /// Precompute tick-invariant Kalman forecast, exact base-trajectory GP variance gVarBase[0..h-1],
+    /// and 2D factored GP mean context once per 4 Hz CEM-MPC tick.
+    void prepareMpcTick(const HydraulicState &state, const PumpMode *baseModes, const float *basePressureTargets,
+                        const float *baseFlowTargets, std::size_t horizonSteps, float relativeGrindSteps, float doseInG,
+                        MpcTickContext &ctx) const;
+
+    /// Fast candidate rollout reusing tick-invariant Kalman forecast, base-horizon GP variance,
+    /// and nominal-path gMean across +/-1 sigma uncertainty trajectories (zero O(M^2) solves).
+    void rolloutMpcFast(const HydraulicState &state, const PumpMode *modes, const float *pressureTargets,
+                        const float *flowTargets, MpcTickContext &ctx, RolloutOutput &out,
+                        RolloutScratch &scratch) const;
 
     /// Compute the profile's own physics-induced nominal beverage-flow trajectory by rolling out
     /// the unmodified base profile with zero dynamic disturbance (liveRate = 0, liveOffset = baselineOffset).
@@ -243,6 +297,9 @@ class CombinedHydraulicPredictor {
                            const float *flowTargets, std::size_t horizonSteps, float relativeGrindSteps, float doseInG,
                            const float *liveOffsets, const float *liveStds, float sigmaShift, float *outP, float *outQ,
                            float *outW) const;
+    void integrateMpcPath(const HydraulicState &state, const PumpMode *modes, const float *pressureTargets,
+                          const float *flowTargets, const MpcTickContext &ctx, float sigmaShift, float *outMeanG,
+                          float *outP, float *outQ, float *outW) const;
 };
 
 } // namespace EspressoRL

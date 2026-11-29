@@ -415,4 +415,186 @@ bool runOnBoardCpboStep(const CpboStepInput &in, CpboStepResult &out, YieldCallb
     return true;
 }
 
+bool proposeInitialCpboExploration(const InitialCpboExplorationInput &in, InitialCpboExplorationResult &out) {
+    out = InitialCpboExplorationResult{};
+    if (!isValidDomain(in.domain) || !std::isfinite(in.baselinePoint.grindSteps) ||
+        !std::isfinite(in.baselinePoint.doseG) || in.baselinePoint.doseG <= 0.0 ||
+        !std::isfinite(in.baselinePoint.targetYieldG) || in.baselinePoint.targetYieldG <= 0.0) {
+        return false;
+    }
+
+    constexpr double MAX_GRIND_DELTA_STEPS = 20.0;
+    const double baseGrind = quantizeStep(in.baselinePoint.grindSteps, -in.domain.grindRadiusSteps,
+                                          in.domain.grindRadiusSteps, in.domain.grindResolutionSteps);
+    const double baseDose =
+        quantizeStep(in.baselinePoint.doseG, in.domain.doseMinG, in.domain.doseMaxG, in.domain.doseResolutionG);
+    const double baseYield = quantizeStep(in.baselinePoint.targetYieldG, in.domain.targetOutputMinG,
+                                          in.domain.targetOutputMaxG, in.domain.yieldResolutionG);
+
+    const float peakP =
+        (std::isfinite(in.basePeakPressureBar) && in.basePeakPressureBar >= 1.5f) ? in.basePeakPressureBar : 8.5f;
+    const float tailP =
+        (std::isfinite(in.baseTailPressureBar) && in.baseTailPressureBar >= 1.0f) ? in.baseTailPressureBar : 5.5f;
+    const float tempC = (std::isfinite(in.baseTemperatureC) && in.baseTemperatureC >= 60.0f &&
+                         in.baseTemperatureC <= 110.0f)
+                            ? in.baseTemperatureC
+                            : 93.0f;
+    const bool usePrior = (in.communityPrior != nullptr && in.communityPrior->valid && in.communityPrior->approved &&
+                           in.hydraulicPredictor != nullptr);
+
+    struct ProbeCandidate {
+        double grindRel = 0.0;
+        double doseG = 18.0;
+        double yieldG = 36.0;
+        bool hasSpline = false;
+        std::array<float, OnBoardOpt::SPLINE_KNOT_COUNT> spline{0.0f, 0.0f, 0.0f};
+    };
+
+    std::vector<ProbeCandidate> candidates;
+    candidates.reserve(12);
+
+    const auto addCandidate = [&](double rawGrind, double rawDose, double rawYield, bool hasSpline,
+                                  const std::array<float, OnBoardOpt::SPLINE_KNOT_COUNT> &rawSpline) {
+        const double g = OnBoardOpt::modeTunesRecipe(in.mode)
+                             ? quantizeStep(rawGrind, -in.domain.grindRadiusSteps, in.domain.grindRadiusSteps,
+                                            in.domain.grindResolutionSteps)
+                             : baseGrind;
+        const double d = OnBoardOpt::modeTunesRecipe(in.mode)
+                             ? quantizeStep(rawDose, in.domain.doseMinG, in.domain.doseMaxG, in.domain.doseResolutionG)
+                             : baseDose;
+        const double y = OnBoardOpt::modeTunesRecipe(in.mode)
+                             ? quantizeStep(rawYield, in.domain.targetOutputMinG, in.domain.targetOutputMaxG,
+                                            in.domain.yieldResolutionG)
+                             : baseYield;
+        if (!std::isfinite(g) || !std::isfinite(d) || !std::isfinite(y) || d <= 0.0 || y <= 0.0) {
+            return;
+        }
+        if (d < in.domain.doseMinG - 1e-9 || d > in.domain.doseMaxG + 1e-9 || y < in.domain.targetOutputMinG - 1e-9 ||
+            y > in.domain.targetOutputMaxG + 1e-9) {
+            return;
+        }
+        if (OnBoardOpt::modeTunesRecipe(in.mode) &&
+            std::fabs(g - in.baselinePoint.grindSteps) > MAX_GRIND_DELTA_STEPS + 1e-9) {
+            return;
+        }
+        const std::array<float, OnBoardOpt::SPLINE_KNOT_COUNT> spl =
+            hasSpline ? OnBoardOpt::quantizeSplineDelta(rawSpline)
+                      : std::array<float, OnBoardOpt::SPLINE_KNOT_COUNT>{0.0f, 0.0f, 0.0f};
+        if (hasSpline && !OnBoardOpt::isValidSplineDelta(spl)) {
+            return;
+        }
+
+        const bool recipeDiffers = (std::fabs(g - baseGrind) > 1e-6) || (std::fabs(d - baseDose) > 1e-6) ||
+                                   (std::fabs(y - baseYield) > 1e-6);
+        const bool splineDiffers = hasSpline && (std::fabs(spl[0] - in.baselinePoint.splineDelta[0]) > 1e-4f ||
+                                                 std::fabs(spl[1] - in.baselinePoint.splineDelta[1]) > 1e-4f ||
+                                                 std::fabs(spl[2] - in.baselinePoint.splineDelta[2]) > 1e-4f);
+        if (OnBoardOpt::modeTunesRecipe(in.mode) && !recipeDiffers) {
+            return;
+        }
+        if (in.mode == OnBoardOpt::ControlMode::SplineOnly && !splineDiffers) {
+            return;
+        }
+
+        for (const auto &existing : candidates) {
+            const bool sameRecipe = (std::fabs(existing.grindRel - g) <= 1e-6) &&
+                                    (std::fabs(existing.doseG - d) <= 1e-6) && (std::fabs(existing.yieldG - y) <= 1e-6);
+            const bool sameSpline = (!hasSpline && !existing.hasSpline) ||
+                                    (hasSpline == existing.hasSpline &&
+                                     std::fabs(existing.spline[0] - spl[0]) <= 1e-4f &&
+                                     std::fabs(existing.spline[1] - spl[1]) <= 1e-4f &&
+                                     std::fabs(existing.spline[2] - spl[2]) <= 1e-4f);
+            if (sameRecipe && sameSpline) {
+                return;
+            }
+        }
+        candidates.push_back(ProbeCandidate{g, d, y, hasSpline, spl});
+    };
+
+    const std::array<float, OnBoardOpt::SPLINE_KNOT_COUNT> invInitSpline = {
+        -OnBoardOpt::INITIAL_EXPLORATION_SPLINE_GS[0],
+        -OnBoardOpt::INITIAL_EXPLORATION_SPLINE_GS[1],
+        -OnBoardOpt::INITIAL_EXPLORATION_SPLINE_GS[2],
+    };
+
+    if (in.mode == OnBoardOpt::ControlMode::SplineOnly) {
+        const std::array<std::array<float, OnBoardOpt::SPLINE_KNOT_COUNT>, 6> splineProbes = {{
+            OnBoardOpt::INITIAL_EXPLORATION_SPLINE_GS,
+            invInitSpline,
+            {0.25f, 0.0f, -0.25f},
+            {-0.25f, 0.0f, 0.25f},
+            {0.0f, 0.25f, 0.0f},
+            {0.0f, -0.25f, 0.0f},
+        }};
+        for (const auto &spl : splineProbes) {
+            addCandidate(baseGrind, baseDose, baseYield, true, spl);
+        }
+    } else {
+        const double finerSign = in.higherIsCoarser ? -1.0 : 1.0;
+        const double gStep = std::min(std::max(1.0, in.domain.grindResolutionSteps), in.domain.grindRadiusSteps);
+        const double ySpan = in.domain.targetOutputMaxG - in.domain.targetOutputMinG;
+        const double yStep = std::min(std::max(2.0, in.domain.yieldResolutionG), 0.5 * ySpan);
+        const bool tunesSpline = OnBoardOpt::modeTunesSpline(in.mode);
+        const auto defaultSpline = tunesSpline ? OnBoardOpt::INITIAL_EXPLORATION_SPLINE_GS
+                                               : std::array<float, OnBoardOpt::SPLINE_KNOT_COUNT>{0.0f, 0.0f, 0.0f};
+
+        // Deterministic priority order when no prior is loaded: gentle ±1.0 step grind probe first, then yield.
+        addCandidate(baseGrind + finerSign * gStep, baseDose, baseYield, tunesSpline, defaultSpline);
+        addCandidate(baseGrind - finerSign * gStep, baseDose, baseYield, tunesSpline, defaultSpline);
+        addCandidate(baseGrind, baseDose, baseYield + yStep, tunesSpline, defaultSpline);
+        addCandidate(baseGrind, baseDose, baseYield - yStep, tunesSpline, defaultSpline);
+        addCandidate(baseGrind + finerSign * gStep, baseDose, baseYield + yStep, tunesSpline, defaultSpline);
+        addCandidate(baseGrind - finerSign * gStep, baseDose, baseYield - yStep, tunesSpline, defaultSpline);
+        if (tunesSpline && usePrior) {
+            addCandidate(baseGrind + finerSign * gStep, baseDose, baseYield, true, invInitSpline);
+            addCandidate(baseGrind - finerSign * gStep, baseDose, baseYield, true, invInitSpline);
+            addCandidate(baseGrind, baseDose, baseYield + yStep, true, invInitSpline);
+            addCandidate(baseGrind, baseDose, baseYield - yStep, true, invInitSpline);
+        }
+    }
+
+    if (candidates.empty()) {
+        return false;
+    }
+
+    std::size_t bestIdx = 0;
+    bool usedPriorScore = false;
+    if (usePrior) {
+        double bestScore = -1e30;
+        for (std::size_t i = 0; i < candidates.size(); ++i) {
+            const auto &cand = candidates[i];
+            const float hydGrind = canonicalFinerGrindSteps(static_cast<float>(cand.grindRel), in.higherIsCoarser);
+            TrajectoryFeatureVec feat{};
+            if (predictCandidateTrajectoryFeatures(*in.hydraulicPredictor, hydGrind, static_cast<float>(cand.doseG),
+                                                   static_cast<float>(cand.yieldG), cand.spline, peakP, tailP, tempC,
+                                                   feat)) {
+                const float score = in.communityPrior->evaluate(feat, in.tasteGoalHash, 0u);
+                if (std::isfinite(score) && (!usedPriorScore || static_cast<double>(score) > bestScore)) {
+                    bestScore = static_cast<double>(score);
+                    bestIdx = i;
+                    usedPriorScore = true;
+                }
+            }
+        }
+    }
+
+    const auto &chosen = candidates[bestIdx];
+    const double grindDelta =
+        OnBoardOpt::modeTunesRecipe(in.mode) ? (chosen.grindRel - in.baselinePoint.grindSteps) : 0.0;
+    if (!std::isfinite(grindDelta) || std::fabs(grindDelta) > MAX_GRIND_DELTA_STEPS + 1e-9) {
+        return false;
+    }
+
+    out.valid = true;
+    out.usedCommunityPrior = usedPriorScore;
+    out.nextGrindRel = chosen.grindRel;
+    out.nextDoseG = chosen.doseG;
+    out.nextYieldG = chosen.yieldG;
+    out.nextGrindDeltaFromBaseline = grindDelta;
+    out.hasSplineDelta = chosen.hasSpline;
+    out.nextSplineDelta = chosen.spline;
+    out.confidence = usedPriorScore ? 0.55 : 0.50;
+    return true;
+}
+
 } // namespace EspressoRL

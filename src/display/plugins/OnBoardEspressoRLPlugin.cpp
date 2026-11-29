@@ -218,6 +218,74 @@ std::uint64_t computeTasteGoalBucketHash(AutoTuning::TasteGoal const &goal) {
     return EspressoRL::computeTasteGoalBucketHash(false, entries);
 }
 
+void extractProfileHydraulicSummary(Controller *controller, float &basePeakP, float &baseTailP, float &baseTempC) {
+    basePeakP = 8.5f;
+    baseTailP = 5.5f;
+    baseTempC = 93.0f;
+    if (controller == nullptr) {
+        return;
+    }
+    if (auto *pm = controller->getProfileManager()) {
+        const Profile &sel = pm->getSelectedProfile();
+        if (std::isfinite(sel.temperature) && sel.temperature >= 60.0f && sel.temperature <= 110.0f) {
+            baseTempC = sel.temperature;
+        }
+        float maxP = 0.0f;
+        float lastP = 0.0f;
+        for (const auto &ph : sel.phases) {
+            if (!ph.pumpIsSimple && ph.pumpAdvanced.target == PumpTarget::PUMP_TARGET_PRESSURE &&
+                ph.pumpAdvanced.pressure > 0.5f) {
+                maxP = std::max(maxP, ph.pumpAdvanced.pressure);
+                lastP = ph.pumpAdvanced.pressure;
+            }
+        }
+        if (maxP >= 2.0f) {
+            basePeakP = maxP;
+            baseTailP = (lastP >= 1.5f) ? lastP : maxP;
+        }
+    }
+}
+
+void populateRecommendationGrinderMetadata(Controller *controller, AutoTuning::Recommendation &rec) {
+    if (controller == nullptr) {
+        return;
+    }
+    auto recipe = makePsramUnique<AutoTuning::RecipeSnapshot>();
+    if (!recipe) {
+        return;
+    }
+    AutoTuningPayloadMetadata::captureRecipe(controller, *recipe);
+    const auto &g = recipe->grinder;
+    if (!g.contextId.empty() && !rec.grinderContextId.empty() && g.contextId != rec.grinderContextId) {
+        return;
+    }
+    if (!g.calibrationMode.empty()) {
+        rec.grinderCalibrationMode = g.calibrationMode;
+    }
+    if (!g.adjustmentMode.empty()) {
+        rec.grinderAdjustmentMode = g.adjustmentMode;
+    }
+    if (!g.stepDirection.empty()) {
+        rec.stepDirection = g.stepDirection;
+    }
+    if (!g.referenceLabel.empty()) {
+        rec.referenceLabel = g.referenceLabel;
+    }
+    rec.micronsPerStep = g.micronsPerStep;
+    rec.currentAbsoluteStep = g.currentAbsoluteStep;
+    rec.absoluteReferenceStep = g.absoluteReferenceStep;
+    if (g.absoluteReferenceStep.has_value() && std::isfinite(*g.absoluteReferenceStep) &&
+        std::isfinite(rec.projectedRelativeStepFromReference)) {
+        rec.projectedAbsoluteStep = *g.absoluteReferenceStep + rec.projectedRelativeStepFromReference;
+    }
+    if (g.micronsPerStep.has_value() && std::isfinite(*g.micronsPerStep) && *g.micronsPerStep > 0.0f) {
+        const float dirSign = (rec.stepDirection == "higher_is_coarser") ? -1.0f : 1.0f;
+        rec.grindDeltaMicronsFromCurrent = rec.grindDeltaStepsFromCurrent * (*g.micronsPerStep) * dirSign;
+        rec.projectedRelativeMicronsFromReference =
+            rec.projectedRelativeStepFromReference * (*g.micronsPerStep) * dirSign;
+    }
+}
+
 } // namespace
 
 struct OnBoardEspressoRLPlugin::Workspace {
@@ -939,6 +1007,7 @@ AutoTuning::ShotSubmissionResult OnBoardEspressoRLPlugin::submitShot(AutoTuning:
     workShot->timestamp = shot.timestamp > 0 ? shot.timestamp : EpochTime::now();
     workShot->relativeGrindSteps = shot.recipe.grinder.relativeStepsFromReference.value_or(0.0f);
     workShot->hydraulicGrindSteps = canonicalFinerGrindSteps(shot.recipe.grinder);
+    workShot->higherIsCoarser = (shot.recipe.grinder.stepDirection == "higher_is_coarser");
     workShot->doseG = shot.measuredDoseG.value_or(shot.recipe.doseTargetG.value_or(18.0f));
     workShot->targetYieldG = shot.recipe.targetYieldG.value_or(36.0f);
     workShot->beverageOutG = shot.beverageOutG;
@@ -978,6 +1047,7 @@ bool OnBoardEspressoRLPlugin::submitHydraulicShot(AutoTuning::ShotRecord const &
     workShot->timestamp = shot.timestamp > 0 ? shot.timestamp : EpochTime::now();
     workShot->relativeGrindSteps = shot.recipe.grinder.relativeStepsFromReference.value_or(0.0f);
     workShot->hydraulicGrindSteps = canonicalFinerGrindSteps(shot.recipe.grinder);
+    workShot->higherIsCoarser = (shot.recipe.grinder.stepDirection == "higher_is_coarser");
     workShot->doseG = shot.measuredDoseG.value_or(shot.recipe.doseTargetG.value_or(18.0f));
     workShot->targetYieldG = shot.recipe.targetYieldG.value_or(36.0f);
     workShot->beverageOutG = shot.beverageOutG;
@@ -1824,9 +1894,15 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
         return;
     }
     std::optional<AutoTuning::PreferenceRequest> prefReq;
-    std::optional<AutoTuning::Recommendation> initialSplineRec;
+    std::unique_ptr<AutoTuning::Recommendation, PsramDeleter<AutoTuning::Recommendation>> initialProbeRec;
     const OnBoardOpt::ControlMode currentMode =
         OnBoardOpt::controlModeFromByte(controlMode_.load(std::memory_order_acquire));
+    float basePeakP = 8.5f;
+    float baseTailP = 5.5f;
+    float baseTempC = 93.0f;
+    if (!shot.hydraulicOnly && shot.localOptimizationEnabled && !shot.excludeFromOptimization) {
+        extractProfileHydraulicSummary(controller_, basePeakP, baseTailP, baseTempC);
+    }
 
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
@@ -1937,46 +2013,82 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
                     workspace_->hasBestPoint = true;
                     workspace_->trustRegion.center.assign(pt.normX.begin(), pt.normX.begin() + pt.normDim);
 
-                    // In spline-tuning modes, propose a gentle initial warp after Shot #1 so Shot #2 contrasts cleanly.
-                    if (OnBoardOpt::modeTunesSpline(currentMode)) {
-                        const AutoTuning::Timestamp nowSec =
-                            std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
-                        AutoTuning::Recommendation rec;
-                        rec.recommendationId = makeRecommendationId();
-                        rec.sourceShotId = shot.shotId;
-                        rec.installId = "on_board_esp32s3";
-                        rec.machineId = shot.machineId.empty() ? machineId() : shot.machineId;
-                        rec.beanContextId = shot.beanContextId;
-                        rec.grinderContextId = shot.grinderContextId;
-                        rec.profileId = shot.profileId;
-                        rec.rawProfileHash = shot.rawProfileHash;
-                        rec.tasteGoal = shot.tasteGoal;
-                        rec.createdAt = nowSec;
-                        rec.updatedAt = nowSec;
-                        rec.mode = AutoTuning::RecommendationMode::CpboBestIncumbent;
-                        rec.status = AutoTuning::RecommendationStatus::Pending;
-                        rec.reason = (currentMode == OnBoardOpt::ControlMode::SplineOnly)
-                                         ? "on_board_spline_only_initial_probe"
-                                         : "on_board_joint6d_initial_probe";
-                        rec.optimizationRunId = workspace_->optimizationRunId;
-                        rec.comparisonAnchorShotId = shot.shotId;
-                        rec.comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
-                        rec.preferenceFeedbackRequired = true;
-                        rec.grindDeltaStepsFromCurrent = 0.0f;
-                        rec.projectedRelativeStepFromReference = static_cast<float>(pt.grindSteps);
-                        rec.nextDoseG = static_cast<float>(pt.doseG);
-                        rec.targetYieldG = static_cast<float>(pt.targetYieldG);
-                        rec.targetRatio = static_cast<float>(pt.targetYieldG / std::max(pt.doseG, 0.1));
-                        rec.confidence = 0.5f;
+                    // Propose a domain-clamped, safety-validated Shot #2 exploration recommendation across
+                    // all 3 control modes (RecipeOnly, SplineOnly, Joint6D) so Shot #2 contrasts cleanly.
+                    auto probeIn = makePsramUnique<EspressoRL::InitialCpboExplorationInput>();
+                    auto probeOut = makePsramUnique<EspressoRL::InitialCpboExplorationResult>();
+                    if (probeIn && probeOut) {
+                        probeIn->mode = currentMode;
+                        probeIn->domain = toCoreDomain(domain);
+                        probeIn->baselinePoint = static_cast<const EspressoRL::CpboObservedPoint &>(pt);
+                        probeIn->higherIsCoarser = shot.higherIsCoarser;
+                        const bool usePrior =
+                            workspace_->communityPrior.valid && workspace_->communityPrior.approved;
+                        probeIn->communityPrior = usePrior ? &workspace_->communityPrior : nullptr;
+                        probeIn->hydraulicPredictor = usePrior ? &workspace_->predictor : nullptr;
+                        probeIn->tasteGoalHash = usePrior ? computeTasteGoalBucketHash(shot.tasteGoal) : 0ULL;
+                        probeIn->basePeakPressureBar = basePeakP;
+                        probeIn->baseTailPressureBar = baseTailP;
+                        probeIn->baseTemperatureC = baseTempC;
 
-                        workspace_->latestRecommendation = rec;
-                        workspace_->hasLatestRecommendation = true;
-                        workspace_->lastRecommendationId = rec.recommendationId;
-                        workspace_->lastRecommendationAt = nowSec;
-                        workspace_->hasPendingSplineDelta = true;
-                        workspace_->pendingSplineDelta = OnBoardOpt::INITIAL_EXPLORATION_SPLINE_GS;
-                        workspace_->pendingSplineRecId = rec.recommendationId;
-                        initialSplineRec = std::move(rec);
+                        if (EspressoRL::proposeInitialCpboExploration(*probeIn, *probeOut) && probeOut->valid) {
+                            AutoTuning::RecommendationTargets targetCheck;
+                            targetCheck.nextDoseG = static_cast<float>(probeOut->nextDoseG);
+                            targetCheck.targetYieldG = static_cast<float>(probeOut->nextYieldG);
+                            targetCheck.targetRatio =
+                                static_cast<float>(probeOut->nextYieldG / std::max(probeOut->nextDoseG, 0.1));
+                            targetCheck.grindDeltaStepsFromCurrent =
+                                static_cast<float>(probeOut->nextGrindDeltaFromBaseline);
+                            std::string rejectReason;
+                            if (AutoTuning::validateRecommendationTargets(targetCheck, domain, rejectReason)) {
+                                const AutoTuning::Timestamp nowSec =
+                                    std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
+                                auto rec = makePsramUnique<AutoTuning::Recommendation>();
+                                if (rec) {
+                                    rec->recommendationId = makeRecommendationId();
+                                    rec->sourceShotId = shot.shotId;
+                                    rec->installId = "on_board_esp32s3";
+                                    rec->machineId = shot.machineId.empty() ? machineId() : shot.machineId;
+                                    rec->beanContextId = shot.beanContextId;
+                                    rec->grinderContextId = shot.grinderContextId;
+                                    rec->profileId = shot.profileId;
+                                    rec->rawProfileHash = shot.rawProfileHash;
+                                    rec->tasteGoal = shot.tasteGoal;
+                                    rec->createdAt = nowSec;
+                                    rec->updatedAt = nowSec;
+                                    rec->mode = AutoTuning::RecommendationMode::CpboBestIncumbent;
+                                    rec->status = AutoTuning::RecommendationStatus::Pending;
+                                    rec->reason = std::string("on_board_") + OnBoardOpt::controlModeKey(currentMode) +
+                                                  (probeOut->usedCommunityPrior ? "_initial_prior_probe"
+                                                                                : "_initial_probe");
+                                    rec->optimizationRunId = workspace_->optimizationRunId;
+                                    rec->comparisonAnchorShotId = shot.shotId;
+                                    rec->comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
+                                    rec->preferenceFeedbackRequired = true;
+                                    rec->grindDeltaStepsFromCurrent = targetCheck.grindDeltaStepsFromCurrent;
+                                    rec->projectedRelativeStepFromReference =
+                                        static_cast<float>(probeOut->nextGrindRel);
+                                    rec->nextDoseG = targetCheck.nextDoseG;
+                                    rec->targetYieldG = targetCheck.targetYieldG;
+                                    rec->targetRatio = targetCheck.targetRatio;
+                                    rec->confidence = static_cast<float>(probeOut->confidence);
+                                    populateRecommendationGrinderMetadata(controller_, *rec);
+
+                                    workspace_->latestRecommendation = *rec;
+                                    workspace_->hasLatestRecommendation = true;
+                                    workspace_->lastRecommendationId = rec->recommendationId;
+                                    workspace_->lastRecommendationAt = nowSec;
+                                    workspace_->hasPendingSplineDelta = probeOut->hasSplineDelta;
+                                    workspace_->pendingSplineDelta = probeOut->nextSplineDelta;
+                                    workspace_->pendingSplineRecId =
+                                        probeOut->hasSplineDelta ? rec->recommendationId : "";
+                                    initialProbeRec = std::move(rec);
+                                }
+                            } else {
+                                ESP_LOGW(LOG_TAG, "On-board Shot #1 probe rejected by safety validator: %s",
+                                         rejectReason.c_str());
+                            }
+                        }
                     }
                 } else if (workspace_->bestPointIndex < workspace_->points.size() &&
                            workspace_->bestPointIndex != newIdx) {
@@ -2031,18 +2143,18 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
     ackEv.setPayload(std::move(ack));
     queueMainThreadEvent(std::move(ackEv));
 
-    if (initialSplineRec.has_value()) {
+    if (initialProbeRec) {
         if (controller_->getSettings().isRLCommunityUploadEnabled()) {
             if (auto *communityUpload = controller_->getCommunityUploadPort()) {
-                communityUpload->enqueueRecommendation(*initialSplineRec);
+                communityUpload->enqueueRecommendation(*initialProbeRec);
             }
         }
         if (auto *store = controller_->getAutoTuningRecordStore()) {
-            store->storeRecommendation(*initialSplineRec);
+            store->storeRecommendation(*initialProbeRec);
         }
         Event recEv;
         recEv.id = "rl:recommendation:received";
-        recEv.setPayload(std::move(*initialSplineRec));
+        recEv.setPayload(std::move(*initialProbeRec));
         queueMainThreadEvent(std::move(recEv));
     }
 
@@ -2070,25 +2182,7 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
     float basePeakP = 8.5f;
     float baseTailP = 5.5f;
     float baseTempC = 93.0f;
-    if (auto *pm = controller_->getProfileManager()) {
-        const Profile &sel = pm->getSelectedProfile();
-        if (std::isfinite(sel.temperature) && sel.temperature >= 60.0f && sel.temperature <= 110.0f) {
-            baseTempC = sel.temperature;
-        }
-        float maxP = 0.0f;
-        float lastP = 0.0f;
-        for (const auto &ph : sel.phases) {
-            if (!ph.pumpIsSimple && ph.pumpAdvanced.target == PumpTarget::PUMP_TARGET_PRESSURE &&
-                ph.pumpAdvanced.pressure > 0.5f) {
-                maxP = std::max(maxP, ph.pumpAdvanced.pressure);
-                lastP = ph.pumpAdvanced.pressure;
-            }
-        }
-        if (maxP >= 2.0f) {
-            basePeakP = maxP;
-            baseTailP = (lastP >= 1.5f) ? lastP : maxP;
-        }
-    }
+    extractProfileHydraulicSummary(controller_, basePeakP, baseTailP, baseTempC);
 
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
@@ -2257,6 +2351,7 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
     rec.targetYieldG = targetCheck.targetYieldG;
     rec.targetRatio = targetCheck.targetRatio;
     rec.confidence = static_cast<float>(stepOut->confidence);
+    populateRecommendationGrinderMetadata(controller_, rec);
 
     const std::array<float, 3> nextSpline = stepOut->nextSplineDelta;
     const bool hasPendingSpline = stepOut->hasSplineDelta;

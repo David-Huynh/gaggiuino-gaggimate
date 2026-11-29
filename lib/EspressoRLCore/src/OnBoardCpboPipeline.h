@@ -129,6 +129,39 @@ struct CpboStepResult {
 bool runOnBoardCpboStep(const CpboStepInput &in, CpboStepResult &out, YieldCallback onYield = nullptr,
                         void *yieldCtx = nullptr);
 
+struct InitialCpboExplorationInput {
+    OnBoardOpt::ControlMode mode = OnBoardOpt::ControlMode::RecipeOnly;
+    CpboRecipeDomain domain{};
+    CpboObservedPoint baselinePoint{};
+    bool higherIsCoarser = false;
+
+    // Optional approved community trajectory prior + hydraulic predictor for prior-guided Shot #2 selection.
+    const TrajectoryTastePrior *communityPrior = nullptr;
+    const CombinedHydraulicPredictor *hydraulicPredictor = nullptr;
+    std::uint64_t tasteGoalHash = 0ULL;
+    float basePeakPressureBar = 8.5f;
+    float baseTailPressureBar = 5.5f;
+    float baseTemperatureC = 93.0f;
+};
+
+struct InitialCpboExplorationResult {
+    bool valid = false;
+    bool usedCommunityPrior = false;
+    double nextGrindRel = 0.0;
+    double nextDoseG = 18.0;
+    double nextYieldG = 36.0;
+    double nextGrindDeltaFromBaseline = 0.0;
+    bool hasSplineDelta = false;
+    std::array<float, OnBoardOpt::SPLINE_KNOT_COUNT> nextSplineDelta{0.0f, 0.0f, 0.0f};
+    double confidence = 0.5;
+};
+
+/// Propose a domain-clamped, safety-validated Shot #2 exploration recommendation after Shot #1
+/// across all 3 control modes (RecipeOnly, SplineOnly, Joint6D). Uses an approved ETP1 community
+/// prior + hydraulic predictor rollout when loaded, or falls back to a deterministic gentle probe
+/// (±1.0 grind step / ±2.0 g yield / initial spline warp).
+bool proposeInitialCpboExploration(const InitialCpboExplorationInput &in, InitialCpboExplorationResult &out);
+
 } // namespace EspressoRL
 
 #endif // ESPRESSORL_CORE_ONBOARD_CPBO_PIPELINE_H

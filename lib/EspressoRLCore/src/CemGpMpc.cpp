@@ -38,7 +38,8 @@ float CemGpMpcController::nextNormalF32() {
         z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
         z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
         z = z ^ (z >> 31);
-        return static_cast<float>((z >> 40) + 1ULL) / 16777217.0f;
+        constexpr float INV_UNIFORM_DENOM = 1.0f / 16777217.0f;
+        return static_cast<float>((z >> 40) + 1ULL) * INV_UNIFORM_DENOM;
     };
     const float u1 = std::max(nextUniform(), 1e-7f);
     const float u2 = nextUniform();
@@ -190,7 +191,7 @@ ControlCommand CemGpMpcController::computeCommand(const HydraulicState &state, c
     std::array<float, MAX_CEM_KNOTS> stdKnots{};
     stdKnots.fill(isPressure ? cfg_.initialPressureStdBar : cfg_.initialFlowStdMlS);
 
-    double bestCost = std::numeric_limits<double>::infinity();
+    float bestCost = std::numeric_limits<float>::infinity();
     auto &bestPlan = scratch_.bestPlan;
     for (std::size_t i = 0; i < h; ++i) {
         bestPlan[i] = activeBase[i];
@@ -205,6 +206,18 @@ ControlCommand CemGpMpcController::computeCommand(const HydraulicState &state, c
     auto &pPlanBuf = scratch_.pPlanBuf;
     auto &qPlanBuf = scratch_.qPlanBuf;
     auto &pred = scratch_.pred;
+
+    // Precompute tick-invariant Kalman forecast, exact base-horizon VFE GP variance gVarBase[0..h-1],
+    // and 2D (V, P) factored GP mean weights ONCE for all CEM candidates.
+    predictor_.prepareMpcTick(state, baseModes, basePressureTargets, baseFlowTargets, h, relativeGrindSteps, doseInG,
+                              scratch_.tickCtx);
+    if (scratch_.tickCtx.steps != h) {
+        return baseFallback(state, basePressureTargets, baseFlowTargets, horizonAvailable, yieldStop,
+                            "invalid_horizon_inputs");
+    }
+
+    const float invH = 1.0f / static_cast<float>(h);
+    const float invE = 1.0f / static_cast<float>(cfg_.eliteCount);
 
     for (std::size_t iter = 0; iter < cfg_.cemIterations; ++iter) {
         bool anyFinite = false;
@@ -242,15 +255,15 @@ ControlCommand CemGpMpcController::computeCommand(const HydraulicState &state, c
                     qPlanBuf[i] = baseFlowTargets[i];
                 }
             }
-            predictor_.rolloutWithScratch(state, baseModes, pPlanBuf.data(), qPlanBuf.data(), h, relativeGrindSteps,
-                                          doseInG, true, pred, scratch_.rolloutWs);
+            predictor_.rolloutMpcFast(state, baseModes, pPlanBuf.data(), qPlanBuf.data(), scratch_.tickCtx, pred,
+                                      scratch_.rolloutWs);
 
             bool ok = true;
-            double trackSum = 0.0;
-            double smoothSum = 0.0;
-            double devSum = 0.0;
-            double uncertSum = 0.0;
-            double barrierSum = 0.0;
+            float trackSum = 0.0f;
+            float smoothSum = 0.0f;
+            float devSum = 0.0f;
+            float uncertSum = 0.0f;
+            float barrierSum = 0.0f;
             float prevU = prevVal;
 
             for (std::size_t i = 0; i < h; ++i) {
@@ -264,31 +277,30 @@ ControlCommand CemGpMpcController::computeCommand(const HydraulicState &state, c
                 }
                 if (baseModes[i] != PumpMode::SIMPLE) {
                     const float qErr = qPred - targetQCurve[i];
-                    trackSum += static_cast<double>(qErr * qErr);
-                    uncertSum += static_cast<double>(qStd * qStd);
+                    trackSum += qErr * qErr;
+                    uncertSum += qStd * qStd;
                 }
                 if (baseModes[i] == activeMode) {
                     const float du = clampedPlans[c][i] - prevU;
-                    smoothSum += static_cast<double>(du * du);
+                    smoothSum += du * du;
                     prevU = clampedPlans[c][i];
                     const float dev = clampedPlans[c][i] - activeBase[i];
-                    devSum += static_cast<double>(dev * dev);
+                    devSum += dev * dev;
                 }
 
                 const float pViol = std::max((pPred + cfg_.safetyUcbBeta * pStd) - envelope_.maxPredictedPressureBar, 0.0f);
                 const float qViol = std::max((qPred + cfg_.safetyUcbBeta * qStd) - envelope_.maxPredictedFlowGS, 0.0f);
-                barrierSum += static_cast<double>(pViol * pViol + qViol * qViol);
+                barrierSum += pViol * pViol + qViol * qViol;
             }
 
             if (!ok) {
-                costs[c] = std::numeric_limits<double>::infinity();
+                costs[c] = std::numeric_limits<float>::infinity();
                 continue;
             }
-            const double invH = 1.0 / static_cast<double>(h);
-            const double cost = (trackSum * cfg_.trackingWeight + smoothSum * cfg_.smoothnessWeight +
-                                 devSum * cfg_.baseDeviationWeight + uncertSum * cfg_.uncertaintyWeight +
-                                 barrierSum * cfg_.safetyBarrierWeight) *
-                                invH;
+            const float cost = (trackSum * cfg_.trackingWeight + smoothSum * cfg_.smoothnessWeight +
+                                devSum * cfg_.baseDeviationWeight + uncertSum * cfg_.uncertaintyWeight +
+                                barrierSum * cfg_.safetyBarrierWeight) *
+                               invH;
             costs[c] = cost;
             anyFinite = true;
             if (cost < bestCost) {
@@ -317,7 +329,6 @@ ControlCommand CemGpMpcController::computeCommand(const HydraulicState &state, c
                 sumSqKnots[j] += eliteK[j] * eliteK[j];
             }
         }
-        const float invE = 1.0f / static_cast<float>(cfg_.eliteCount);
         for (std::size_t j = 0; j < cfg_.controlKnots; ++j) {
             const float mu = sumKnots[j] * invE;
             const float var = std::max(sumSqKnots[j] * invE - mu * mu, 0.0f);
