@@ -53,6 +53,7 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
     std::uint8_t controlMode() const override { return controlMode_.load(std::memory_order_acquire); }
     bool setControlMode(std::uint8_t mode) override;
     bool resetActiveSplineDelta() override;
+    bool reloadCommunityPrior() override;
     AutoTuning::OnBoardRuntimeTelemetry runtimeTelemetry() const override;
     AutoTuning::ShotSubmissionResult submitShot(AutoTuning::ShotRecord const &shot,
                                                 AutoTuning::ShotDeliveryAttempt const &attempt) override;
@@ -66,6 +67,7 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
 
     enum class WorkKind : uint8_t {
         LoadPersistedState,
+        ReloadPrior,
         IngestShot,
         ProcessPreference,
         SwitchControlMode,
@@ -95,6 +97,7 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
         float shotTimeS = 0.0f;
         std::array<float, 3> realizedSplineDelta{0.0f, 0.0f, 0.0f};
         bool hasUsableDose = false;
+        bool localOptimizationEnabled = true;
         bool excludeFromOptimization = false;
         bool hydraulicOnly = false;
         std::vector<AutoTuning::ShotSample, PsramStlAllocator<AutoTuning::ShotSample>> samples;

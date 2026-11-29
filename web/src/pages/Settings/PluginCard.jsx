@@ -10,6 +10,8 @@ import { useProfileList } from '../../services/hooks.js';
 import {
   communityUploadPipelineText,
   communityUploadQueueText,
+  communityUploadStorageText,
+  isOnBoardCommunityUpload,
 } from '../../utils/communityUploadStatus.js';
 
 const gearpumpAddon = computed(() => machine.value.capabilities.gearpumpAddon);
@@ -168,6 +170,7 @@ function StatusRow({ label, value }) {
 }
 
 function CommunityUploadSettings({ formData, onChange }) {
+  const onBoardDirect = isOnBoardCommunityUpload(formData);
   return (
     <div className='bg-base-200 rounded-lg p-4'>
       <div className='space-y-4'>
@@ -198,19 +201,37 @@ function CommunityUploadSettings({ formData, onChange }) {
                 <p className='text-base-content/70 text-sm'>{formData.communityUploadSummary}</p>
               )}
               <StatusRow label='Queue' value={communityUploadQueueText(formData)} />
-              <StatusRow
-                label='Storage'
-                value={
-                  formData.communityUploadStorageAvailable
-                    ? formData.communityUploadStorageBackend || 'Container'
-                    : 'Waiting for container'
-                }
-              />
-              <p className='text-base-content/70 text-sm'>
-                Uploads are sent by your EspressoRL container. Enable community uploads and
-                configure its registration URL there. The machine only sends records over local
-                MQTT.
-              </p>
+              <StatusRow label='Storage' value={communityUploadStorageText(formData)} />
+              {onBoardDirect ? (
+                <>
+                  <p className='text-base-content/70 text-sm'>
+                    Uploads directly from this machine over HTTPS (Ed25519 signed, edge-anonymized)
+                    while idle. No EspressoRL container or MQTT required.
+                  </p>
+                  <div className='form-control'>
+                    <label htmlFor='rlUploadBaseUrl' className='mb-1 block text-xs opacity-70'>
+                      Custom Supabase base URL (optional)
+                    </label>
+                    <input
+                      id='rlUploadBaseUrl'
+                      name='rlUploadBaseUrl'
+                      type='url'
+                      className='input input-bordered input-sm w-full'
+                      placeholder={
+                        formData.rlUploadDefaultBaseUrl || 'Default EspressoRL Supabase endpoint'
+                      }
+                      value={formData.rlUploadBaseUrl || ''}
+                      onChange={onChange('rlUploadBaseUrl')}
+                    />
+                  </div>
+                </>
+              ) : (
+                <p className='text-base-content/70 text-sm'>
+                  Uploads are sent by your EspressoRL container. Enable community uploads and
+                  configure its registration URL there. The machine only sends records over local
+                  MQTT.
+                </p>
+              )}
             </>
           )}
         </div>

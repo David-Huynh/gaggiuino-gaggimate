@@ -639,6 +639,12 @@ bool OnBoardEspressoRLPlugin::resetActiveSplineDelta() {
     return enqueueWork(std::move(work));
 }
 
+bool OnBoardEspressoRLPlugin::reloadCommunityPrior() {
+    WorkItem work;
+    work.kind = WorkKind::ReloadPrior;
+    return enqueueWork(std::move(work));
+}
+
 bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted const &event) {
     if (!isOnBoardSelected() || !workspace_) {
         return false;
@@ -996,8 +1002,17 @@ AutoTuning::ShotSubmissionResult OnBoardEspressoRLPlugin::submitShot(AutoTuning:
         (!lastLiveShotId_.empty() && shot.shotId == lastLiveShotId_) ? lastLiveRealizedSpline_
                                                                      : std::array<float, 3>{0.0f, 0.0f, 0.0f};
     workShot->hasUsableDose = shot.hasUsableDose();
+    workShot->localOptimizationEnabled = shot.localOptimizationEnabled;
     workShot->excludeFromOptimization = shot.excludeFromLocalOptimization || shot.utility;
     workShot->samples.assign(shot.samples.begin(), shot.samples.end());
+
+    // Enqueue edge-minimized shot_record for direct Supabase upload when opted in (on-board owns cloud delivery).
+    if (shot.communityUploadEnabled && !shot.utility && controller_ != nullptr &&
+        controller_->getSettings().isRLCommunityUploadEnabled()) {
+        if (auto *communityUpload = controller_->getCommunityUploadPort()) {
+            communityUpload->enqueueShot(shot);
+        }
+    }
 
     WorkItem item;
     item.kind = WorkKind::IngestShot;
@@ -1058,6 +1073,10 @@ void OnBoardEspressoRLPlugin::processWorkItem(WorkItem &item) {
     switch (item.kind) {
     case WorkKind::LoadPersistedState:
         loadPersistedState();
+        loadCommunityPrior();
+        publishStatusEvent();
+        break;
+    case WorkKind::ReloadPrior:
         loadCommunityPrior();
         publishStatusEvent();
         break;
@@ -1866,7 +1885,7 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
 
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
-        if (!shot.hydraulicOnly) {
+        if (!shot.hydraulicOnly && shot.localOptimizationEnabled) {
             if (workspace_->activeContextKey != shot.contextKey) {
                 workspace_->resetContext(shot.contextKey, shot.beanContextId, shot.grinderContextId, shot.profileId,
                                          shot.profileLabel, shot.rawProfileHash, shot.tasteGoal, currentMode);
@@ -1928,8 +1947,8 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
         }
 
         // 2. Register recipe / spline point for CPBO and construct a pairwise preference prompt against incumbent anchor.
-        if (!shot.hydraulicOnly && !shot.excludeFromOptimization && shot.hasUsableDose &&
-            workspace_->findPointByShotId(shot.shotId) < 0) {
+        if (!shot.hydraulicOnly && shot.localOptimizationEnabled && !shot.excludeFromOptimization &&
+            shot.hasUsableDose && workspace_->findPointByShotId(shot.shotId) < 0) {
             const AutoTuning::RecipeDomain domain = controller_->getSettings().getRLRecipeDomain();
             const double fineness = std::clamp(
                 (static_cast<double>(shot.relativeGrindSteps) + domain.grindRadiusSteps) /
@@ -2100,6 +2119,11 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
     queueMainThreadEvent(std::move(ackEv));
 
     if (initialSplineRec.has_value()) {
+        if (controller_->getSettings().isRLCommunityUploadEnabled()) {
+            if (auto *communityUpload = controller_->getCommunityUploadPort()) {
+                communityUpload->enqueueRecommendation(*initialSplineRec);
+            }
+        }
         if (auto *store = controller_->getAutoTuningRecordStore()) {
             store->storeRecommendation(*initialSplineRec);
         }
@@ -2200,6 +2224,30 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
 
     if (pointsCopy.size() < 2 || compsCopy.empty() || anchorIdx >= pointsCopy.size()) {
         return;
+    }
+
+    if (feedback.label != AutoTuning::PreferenceLabel::Abstain &&
+        controller_->getSettings().isRLCommunityUploadEnabled()) {
+        if (auto *communityUpload = controller_->getCommunityUploadPort()) {
+            AutoTuning::PreferenceFeedback normalizedFeedback = feedback;
+            if (normalizedFeedback.optimizationRunId.empty()) {
+                normalizedFeedback.optimizationRunId = runId;
+            }
+            if (normalizedFeedback.comparisonMode == AutoTuning::ComparisonMode::None) {
+                normalizedFeedback.comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
+            }
+            if (!normalizedFeedback.tasteGoal.valid()) {
+                normalizedFeedback.tasteGoal = goal;
+            }
+            AutoTuning::CommunityComparisonContext compCtx;
+            compCtx.machineId = machineId();
+            compCtx.beanContextId = beanId;
+            compCtx.grinderContextId = grinderId;
+            compCtx.profileId = profileId;
+            compCtx.rawProfileHash = rawHash;
+            compCtx.createdAt = std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
+            communityUpload->enqueueComparison(normalizedFeedback, compCtx);
+        }
     }
 
     const std::size_t rawDim = OnBoardOpt::rawDimForMode(mode);
@@ -2505,6 +2553,11 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
              mes.acquisitionValue, rec.grindDeltaStepsFromCurrent, rec.nextDoseG, rec.targetYieldG, nextSpline[0],
              nextSpline[1], nextSpline[2]);
 
+    if (controller_->getSettings().isRLCommunityUploadEnabled()) {
+        if (auto *communityUpload = controller_->getCommunityUploadPort()) {
+            communityUpload->enqueueRecommendation(rec);
+        }
+    }
     if (auto *store = controller_->getAutoTuningRecordStore()) {
         store->storeRecommendation(rec);
     }

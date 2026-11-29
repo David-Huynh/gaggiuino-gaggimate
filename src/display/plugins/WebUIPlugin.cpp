@@ -177,10 +177,8 @@ static String otaReleaseUrlForChannel(const String &channel) {
 }
 
 static const char *otaDisplayFirmwareName() {
-#if defined(GAGGIMATE_UART_COMMS) && defined(GAGGIMATE_N16R8)
+#if defined(GAGGIMATE_UART_COMMS)
     return "display-headless-uart-n16r8-firmware.bin";
-#elif defined(GAGGIMATE_UART_COMMS)
-    return "display-headless-uart-firmware.bin";
 #elif defined(GAGGIMATE_HEADLESS)
     return "display-headless-firmware.bin";
 #else
@@ -1356,6 +1354,9 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
 
 void WebUIPlugin::loop() {
     if (otaUpdateCheckComplete.exchange(false, std::memory_order_acquire)) {
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+        pluginManager->trigger("ota:check:end");
+#endif
         pluginManager->trigger("ota:update:status", "value", ota->isUpdateAvailable());
         updateOTAStatus();
     }
@@ -1734,10 +1735,16 @@ void WebUIPlugin::startOTAUpdateCheck(const unsigned long now) {
         return;
     }
     otaUpdateCheckComplete.store(false, std::memory_order_release);
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    pluginManager->trigger("ota:check:start");
+#endif
     // mbedTLS handshake buffers are routed to PSRAM via mbedtlsPsramCalloc, so 8 KB
     // internal DRAM stack provides ample margin without failing under heap fragmentation.
     if (xTaskCreatePinnedToCore(otaUpdateCheckTask, "OTA update check", 8192, this, 1, nullptr, 0) != pdPASS) {
         otaUpdateCheckInProgress.store(false, std::memory_order_release);
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+        pluginManager->trigger("ota:check:end");
+#endif
         ota->setCheckError("low_memory");
         lastUpdateCheck = now != 0 ? now : 1;
         ESP_LOGE("WebUIPlugin", "Unable to start OTA update check task (largest internal block=%u B)",
@@ -3455,6 +3462,10 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
             settings->setRLCommunityUploadPrompted(request->arg("rlCommunityUploadPrompted") == "1");
             if (request->hasArg("rlUploadBaseUrl"))
                 settings->setRLUploadBaseUrl(request->arg("rlUploadBaseUrl"));
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+            if (request->hasArg("rlPriorUrl"))
+                settings->setRLPriorUrl(request->arg("rlPriorUrl"));
+#endif
             if (!rlEnabled) {
                 settings->setRLLocalOptimizationEnabled(false);
             }
@@ -3825,6 +3836,10 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
     doc["rlCommunityUploadEnabled"] = settings.isRLCommunityUploadEnabled();
     doc["rlCommunityUploadPrompted"] = settings.isRLCommunityUploadPrompted();
     doc["rlUploadBaseUrl"] = settings.getRLUploadBaseUrl();
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    doc["rlUploadDefaultBaseUrl"] = settings.getEffectiveRLUploadBaseUrl();
+    doc["rlPriorUrl"] = settings.getRLPriorUrl();
+#endif
     doc["rlUploadCredentialConfigured"] = settings.hasRLUploadCredentials();
     doc["communityUploadRequested"] = settings.isRLCommunityUploadEnabled();
     doc["communityUploadEffective"] = communityUploadEffective;

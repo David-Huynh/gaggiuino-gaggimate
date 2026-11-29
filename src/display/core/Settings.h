@@ -418,13 +418,29 @@ class Settings {
     String getRLUploadTokenId() const { return rlUploadTokenId.get(); }
     String getRLUploadSecret() const { return rlUploadSecret.get(); }
     bool hasRLUploadCredentials() const {
-        return !getRLUploadInstallId().isEmpty() && !getRLUploadTokenId().isEmpty() && getRLUploadSecret().length() >= 32;
+        const bool legacy =
+            !getRLUploadInstallId().isEmpty() && !getRLUploadTokenId().isEmpty() && getRLUploadSecret().length() >= 32;
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+        return legacy || hasRLOnBoardUploadCredentials();
+#else
+        return legacy;
+#endif
     }
     String getRLAutoTuningProviderMode() const { return rlAutoTuningProviderMode.get(); }
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     bool isRLOnBoardShadowOnly() const { return rlOnBoardShadowOnly.get(); }
     bool isRLOnBoardShadowLogging() const { return rlOnBoardShadowLogging.get(); }
     String getRLOnBoardControlMode() const { return rlOnBoardControlMode.get(); }
+    String getEffectiveRLUploadBaseUrl() const;
+    String getRLUploadEd25519Seed() const { return rlUploadEd25519Seed.get(); }
+    String getRLUploadEd25519Pub() const { return rlUploadEd25519Pub.get(); }
+    bool hasRLOnBoardUploadCredentials() const {
+        return !getRLUploadInstallId().isEmpty() && !getRLUploadTokenId().isEmpty() &&
+               getRLUploadEd25519Seed().length() == 64 && getRLUploadEd25519Pub().length() == 64;
+    }
+    String getRLPriorUrl() const { return rlPriorUrl.get(); }
+    String getEffectiveRLPriorUrl() const;
+    String getRLPriorEtag() const { return rlPriorEtag.get(); }
 #endif
     String getRLBeanContextId() const { return rlBeanContextId.get(); }
     String getRLBeanContextName() const { return rlBeanContextName.get(); }
@@ -558,6 +574,10 @@ class Settings {
     void setRLOnBoardShadowOnly(bool shadowOnly);
     void setRLOnBoardShadowLogging(bool enabled);
     void setRLOnBoardControlMode(const String &controlMode);
+    void setRLOnBoardUploadCredentials(const String &installId, const String &tokenId, const String &ed25519SeedHex,
+                                       const String &ed25519PubHex);
+    void setRLPriorUrl(const String &url);
+    void setRLPriorEtag(const String &etag);
 #endif
     void setRLBeanContextId(const String &contextId);
     void setRLBeanContextName(const String &contextName);
@@ -760,6 +780,10 @@ class Settings {
     Property<bool> rlOnBoardShadowOnly{registry, "rl_ob_shad", true};
     Property<bool> rlOnBoardShadowLogging{registry, "rl_ob_slog", true};
     Property<String> rlOnBoardControlMode{registry, "rl_ob_mode", "recipe_only"};
+    Property<String> rlUploadEd25519Seed{registry, "rl_up_edsk", ""};
+    Property<String> rlUploadEd25519Pub{registry, "rl_up_edpk", ""};
+    Property<String> rlPriorUrl{registry, "rl_prior_url", ""};
+    Property<String> rlPriorEtag{registry, "rl_prior_etg", ""};
 #endif
     Property<String> rlBeanContextId{registry, "rl_ctx_id", ""};
     Property<String> rlBeanContextName{registry, "rl_ctx_nm", ""};

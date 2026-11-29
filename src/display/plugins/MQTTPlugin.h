@@ -26,7 +26,6 @@ class MQTTPlugin : public Plugin, public AutoTuning::OptimizerTransportPort {
     bool connect(Controller *controller);
     void loop() override;
     bool configured() const override;
-    bool enqueueCommunityHandoff(const std::string &payload) override;
     bool connected() const override;
     AutoTuning::ShotSubmissionResult publishShot(AutoTuning::ShotRecord const &shot,
                                                   AutoTuning::ShotDeliveryAttempt const &attempt) override;
@@ -110,6 +109,7 @@ class MQTTPlugin : public Plugin, public AutoTuning::OptimizerTransportPort {
     void addUartDiagnostics(JsonDocument &doc) const;
     bool isAutoTuningEnabled() const;
     bool isAutoTuningParticipating() const;
+    bool offBoardCommunityUploadActive() const;
     bool restoreBestAuthorized(const AutoTuning::Recommendation &recommendation) const;
     void requestRestoreBest(Event &event);
     void rememberConfirmedRecipe(Event &event);

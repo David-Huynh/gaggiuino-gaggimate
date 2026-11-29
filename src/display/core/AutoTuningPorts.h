@@ -26,7 +26,6 @@ class OptimizerTransportPort {
   public:
     virtual ~OptimizerTransportPort() = default;
 
-    virtual bool enqueueCommunityHandoff(const std::string &payload) { return false; }
     virtual bool configured() const = 0;
     virtual bool connected() const = 0;
     virtual ShotSubmissionResult publishShot(ShotRecord const &shot, ShotDeliveryAttempt const &attempt) = 0;
@@ -104,12 +103,34 @@ class OnBoardOptimizerPort {
     virtual std::uint8_t controlMode() const { return 0; }
     virtual bool setControlMode(std::uint8_t) { return false; }
     virtual bool resetActiveSplineDelta() { return false; }
+    virtual bool reloadCommunityPrior() { return false; }
     virtual OnBoardRuntimeTelemetry runtimeTelemetry() const { return OnBoardRuntimeTelemetry{}; }
     virtual ShotSubmissionResult submitShot(ShotRecord const &shot, ShotDeliveryAttempt const &attempt) = 0;
     virtual bool submitHydraulicShot(ShotRecord const &) { return false; }
     virtual bool onLiveShotStarted(LiveShotStarted const &event) = 0;
     virtual bool onLiveShotSample(LiveShotSample const &event) = 0;
     virtual bool onLiveShotEnded(LiveShotEnded const &event) = 0;
+};
+
+struct CommunityComparisonContext {
+    std::string machineId;
+    std::string beanContextId;
+    std::string grinderContextId;
+    std::string profileId;
+    std::string rawProfileHash;
+    Timestamp createdAt = 0;
+};
+
+class CommunityUploadPort {
+  public:
+    virtual ~CommunityUploadPort() = default;
+
+    virtual bool enqueueShot(ShotRecord const &shot) = 0;
+    virtual bool enqueueComparison(PreferenceFeedback const &feedback,
+                                   CommunityComparisonContext const &context) = 0;
+    virtual bool enqueueRecommendation(Recommendation const &recommendation) = 0;
+    virtual bool patchShotCorrection(ShotCorrection const &correction) = 0;
+    virtual void requestSync() = 0;
 };
 
 } // namespace AutoTuning

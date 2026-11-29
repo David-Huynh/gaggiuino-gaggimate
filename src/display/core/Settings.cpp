@@ -505,6 +505,11 @@ void Settings::setRLUploadBaseUrl(const String &url) {
         rlUploadInstallId.set("");
         rlUploadTokenId.set("");
         rlUploadSecret.set("");
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+        rlUploadEd25519Seed.set("");
+        rlUploadEd25519Pub.set("");
+        rlPriorEtag.set("");
+#endif
     }
     rlUploadBaseUrl.set(normalized);
 }
@@ -525,6 +530,10 @@ void Settings::clearRLUploadCredentials() {
     rlUploadInstallId.set("");
     rlUploadTokenId.set("");
     rlUploadSecret.set("");
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    rlUploadEd25519Seed.set("");
+    rlUploadEd25519Pub.set("");
+#endif
 }
 
 void Settings::setRLAutoTuningProviderMode(const String &providerMode) {
@@ -543,6 +552,75 @@ void Settings::setRLOnBoardControlMode(const String &controlMode) {
     } else {
         rlOnBoardControlMode.set("recipe_only");
     }
+}
+
+String Settings::getEffectiveRLUploadBaseUrl() const {
+    String url = rlUploadBaseUrl.get();
+    url.trim();
+#if defined(ESPRESSORL_SUPABASE_BASE_URL)
+    if (url.isEmpty()) {
+        url = ESPRESSORL_SUPABASE_BASE_URL;
+        url.trim();
+    }
+#endif
+    while (url.endsWith("/")) {
+        url.remove(url.length() - 1);
+    }
+    return url;
+}
+
+void Settings::setRLOnBoardUploadCredentials(const String &installId, const String &tokenId, const String &ed25519SeedHex,
+                                             const String &ed25519PubHex) {
+    String normalizedInstallId = installId;
+    String normalizedTokenId = tokenId;
+    String normalizedSeed = ed25519SeedHex;
+    String normalizedPub = ed25519PubHex;
+    normalizedInstallId.trim();
+    normalizedTokenId.trim();
+    normalizedSeed.trim();
+    normalizedSeed.toLowerCase();
+    normalizedPub.trim();
+    normalizedPub.toLowerCase();
+    rlUploadInstallId.set(normalizedInstallId);
+    rlUploadTokenId.set(normalizedTokenId);
+    rlUploadSecret.set("");
+    rlUploadEd25519Seed.set(normalizedSeed);
+    rlUploadEd25519Pub.set(normalizedPub);
+}
+
+void Settings::setRLPriorUrl(const String &url) {
+    String normalized = url;
+    normalized.trim();
+    if (normalized != rlPriorUrl.get()) {
+        rlPriorEtag.set("");
+    }
+    rlPriorUrl.set(normalized);
+}
+
+String Settings::getEffectiveRLPriorUrl() const {
+    String url = rlPriorUrl.get();
+    url.trim();
+    if (!url.isEmpty()) {
+        return url;
+    }
+#if defined(ESPRESSORL_PRIOR_URL)
+    url = ESPRESSORL_PRIOR_URL;
+    url.trim();
+    if (!url.isEmpty()) {
+        return url;
+    }
+#endif
+    const String base = getEffectiveRLUploadBaseUrl();
+    if (base.isEmpty()) {
+        return "";
+    }
+    return base + "/storage/v1/object/public/espressorl-priors/prior.bin";
+}
+
+void Settings::setRLPriorEtag(const String &etag) {
+    String normalized = etag;
+    normalized.trim();
+    rlPriorEtag.set(normalized);
 }
 #endif
 

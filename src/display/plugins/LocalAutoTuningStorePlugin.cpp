@@ -512,6 +512,11 @@ bool LocalAutoTuningStorePlugin::correctShot(AutoTuning::ShotCorrection const &c
         reason = "Unable to persist the corrected shot summary";
         return false;
     }
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    if (controller && controller->getCommunityUploadPort()) {
+        controller->getCommunityUploadPort()->patchShotCorrection(correction);
+    }
+#endif
     requestStatusRefresh();
     return true;
 }

@@ -42,16 +42,6 @@ this fork. The UART N16R8 display downloads
 connection and shows a failure if it exhausts its retries. A successful update
 boots the new ESP32 application and preserves LittleFS.
 
-Other UART variants:
-
-```bash
-# ESP32-S3 DevKitC-1 N8, no PSRAM
-pio run -e display-headless-uart -t upload
-
-# N8 with hardware scale support disabled
-pio run -e display-headless-uart-no-hwscale -t upload
-```
-
 ## Step 3 - Initialize or restore LittleFS when needed
 
 Uploading LittleFS is optional for normal firmware and WebUI updates. Use it
@@ -72,9 +62,7 @@ use OTA and leave LittleFS untouched.
 
 | Environment | Board | Notes |
 |---|---|---|
-| `display-headless-uart` | ESP32-S3 DevKitC-1 N8 | 8 MB flash, no PSRAM, UART, HomeKit omitted to fit the OTA slot |
-| `display-headless-uart-n16r8` | ESP32-S3 DevKitC-1 N16R8 | 16 MB flash, 8 MB OPI PSRAM, UART |
-| `display-headless-uart-no-hwscale` | ESP32-S3 DevKitC-1 N8 | UART with hardware scale support disabled |
+| `display-headless-uart-n16r8` | ESP32-S3 DevKitC-1 N16R8 | 16 MB flash, 8 MB OPI PSRAM, UART, on-board EspressoRL |
 | `display-headless` | LilyGo T-RGB | Headless build using the N16R8 display board |
 | `display-headless-8m` | Seeed XIAO ESP32-S3 | 8 MB flash variant |
 | `display-headless-4m` | ESP32-S3 SuperMini | 4 MB flash variant |

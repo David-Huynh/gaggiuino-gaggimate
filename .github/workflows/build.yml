@@ -113,12 +113,6 @@ jobs:
           target: 'headless'
           firmware_dir: 'upload/headless'
           firmware_files: 'bootloader.bin,partitions.bin,firmware.bin,filesystem.bin'
-      - name: Build headless UART
-        run: |
-          pio run -e display-headless-uart
-          cp .pio/build/display-headless-uart/firmware.bin out/display-headless-uart-firmware.bin
-          cp .pio/build/display-headless-uart/partitions.bin out/display-headless-uart-partitions.bin
-          cp .pio/build/display-headless-uart/bootloader.bin out/display-headless-uart-bootloader.bin
       - name: Build headless UART N16R8
         run: |
           pio run -e display-headless-uart-n16r8

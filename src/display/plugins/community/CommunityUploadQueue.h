@@ -1,6 +1,8 @@
 #ifndef COMMUNITYUPLOADQUEUE_H
 #define COMMUNITYUPLOADQUEUE_H
 
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)
+
 #include <Arduino.h>
 #include <cstddef>
 #include <cstdint>
@@ -65,7 +67,6 @@ class CommunityUploadQueue {
     Stats stats() const;
     bool discardMismatched(const String &endpoint, bool hasCredentials, const String &installId);
     void prune();
-    void removeOneLegacyItem();
 
   private:
     bool ensureDirectoryUnlocked(StorageCoordinator::FlashLease &flashLease) const;
@@ -82,4 +83,5 @@ class CommunityUploadQueue {
     mutable SemaphoreHandle_t mutex = nullptr;
 };
 
+#endif // defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)
 #endif // COMMUNITYUPLOADQUEUE_H

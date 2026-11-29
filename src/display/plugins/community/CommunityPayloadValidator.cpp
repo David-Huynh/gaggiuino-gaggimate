@@ -1,5 +1,7 @@
 #include "CommunityPayloadValidator.h"
 
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -563,6 +565,14 @@ static bool preflightComparison(JsonObjectConst payload, const String &recordId,
 }
 
 bool validateRecord(JsonObjectConst payload, const String &recordType, const String &recordId, String &reason) {
+    static constexpr const char *DISALLOWED_FREE_TEXT[] = {
+        "profile_label", "final_phase_name", "reference_label", "reason", "apply_error",
+    };
+    for (const char *key : DISALLOWED_FREE_TEXT) {
+        if (!payload[key].isNull()) {
+            return failPreflight(reason, String(key) + " is disallowed in minimized community uploads");
+        }
+    }
     if (recordType == "shot") {
         return preflightShot(payload, recordId, reason);
     }
@@ -627,3 +637,5 @@ static bool recommendationTimestampOrder(JsonObjectConst payload, String &reason
 }
 
 } // namespace CommunityPayloadValidator
+
+#endif // defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)

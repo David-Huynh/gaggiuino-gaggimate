@@ -291,8 +291,9 @@ void MQTTPlugin::requestReconnect() {
     }
     Settings const &settings = controller->getSettings();
     ConnectionConfiguration next;
-    next.autoTuning = settings.isRLCommunityUploadEnabled() || (settings.isRLAutoTuningEnabled() &&
-                      settings.getRLAutoTuningProviderMode() == AutoTuning::PROVIDER_OFF_BOARD);
+    next.autoTuning = offBoardCommunityUploadActive() ||
+                      (settings.isRLAutoTuningEnabled() &&
+                       settings.getRLAutoTuningProviderMode() == AutoTuning::PROVIDER_OFF_BOARD);
     next.legacyHomeAssistant = FeatureFlags::legacyHomeAssistantMqtt && settings.isHomeAssistant();
     next.host = settings.getHomeAssistantIP();
     next.port = settings.getHomeAssistantPort();
@@ -573,10 +574,6 @@ bool MQTTPlugin::publishNow(const String &topic, const String &message, const bo
     return client.publish(topic, message, retained, std::clamp(qos, 0, 2));
 }
 
-bool MQTTPlugin::enqueueCommunityHandoff(const std::string &payload) {
-    return publish("rl/community/handoff", payload.c_str(), false, 1, true);
-}
-
 bool MQTTPlugin::enqueueDurablePublish(const String &topic, const String &message, const bool retained, const int qos) {
     auto flashLease = StorageCoordinator::instance().acquireFlash();
     MqttOutboxLock lock(outboxMutex);
@@ -596,8 +593,6 @@ bool MQTTPlugin::enqueueDurablePublish(const String &topic, const String &messag
     const size_t expected = measureJson(doc);
 
     unsigned long long nextSequence = 1;
-    const bool cloudHandoff = topic.endsWith("/rl/community/handoff");
-    bool cloudHandoffPending = false;
     size_t queuedCount = 0;
     size_t queuedBytes = 0;
     File directory = LittleFS.open(MQTT_OUTBOX_DIR);
@@ -616,22 +611,18 @@ bool MQTTPlugin::enqueueDurablePublish(const String &topic, const String &messag
             if (slash >= 0) {
                 name = name.substring(slash + 1);
             }
-            cloudHandoffPending = cloudHandoffPending || (name.startsWith("c") && name.endsWith(".json"));
-            const unsigned long long sequence = std::strtoull(name.c_str() + (name.startsWith("c") ? 1 : 0), nullptr, 10);
+            const unsigned long long sequence = std::strtoull(name.c_str(), nullptr, 10);
             nextSequence = std::max(nextSequence, sequence + 1);
             queued = directory.openNextFile();
         }
         directory.close();
     }
-    // Keep room for user feedback and allow only one legacy cloud record in flight.
-    if (cloudHandoff && (cloudHandoffPending || queuedCount >= MAX_MQTT_OUTBOX_ITEMS - 8 ||
-                        queuedBytes + expected > MAX_MQTT_OUTBOX_BYTES - 64 * 1024)) return false;
     if (queuedCount >= MAX_MQTT_OUTBOX_ITEMS || queuedBytes + expected > MAX_MQTT_OUTBOX_BYTES) {
         ESP_LOGE(LOG_TAG.c_str(), "MQTT lifecycle outbox is full");
         return false;
     }
     char path[48];
-    snprintf(path, sizeof(path), "%s/%s%020llu.json", MQTT_OUTBOX_DIR, cloudHandoff ? "c" : "", nextSequence);
+    snprintf(path, sizeof(path), "%s/%020llu.json", MQTT_OUTBOX_DIR, nextSequence);
     const String tempPath = AtomicFile::temporaryPath(path);
     if (!LittleFSUtil::removeIfExists(tempPath)) {
         return false;
@@ -1244,7 +1235,7 @@ void MQTTPlugin::handleRecommendation(const String &payload) {
 
 void MQTTPlugin::handleShotDeliveryAck(const String &payload) {
     if (!pluginManager || !controller ||
-        (!controller->getSettings().isRLCommunityUploadEnabled() &&
+        (!offBoardCommunityUploadActive() &&
          !AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), this).routeOffBoardTransport()) ||
         payload.isEmpty()) {
         return;
@@ -1274,7 +1265,7 @@ void MQTTPlugin::handleShotDeliveryAck(const String &payload) {
 }
 
 void MQTTPlugin::handleStatus(const String &payload) {
-    if (!pluginManager || (!isAutoTuningEnabled() && !controller->getSettings().isRLCommunityUploadEnabled()))
+    if (!pluginManager || (!isAutoTuningEnabled() && !offBoardCommunityUploadActive()))
         return;
     JsonDocument doc;
     DeserializationError error = deserializeJson(doc, payload);
@@ -1361,21 +1352,29 @@ void MQTTPlugin::handleStatus(const String &payload) {
             latestStatusRecentShotsJson = recent;
         }
     }
-    Event cloud;
-    cloud.id = "rl:community-upload:status";
-    cloud.setInt("requested", controller->getSettings().isRLCommunityUploadEnabled());
-    cloud.setInt("effective", latestStatusCommunityUploadEnabled && latestStatusRuntimeHealthUploadConfigured);
-    cloud.setInt("configured", latestStatusRuntimeHealthUploadConfigured);
-    cloud.setInt("storage_available", true);
-    cloud.setString("storage_backend", "container");
-    cloud.setInt("pending_count", latestStatusUploadQueueCount);
-    cloud.setInt("failed_count", doc["upload_queue_failed_count"] | 0);
-    cloud.setInt("rejected_count", latestStatusUploadQueueRejectedCount);
-    cloud.setString("status", latestStatusCommunityUploadEnabled && latestStatusRuntimeHealthUploadConfigured ? "ready" : "attention");
-    cloud.setString("summary", latestStatusCommunityUploadEnabled
-        ? (latestStatusRuntimeHealthUploadConfigured ? "EspressoRL container owns cloud delivery" : "Configure cloud registration in the EspressoRL container")
-        : "Enable community upload in the EspressoRL container");
-    pluginManager->trigger(cloud);
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    const bool onBoardOwnsCommunity =
+        controller->getSettings().getRLAutoTuningProviderMode() == AutoTuning::PROVIDER_ON_BOARD;
+#else
+    const bool onBoardOwnsCommunity = false;
+#endif
+    if (!onBoardOwnsCommunity) {
+        Event cloud;
+        cloud.id = "rl:community-upload:status";
+        cloud.setInt("requested", controller->getSettings().isRLCommunityUploadEnabled());
+        cloud.setInt("effective", latestStatusCommunityUploadEnabled && latestStatusRuntimeHealthUploadConfigured);
+        cloud.setInt("configured", latestStatusRuntimeHealthUploadConfigured);
+        cloud.setInt("storage_available", true);
+        cloud.setString("storage_backend", "container");
+        cloud.setInt("pending_count", latestStatusUploadQueueCount);
+        cloud.setInt("failed_count", doc["upload_queue_failed_count"] | 0);
+        cloud.setInt("rejected_count", latestStatusUploadQueueRejectedCount);
+        cloud.setString("status", latestStatusCommunityUploadEnabled && latestStatusRuntimeHealthUploadConfigured ? "ready" : "attention");
+        cloud.setString("summary", latestStatusCommunityUploadEnabled
+            ? (latestStatusRuntimeHealthUploadConfigured ? "EspressoRL container owns cloud delivery" : "Configure cloud registration in the EspressoRL container")
+            : "Enable community upload in the EspressoRL container");
+        pluginManager->trigger(cloud);
+    }
     Event event;
     event.id = "rl:status:received";
     event.setInt("seen", latestStatusSeen ? 1 : 0);
@@ -1761,7 +1760,7 @@ void MQTTPlugin::publishRecommendationApply(bool doseApplied, bool yieldApplied,
 }
 
 bool MQTTPlugin::publishShotCorrection(Event const &event) {
-    if (!controller || (!isAutoTuningParticipating() && !controller->getSettings().isRLCommunityUploadEnabled()))
+    if (!controller || (!isAutoTuningParticipating() && !offBoardCommunityUploadActive()))
         return false;
 
     AutoTuning::ShotCorrection const *correction = event.getPayload<AutoTuning::ShotCorrection>();
@@ -1950,6 +1949,18 @@ bool MQTTPlugin::isAutoTuningParticipating() const {
     return AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), this).acceptActionableRecommendations();
 }
 
+bool MQTTPlugin::offBoardCommunityUploadActive() const {
+    if (!controller)
+        return false;
+    Settings const &settings = controller->getSettings();
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    if (settings.getRLAutoTuningProviderMode() == AutoTuning::PROVIDER_ON_BOARD) {
+        return false;
+    }
+#endif
+    return settings.isRLCommunityUploadEnabled();
+}
+
 bool MQTTPlugin::configured() const {
     if (!controller)
         return false;
@@ -1958,7 +1969,7 @@ bool MQTTPlugin::configured() const {
                                     settings.getRLAutoTuningProviderMode() == AutoTuning::PROVIDER_OFF_BOARD;
     const int port = settings.getHomeAssistantPort();
     const bool legacyHomeAssistant = FeatureFlags::legacyHomeAssistantMqtt && settings.isHomeAssistant();
-    return (offBoardAutoTuning || settings.isRLCommunityUploadEnabled() || legacyHomeAssistant) && !settings.getHomeAssistantIP().isEmpty() && port > 0 &&
+    return (offBoardAutoTuning || offBoardCommunityUploadActive() || legacyHomeAssistant) && !settings.getHomeAssistantIP().isEmpty() && port > 0 &&
            port <= 65535;
 }
 
@@ -1967,7 +1978,7 @@ bool MQTTPlugin::connected() const { return mqttWasConnected.load(std::memory_or
 AutoTuning::ShotSubmissionResult
 MQTTPlugin::publishShot(AutoTuning::ShotRecord const &shot,
                         AutoTuning::ShotDeliveryAttempt const &attempt) {
-    if (!controller || (!controller->getSettings().isRLCommunityUploadEnabled() &&
+    if (!controller || (!offBoardCommunityUploadActive() &&
         !AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), this).routeOffBoardTransport())) {
         return {AutoTuning::ShotSubmissionOutcome::NotConnected,
                 "optimizer_transport_disabled"};

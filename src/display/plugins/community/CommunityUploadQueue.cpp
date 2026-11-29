@@ -1,5 +1,7 @@
 #include "CommunityUploadQueue.h"
 
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)
+
 #include "CommunityPayloadValidator.h"
 #include <display/util/AtomicFile.h>
 #include <display/util/LittleFSUtil.h>
@@ -17,7 +19,6 @@
 
 namespace {
 
-constexpr const char *LEGACY_QUEUE_DIR = "/rlu";
 constexpr const char *QUEUE_DIR = "/rlu2";
 constexpr size_t MAX_QUEUE_ITEMS = 24;
 constexpr size_t MAX_QUEUE_BYTES = 384 * 1024;
@@ -741,16 +742,4 @@ void CommunityUploadQueue::prune() {
     }
 }
 
-void CommunityUploadQueue::removeOneLegacyItem() {
-    QueueLock lock(mutex);
-    if (!lock.locked) {
-        return;
-    }
-    auto flashLease = StorageCoordinator::instance().acquireFlash();
-    std::vector<String> paths;
-    if (!listRegularPaths(LEGACY_QUEUE_DIR, paths, flashLease) ||
-        paths.empty()) {
-        return;
-    }
-    LittleFS.remove(paths.front());
-}
+#endif // defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)

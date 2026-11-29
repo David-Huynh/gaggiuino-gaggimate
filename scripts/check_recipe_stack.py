@@ -65,7 +65,7 @@ def main():
         raise SystemExit(f"Combined recovery/projection frames exceed 1536 bytes: {recovery_frames}")
     print(f"PASS combined recovery/projection frames: {recovery_frames} bytes (budget 1536)")
 
-    # CommunityUploadQueue runs on the 6 KB CloudHandoff task; keep the 4 KB flash chunk off the stack.
+    # CommunityUploadQueue runs on the transient 8 KB CloudSync task; keep the 4 KB flash chunk off the stack.
     queue_obj = ROOT / f".pio/build/{args.environment}/src/display/plugins/community/CommunityUploadQueue.cpp.o"
     if queue_obj.exists():
         q_out = subprocess.check_output([str(objdump), "-d", "-C", str(queue_obj)], text=True)
@@ -95,6 +95,20 @@ def main():
              "EspressoRL::conditionalJndProbsBivariateTruncated", 1536),
             (core_dir / "Ed25519Verify.cpp.o",
              "EspressoRL::ed25519Verify", 1024),
+            (core_dir / "Ed25519Verify.cpp.o",
+             "EspressoRL::ed25519DerivePublicKey", 512),
+            (core_dir / "Ed25519Verify.cpp.o",
+             "EspressoRL::ed25519Sign", 512),
+            (core_dir / "CommunityUploadCrypto.cpp.o",
+             "EspressoRL::solveRegistrationPow", 1024),
+            (build_root / "src/display/plugins/community/SupabaseDirectClient.cpp.o",
+             "SupabaseDirectClient::registerInstall", 1024),
+            (build_root / "src/display/plugins/community/SupabaseDirectClient.cpp.o",
+             "SupabaseDirectClient::uploadRecord", 1024),
+            (build_root / "src/display/plugins/community/SupabaseDirectClient.cpp.o",
+             "SupabaseDirectClient::fetchCommunityPrior", 1024),
+            (build_root / "src/display/plugins/CommunityUploadPlugin.cpp.o",
+             "CommunityUploadPlugin::runDirectSyncPass", 1024),
         ]
         onboard_frames = {}
         out_cache = {}

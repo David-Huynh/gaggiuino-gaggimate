@@ -442,8 +442,9 @@ void reduceScalarModL(std::uint8_t out[32], const std::uint8_t in64[64]) {
         x[i] = 0;
     }
     std::int64_t carry = 0;
+    const std::int64_t qTop = floorDivPow2(x[31], 4);
     for (int j = 0; j < 32; ++j) {
-        x[j] += carry - (x[31] >> 4) * static_cast<std::int64_t>(ORDER_L[j]);
+        x[j] += carry - qTop * static_cast<std::int64_t>(ORDER_L[j]);
         carry = floorDivPow2(x[j], 8);
         x[j] -= carry * 256LL;
     }
@@ -458,9 +459,155 @@ void reduceScalarModL(std::uint8_t out[32], const std::uint8_t in64[64]) {
         }
         out[i] = static_cast<std::uint8_t>(x[i] & 0xffLL);
     }
+    // Guarantee strict canonical 0 <= out < L (RFC 8032).
+    while (!scalarLessThanL(out)) {
+        std::int32_t borrow = 0;
+        for (int i = 0; i < 32; ++i) {
+            const std::int32_t diff =
+                static_cast<std::int32_t>(out[i]) - static_cast<std::int32_t>(ORDER_L[i]) - borrow;
+            if (diff < 0) {
+                out[i] = static_cast<std::uint8_t>(diff + 256);
+                borrow = 1;
+            } else {
+                out[i] = static_cast<std::uint8_t>(diff);
+                borrow = 0;
+            }
+        }
+    }
+}
+
+void scalarMulAddModL(std::uint8_t out[32], const std::uint8_t k[32], const std::uint8_t a[32],
+                      const std::uint8_t r[32], std::uint64_t acc[64], std::uint8_t wide[64]) {
+    std::memset(acc, 0, sizeof(std::uint64_t) * 64u);
+    for (int i = 0; i < 32; ++i) {
+        acc[i] = static_cast<std::uint64_t>(r[i]);
+    }
+    for (int i = 0; i < 32; ++i) {
+        const std::uint64_t ki = static_cast<std::uint64_t>(k[i]);
+        for (int j = 0; j < 32; ++j) {
+            acc[i + j] += ki * static_cast<std::uint64_t>(a[j]);
+        }
+    }
+    std::uint64_t carry = 0;
+    for (int i = 0; i < 64; ++i) {
+        const std::uint64_t sum = acc[i] + carry;
+        wide[i] = static_cast<std::uint8_t>(sum & 0xffULL);
+        carry = sum >> 8;
+    }
+    reduceScalarModL(out, wide);
+}
+
+void clampEd25519Scalar(std::uint8_t scalar[32]) {
+    scalar[0] &= 248u;
+    scalar[31] &= 127u;
+    scalar[31] |= 64u;
+}
+
+void loadBasePoint(Point &baseB) {
+    set25519(baseB.x, BX);
+    set25519(baseB.y, BY);
+    set25519(baseB.z, GF1);
+    M(baseB.t, baseB.x, baseB.y);
+}
+
+void secureZero(void *ptr, std::size_t len) {
+    volatile std::uint8_t *p = static_cast<volatile std::uint8_t *>(ptr);
+    while (len-- > 0) {
+        *p++ = 0;
+    }
 }
 
 } // namespace
+
+bool ed25519DerivePublicKey(const std::uint8_t seed[ED25519_SEED_BYTES],
+                            std::uint8_t publicKeyOut[ED25519_PUBLIC_KEY_BYTES]) {
+    if (seed == nullptr || publicKeyOut == nullptr) {
+        return false;
+    }
+    struct DeriveWorkspace {
+        Point baseB;
+        Point pubPt;
+        Point acc;
+        Point cur;
+        Point tmp;
+        Sha512 hasher;
+        std::uint8_t digest[64]{};
+    };
+    auto ws = std::make_unique<DeriveWorkspace>();
+    if (!ws) {
+        return false;
+    }
+    ws->hasher.update(seed, ED25519_SEED_BYTES);
+    ws->hasher.finalize(ws->digest);
+    clampEd25519Scalar(ws->digest);
+    loadBasePoint(ws->baseB);
+    scalarMult(ws->pubPt, ws->baseB, ws->digest, ws->acc, ws->cur, ws->tmp);
+    encodePoint(publicKeyOut, ws->pubPt);
+    secureZero(ws.get(), sizeof(DeriveWorkspace));
+    return true;
+}
+
+bool ed25519Sign(const std::uint8_t seed[ED25519_SEED_BYTES], const std::uint8_t *message, std::size_t messageLen,
+                 std::uint8_t signatureOut[ED25519_SIGNATURE_BYTES]) {
+    if (seed == nullptr || signatureOut == nullptr || (message == nullptr && messageLen > 0)) {
+        return false;
+    }
+    struct SignWorkspace {
+        Point baseB;
+        Point pubPt;
+        Point rPt;
+        Point acc;
+        Point cur;
+        Point tmp;
+        Sha512 hasher;
+        std::uint8_t az[64]{};
+        std::uint8_t pub[32]{};
+        std::uint8_t rDigest[64]{};
+        std::uint8_t rScalar[32]{};
+        std::uint8_t kDigest[64]{};
+        std::uint8_t kScalar[32]{};
+        std::uint64_t mulAcc[64]{};
+        std::uint8_t mulWide[64]{};
+    };
+    auto ws = std::make_unique<SignWorkspace>();
+    if (!ws) {
+        return false;
+    }
+
+    // 1. Expand seed via SHA-512 -> (clamped secret scalar a, nonce prefix).
+    ws->hasher.update(seed, ED25519_SEED_BYTES);
+    ws->hasher.finalize(ws->az);
+    clampEd25519Scalar(ws->az);
+
+    loadBasePoint(ws->baseB);
+    scalarMult(ws->pubPt, ws->baseB, ws->az, ws->acc, ws->cur, ws->tmp);
+    encodePoint(ws->pub, ws->pubPt);
+
+    // 2. r = SHA-512(prefix || message) mod L; R = r * B.
+    ws->hasher = Sha512();
+    ws->hasher.update(ws->az + 32, 32);
+    if (messageLen > 0) {
+        ws->hasher.update(message, messageLen);
+    }
+    ws->hasher.finalize(ws->rDigest);
+    reduceScalarModL(ws->rScalar, ws->rDigest);
+    scalarMult(ws->rPt, ws->baseB, ws->rScalar, ws->acc, ws->cur, ws->tmp);
+    encodePoint(signatureOut, ws->rPt);
+
+    // 3. k = SHA-512(R || A || message) mod L; S = (r + k * a) mod L.
+    ws->hasher = Sha512();
+    ws->hasher.update(signatureOut, 32);
+    ws->hasher.update(ws->pub, 32);
+    if (messageLen > 0) {
+        ws->hasher.update(message, messageLen);
+    }
+    ws->hasher.finalize(ws->kDigest);
+    reduceScalarModL(ws->kScalar, ws->kDigest);
+    scalarMulAddModL(signatureOut + 32, ws->kScalar, ws->az, ws->rScalar, ws->mulAcc, ws->mulWide);
+
+    secureZero(ws.get(), sizeof(SignWorkspace));
+    return true;
+}
 
 bool ed25519Verify(const std::uint8_t publicKey[ED25519_PUBLIC_KEY_BYTES], const std::uint8_t *message,
                    std::size_t messageLen, const std::uint8_t signature[ED25519_SIGNATURE_BYTES]) {
@@ -501,10 +648,7 @@ bool ed25519Verify(const std::uint8_t publicKey[ED25519_PUBLIC_KEY_BYTES], const
     std::uint8_t kScalar[32];
     reduceScalarModL(kScalar, hDigest);
 
-    set25519(ws->baseB.x, BX);
-    set25519(ws->baseB.y, BY);
-    set25519(ws->baseB.z, GF1);
-    M(ws->baseB.t, ws->baseB.x, ws->baseB.y);
+    loadBasePoint(ws->baseB);
 
     scalarMult(ws->lhs, ws->baseB, signature + 32, ws->acc, ws->cur, ws->tmp);
     scalarMult(ws->kA, ws->aPt, kScalar, ws->acc, ws->cur, ws->tmp);

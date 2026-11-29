@@ -1,6 +1,8 @@
 #ifndef COMMUNITYPAYLOADVALIDATOR_H
 #define COMMUNITYPAYLOADVALIDATOR_H
 
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)
+
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <cstddef>
@@ -15,4 +17,5 @@ bool serializeValidated(JsonObjectConst payload, const String &recordType, const
 
 } // namespace CommunityPayloadValidator
 
+#endif // defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)
 #endif // COMMUNITYPAYLOADVALIDATOR_H

@@ -69,8 +69,6 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Build WebUI
         run: ./scripts/build_webui.sh
-      - name: Build UART ESP32 display
-        run: platformio run -e display-headless-uart
       - name: Build UART ESP32 N16R8 display
         run: platformio run -e display-headless-uart-n16r8
       - name: Test saved-shot recovery with firmware codecs
