@@ -15,8 +15,8 @@
 
 #include "display/core/AutoTuning.cpp"
 #include "display/core/LiveBrewLease.h"
-#include "display/core/OnBoardOptimizationMode.h"
-#include "display/core/OnBoardStateCodec.h"
+#include "OnBoardOptimizationMode.h"
+#include "OnBoardStateCodec.h"
 #include "display/core/ProfileHorizonSampler.h"
 #include "EmbeddedCpbo.cpp"
 

@@ -1,5 +1,7 @@
 #include "TrajectoryPrior.h"
 
+#include "CommunityUploadCrypto.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -42,6 +44,69 @@ std::uint64_t hashTasteGoalFingerprint(const char *fingerprint, std::size_t len,
         h *= 1099511628211ULL;
     }
     return (h == 0ULL) ? 1ULL : h;
+}
+
+std::string canonicalTasteGoalFingerprint(bool isBalanced,
+                                          const std::vector<std::pair<std::string, std::string>> &targets) {
+    if (isBalanced || targets.empty()) {
+        return "";
+    }
+    auto isSafeToken = [](const std::string &token) {
+        if (token.empty() || token.size() > 64u) {
+            return false;
+        }
+        for (char c : token) {
+            const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    std::vector<std::pair<std::string, std::string>> clean;
+    clean.reserve(targets.size());
+    for (const auto &entry : targets) {
+        if (isSafeToken(entry.first) && isSafeToken(entry.second)) {
+            clean.push_back(entry);
+        }
+    }
+    if (clean.empty()) {
+        return "";
+    }
+    std::stable_sort(clean.begin(), clean.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    std::vector<std::pair<std::string, std::string>> deduped;
+    deduped.reserve(clean.size());
+    for (const auto &entry : clean) {
+        if (!deduped.empty() && deduped.back().first == entry.first) {
+            deduped.back().second = entry.second;
+        } else {
+            deduped.push_back(entry);
+        }
+    }
+
+    std::string canonical = "{\"mode\":\"custom\",\"schema_version\":1,\"targets\":{";
+    for (std::size_t i = 0; i < deduped.size(); ++i) {
+        if (i > 0) {
+            canonical.push_back(',');
+        }
+        canonical.push_back('"');
+        canonical += deduped[i].first;
+        canonical += "\":\"";
+        canonical += deduped[i].second;
+        canonical.push_back('"');
+    }
+    canonical += "}}";
+    return sha256Hex(reinterpret_cast<const std::uint8_t *>(canonical.data()), canonical.size());
+}
+
+std::uint64_t computeTasteGoalBucketHash(bool isBalanced,
+                                         const std::vector<std::pair<std::string, std::string>> &targets) {
+    const std::string fp = canonicalTasteGoalFingerprint(isBalanced, targets);
+    if (fp.empty()) {
+        return 0ULL;
+    }
+    return hashTasteGoalFingerprint(fp.data(), fp.size(), false);
 }
 
 std::uint32_t etp1Crc32(const std::uint8_t *data, std::size_t len) {

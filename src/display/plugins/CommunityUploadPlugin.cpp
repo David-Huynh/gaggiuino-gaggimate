@@ -51,13 +51,7 @@ float clampFinite(float value, float lo, float hi, float fallback) {
 float roundN(float value, float scale) { return std::round(value * scale) / scale; }
 
 float selectBeverageFlowGS(AutoTuning::ShotSample const &s) {
-    if (std::isfinite(s.measuredFlow) && s.measuredFlow > 0.0f) {
-        return s.measuredFlow;
-    }
-    if (std::isfinite(s.flow) && s.flow > 0.0f) {
-        return s.flow;
-    }
-    return 0.0f;
+    return std::max(0.0f, EspressoRL::selectBeverageFlowGS(s.measuredFlow, s.flow, 0.0f));
 }
 
 bool isValidSha256Hex(std::string const &value) {

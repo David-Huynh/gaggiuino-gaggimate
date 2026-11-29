@@ -23,6 +23,9 @@
 #include "Ed25519Verify.cpp"
 #include "EmbeddedCpbo.cpp"
 #include "HydraulicWorldModel.cpp"
+#include "OnBoardCpboPipeline.cpp"
+#include "OnBoardOptimizationMode.h"
+#include "OnBoardStateCodec.h"
 #include "TrajectoryPrior.cpp"
 
 using namespace EspressoRL;
@@ -1565,6 +1568,198 @@ static void test_shot_profile_resampling_bounds_and_invalid_inputs() {
     TEST_ASSERT_FLOAT_WITHIN(1e-3f, 36.0f, out.channels[4][99]);
 }
 
+// ---------------------------------------------------------------------------
+// Group F — TasteGoal Canonical Hash, Hydraulic Residuals & End-to-End CPBO Pipeline
+// ---------------------------------------------------------------------------
+
+static void test_taste_goal_canonical_fingerprint_and_bucket_hash_python_parity(void) {
+    // Balanced and empty custom goals always map to empty fingerprint / bucket 0.
+    TEST_ASSERT_EQUAL_STRING("", canonicalTasteGoalFingerprint(true, {{"sweet", "high"}}).c_str());
+    TEST_ASSERT_EQUAL_UINT64(0ULL, computeTasteGoalBucketHash(true, {{"sweet", "high"}}));
+    TEST_ASSERT_EQUAL_STRING("", canonicalTasteGoalFingerprint(false, {}).c_str());
+    TEST_ASSERT_EQUAL_UINT64(0ULL, computeTasteGoalBucketHash(false, {}));
+
+    // Exact Python parity against TasteGoal.custom({"sweet": "high", "bitter": "low"}).
+    static constexpr const char *kExpectedFp = "e1d83790ccc80adb03492a656ca28239f3a1a75c98eaf25e53f58ecd96797711";
+    static constexpr std::uint64_t kExpectedHash = 10106887078826832742ULL;
+    const std::string fp1 = canonicalTasteGoalFingerprint(false, {{"sweet", "high"}, {"bitter", "low"}});
+    const std::string fp2 = canonicalTasteGoalFingerprint(false, {{"bitter", "low"}, {"sweet", "high"}});
+    TEST_ASSERT_EQUAL_STRING(kExpectedFp, fp1.c_str());
+    TEST_ASSERT_EQUAL_STRING(kExpectedFp, fp2.c_str());
+    TEST_ASSERT_EQUAL_UINT64(kExpectedHash, computeTasteGoalBucketHash(false, {{"sweet", "high"}, {"bitter", "low"}}));
+    TEST_ASSERT_EQUAL_UINT64(kExpectedHash, computeTasteGoalBucketHash(false, {{"bitter", "low"}, {"sweet", "high"}}));
+
+    // Zero-trust rejection of unsafe/malformed keys and values.
+    TEST_ASSERT_EQUAL_STRING("", canonicalTasteGoalFingerprint(false, {{"bad\"key", "high"}, {"", "low"}}).c_str());
+    TEST_ASSERT_EQUAL_UINT64(0ULL, computeTasteGoalBucketHash(false, {{"Upper", "high"}}));
+}
+
+static void test_hydraulic_residual_extraction_filtering_and_bounds(void) {
+    // Shared flow/grind/quantization helpers.
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.8f, selectBeverageFlowGS(1.8f, 0.2f));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.9f, selectBeverageFlowGS(0.02f, 0.9f));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.0f, selectBeverageFlowGS(std::numeric_limits<float>::quiet_NaN(),
+                                                              std::numeric_limits<float>::quiet_NaN()));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, -3.5f, canonicalFinerGrindSteps(3.5f, true));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, +3.5f, canonicalFinerGrindSteps(3.5f, false));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.0f, canonicalFinerGrindSteps(std::numeric_limits<float>::quiet_NaN(), true));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 18.2, quantizeStep(18.17, 14.0, 22.0, 0.1));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 22.0, quantizeStep(99.0, 14.0, 22.0, 0.1));
+    TEST_ASSERT_EQUAL_STRING("", makeDeterministicRunId("").c_str());
+    TEST_ASSERT_TRUE(makeDeterministicRunId("bean|grinder|prof").rfind("obrun_", 0) == 0);
+
+    // Hydraulic residual extraction filters invalid, extended-recording, and cup-removed ticks.
+    HydraulicPhysicsConfig physCfg;
+    std::vector<HydraulicShotSample> samples(6);
+    // 0: preinfusion low pressure (< 1.5 bar) -> filtered
+    samples[0] = {1.0f, 3.0f, 0.3f, 0.3f, 1.0f, 5.0f, 2.0f, 0.0f, true, 0u};
+    // 1: valid active extraction tick -> included
+    samples[1] = {9.0f, 2.2f, 1.8f, 1.7f, 10.0f, 22.0f, 9.0f, 0.0f, true, 0u};
+    // 2: valid extreme-flow tick -> included with residual clamped to [-2, +2]
+    samples[2] = {2.0f, 12.0f, 18.0f, 18.0f, 25.0f, 35.0f, 9.0f, 0.0f, true, 0u};
+    // 3: cup removed (weight drops > 1.0 g below maxWeightSeen=25) -> filtered
+    samples[3] = {9.0f, 2.0f, 1.5f, 1.5f, 2.0f, 40.0f, 9.0f, 0.0f, true, 0u};
+    // 4: extended recording bit set -> filtered
+    samples[4] = {9.0f, 2.0f, 1.5f, 1.5f, 30.0f, 45.0f, 9.0f, 0.0f, true, HYDRAULIC_EXTENDED_RECORDING_BIT};
+    // 5: valve closed -> filtered
+    samples[5] = {9.0f, 2.0f, 1.5f, 1.5f, 32.0f, 46.0f, 9.0f, 0.0f, false, 0u};
+
+    std::vector<float> qPump(6), qBev(6), resid(6);
+    std::vector<std::uint8_t> mask(6, 0);
+    std::vector<FeatureVec4> feats(6);
+    const std::size_t nValid = extractHydraulicShotResiduals(samples.data(), samples.size(), 0.0f, 18.0f, physCfg,
+                                                             qPump.data(), qBev.data(), mask.data(), feats.data(),
+                                                             resid.data());
+    TEST_ASSERT_EQUAL_UINT32(2u, static_cast<uint32_t>(nValid));
+    TEST_ASSERT_EQUAL_UINT8(0u, mask[0]);
+    TEST_ASSERT_EQUAL_UINT8(1u, mask[1]);
+    TEST_ASSERT_EQUAL_UINT8(1u, mask[2]);
+    TEST_ASSERT_EQUAL_UINT8(0u, mask[3]);
+    TEST_ASSERT_EQUAL_UINT8(0u, mask[4]);
+    TEST_ASSERT_EQUAL_UINT8(0u, mask[5]);
+    TEST_ASSERT_TRUE(std::isfinite(resid[0]) && resid[0] >= -2.0f && resid[0] <= 2.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 2.0f, resid[1]); // clamped upper bound
+
+    // Invalid inputs return 0 safely.
+    TEST_ASSERT_EQUAL_UINT32(0u, static_cast<uint32_t>(extractHydraulicShotResiduals(
+                                     nullptr, 4, 0.0f, 18.0f, physCfg, nullptr, nullptr, nullptr, nullptr, nullptr)));
+    TEST_ASSERT_EQUAL_UINT32(0u, static_cast<uint32_t>(extractHydraulicShotResiduals(
+                                     samples.data(), samples.size(), 0.0f, 0.0f, physCfg, nullptr, nullptr, nullptr,
+                                     nullptr, nullptr)));
+}
+
+static void test_onboard_cpbo_pipeline_end_to_end_modes_bounds_and_cancellation(void) {
+    CpboRecipeDomain domain;
+    domain.grindRadiusSteps = 10.0;
+    domain.doseMinG = 14.0;
+    domain.doseMaxG = 22.0;
+    domain.targetOutputMinG = 20.0;
+    domain.targetOutputMaxG = 60.0;
+
+    // 1. Invalid inputs rejected cleanly.
+    CpboStepInput badIn;
+    CpboStepResult out;
+    TEST_ASSERT_FALSE(runOnBoardCpboStep(badIn, out));
+
+    // 2. RecipeOnly (3D) end-to-end step preserves safety bounds & step quantization.
+    std::vector<CpboObservedPoint> pts3(3);
+    TEST_ASSERT_TRUE(buildCpboObservedPoint(OnBoardOpt::ControlMode::RecipeOnly, domain, 0.0, 18.0, 36.0, 35.8,
+                                            {0.0f, 0.0f, 0.0f}, pts3[0]));
+    TEST_ASSERT_TRUE(buildCpboObservedPoint(OnBoardOpt::ControlMode::RecipeOnly, domain, +2.0, 18.5, 38.0, 38.1,
+                                            {0.0f, 0.0f, 0.0f}, pts3[1]));
+    TEST_ASSERT_TRUE(buildCpboObservedPoint(OnBoardOpt::ControlMode::RecipeOnly, domain, -2.0, 17.5, 34.0, 34.0,
+                                            {0.0f, 0.0f, 0.0f}, pts3[2]));
+    const std::array<ComparisonPair, 2> comps = {{{1u, 0u, PreferenceLabel::NEW_BETTER},
+                                                  {2u, 1u, PreferenceLabel::ANCHOR_BETTER}}};
+
+    CpboStepInput inRecipe;
+    inRecipe.mode = OnBoardOpt::ControlMode::RecipeOnly;
+    inRecipe.domain = domain;
+    inRecipe.points = pts3.data();
+    inRecipe.pointCount = pts3.size();
+    inRecipe.comparisons = comps.data();
+    inRecipe.comparisonCount = comps.size();
+    inRecipe.anchorIndex = 1u;
+    inRecipe.trustRegion.center = {pts3[1].normX[0], pts3[1].normX[1], pts3[1].normX[2]};
+    inRecipe.trustRegion.length = 0.25;
+    inRecipe.gpConfig.maxOuterIters = 15;
+    inRecipe.mesConfig.posteriorMaxFunctionSamples = 64;
+    inRecipe.mesConfig.gumbelMaximumSamples = 256;
+    inRecipe.mesConfig.maximumValueBins = 6;
+    TEST_ASSERT_TRUE(runOnBoardCpboStep(inRecipe, out));
+    TEST_ASSERT_TRUE(out.valid && !out.cancelled);
+    TEST_ASSERT_FALSE(out.hasSplineDelta);
+    TEST_ASSERT_TRUE(out.nextGrindRel >= -domain.grindRadiusSteps && out.nextGrindRel <= domain.grindRadiusSteps);
+    TEST_ASSERT_TRUE(out.nextDoseG >= domain.doseMinG && out.nextDoseG <= domain.doseMaxG);
+    TEST_ASSERT_TRUE(out.nextYieldG >= domain.targetOutputMinG && out.nextYieldG <= domain.targetOutputMaxG);
+    TEST_ASSERT_TRUE(out.confidence >= 0.0 && out.confidence <= 1.0);
+    // Exact 0.5-step grind and 0.1g dose quantization.
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, std::round(out.nextGrindRel * 2.0) / 2.0, out.nextGrindRel);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, std::round(out.nextDoseG * 10.0) / 10.0, out.nextDoseG);
+
+    // 3. SplineOnly (3D) locks recipe to anchor and emits valid bounded 3-knot B-spline delta.
+    std::vector<CpboObservedPoint> ptsSpline(2);
+    TEST_ASSERT_TRUE(buildCpboObservedPoint(OnBoardOpt::ControlMode::SplineOnly, domain, 1.0, 18.0, 36.0, 36.0,
+                                            {0.0f, 0.0f, 0.0f}, ptsSpline[0]));
+    TEST_ASSERT_TRUE(buildCpboObservedPoint(OnBoardOpt::ControlMode::SplineOnly, domain, 1.0, 18.0, 36.0, 36.0,
+                                            {-0.15f, 0.15f, -0.25f}, ptsSpline[1]));
+    const std::array<ComparisonPair, 1> compsSpline = {{{1u, 0u, PreferenceLabel::NEW_BETTER}}};
+    CpboStepInput inSpline = inRecipe;
+    inSpline.mode = OnBoardOpt::ControlMode::SplineOnly;
+    inSpline.points = ptsSpline.data();
+    inSpline.pointCount = ptsSpline.size();
+    inSpline.comparisons = compsSpline.data();
+    inSpline.comparisonCount = compsSpline.size();
+    inSpline.anchorIndex = 1u;
+    inSpline.trustRegion.center = {ptsSpline[1].normX[0], ptsSpline[1].normX[1], ptsSpline[1].normX[2]};
+    TEST_ASSERT_TRUE(runOnBoardCpboStep(inSpline, out));
+    TEST_ASSERT_TRUE(out.valid && out.hasSplineDelta);
+    TEST_ASSERT_TRUE(OnBoardOpt::isValidSplineDelta(out.nextSplineDelta));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.0, out.nextGrindDeltaFromAnchor);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 18.0, out.nextDoseG);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 36.0, out.nextYieldG);
+
+    // 4. Joint6D (6D) with hydraulic predictor + approved TrajectoryTastePrior end-to-end.
+    CombinedHydraulicPredictor pred;
+    TrajectoryTastePrior prior;
+    prior.valid = true;
+    prior.approved = true;
+    prior.decayComparisons = 4.0f;
+    prior.featureMean.fill(0.0f);
+    prior.featureScale.fill(1.0f);
+    prior.bucketCount = 1u;
+    prior.buckets[0].goalHash = 0ULL;
+    prior.buckets[0].priorScale = 0.25f;
+    prior.buckets[0].confidence = 0.8f;
+    prior.buckets[0].linearWeights[2] = 0.2f; // mild preference for non-channeled extraction time
+
+    std::vector<CpboObservedPoint> pts6(2);
+    TEST_ASSERT_TRUE(buildCpboObservedPoint(OnBoardOpt::ControlMode::Joint6D, domain, 0.0, 18.0, 36.0, 36.0,
+                                            {0.0f, 0.0f, 0.0f}, pts6[0]));
+    TEST_ASSERT_TRUE(buildCpboObservedPoint(OnBoardOpt::ControlMode::Joint6D, domain, +1.5, 18.5, 37.0, 37.0,
+                                            {-0.15f, 0.15f, -0.25f}, pts6[1]));
+    pts6[0].hasTrajectoryFeatures = predictCandidateTrajectoryFeatures(pred, 0.0f, 18.0f, 36.0f, {0.0f, 0.0f, 0.0f},
+                                                                       9.0f, 5.5f, 93.0f, pts6[0].trajFeatures);
+    pts6[1].hasTrajectoryFeatures = predictCandidateTrajectoryFeatures(pred, 1.5f, 18.5f, 37.0f, {-0.15f, 0.15f, -0.25f},
+                                                                       9.0f, 5.5f, 93.0f, pts6[1].trajFeatures);
+    CpboStepInput inJoint = inSpline;
+    inJoint.mode = OnBoardOpt::ControlMode::Joint6D;
+    inJoint.points = pts6.data();
+    inJoint.pointCount = pts6.size();
+    inJoint.trustRegion.center.assign(pts6[1].normX.begin(), pts6[1].normX.end());
+    inJoint.communityPrior = &prior;
+    inJoint.hydraulicPredictor = &pred;
+    TEST_ASSERT_TRUE(runOnBoardCpboStep(inJoint, out));
+    TEST_ASSERT_TRUE(out.valid && out.hasSplineDelta);
+    TEST_ASSERT_TRUE(OnBoardOpt::isValidSplineDelta(out.nextSplineDelta));
+    TEST_ASSERT_TRUE(out.nextDoseG >= domain.doseMinG && out.nextDoseG <= domain.doseMaxG);
+
+    // 5. Cooperative cancellation aborts immediately without emitting a recommendation.
+    auto abortNow = [](void *) -> bool { return false; };
+    TEST_ASSERT_FALSE(runOnBoardCpboStep(inRecipe, out, abortNow, nullptr));
+    TEST_ASSERT_TRUE(out.cancelled && !out.valid);
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -1602,5 +1797,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_ed25519_sign_and_derive_rfc8032_and_python_parity);
     RUN_TEST(test_community_upload_crypto_pseudonym_coarsen_and_pow_parity);
     RUN_TEST(test_shot_profile_resampling_bounds_and_invalid_inputs);
+    // Group F — TasteGoal Canonical Hash, Hydraulic Residuals & End-to-End CPBO Pipeline
+    RUN_TEST(test_taste_goal_canonical_fingerprint_and_bucket_hash_python_parity);
+    RUN_TEST(test_hydraulic_residual_extraction_filtering_and_bounds);
+    RUN_TEST(test_onboard_cpbo_pipeline_end_to_end_modes_bounds_and_cancellation);
     return UNITY_END();
 }

@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <display/core/AutoTuning.h>
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-#include <display/core/OnBoardOptimizationMode.h>
+#include <OnBoardOptimizationMode.h>
 #endif
 #include <display/core/Controller.h>
 #include <display/core/MachineProfileStore.h>

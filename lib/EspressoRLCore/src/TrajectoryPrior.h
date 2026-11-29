@@ -8,6 +8,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace EspressoRL {
@@ -77,6 +79,16 @@ struct TrajectoryTastePrior {
 
 /// Deterministic FNV-1a 64-bit hash of a TasteGoal fingerprint string (returns 0 if empty/balanced).
 std::uint64_t hashTasteGoalFingerprint(const char *fingerprint, std::size_t len, bool isBalanced);
+
+/// Canonical SHA-256 hex fingerprint of a custom TasteGoal matching Python `TasteGoal.fingerprint`:
+///   {"mode":"custom","schema_version":1,"targets":{"<sorted_key>":"<level>",...}}
+/// Returns an empty string for balanced or empty/invalid custom target maps.
+std::string canonicalTasteGoalFingerprint(bool isBalanced,
+                                          const std::vector<std::pair<std::string, std::string>> &targets);
+
+/// Compute the 64-bit ETP1 bucket hash directly from structured TasteGoal (key, level) pairs (0 if balanced/empty).
+std::uint64_t computeTasteGoalBucketHash(bool isBalanced,
+                                         const std::vector<std::pair<std::string, std::string>> &targets);
 
 /// IEEE-802.3 CRC32 used by ETP1 binary codec.
 std::uint32_t etp1Crc32(const std::uint8_t *data, std::size_t len);

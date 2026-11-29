@@ -11,8 +11,6 @@
 #include <display/core/AutoTuning.h>
 #include <display/core/Controller.h>
 #include <display/core/EpochTime.h>
-#include <display/core/OnBoardOptimizationMode.h>
-#include <display/core/OnBoardStateCodec.h>
 #include <display/core/PluginManager.h>
 #include <display/core/ProfileHorizonSampler.h>
 #include <display/core/RecommendationContext.h>
@@ -26,7 +24,6 @@
 #include <display/util/LittleFSUtil.h>
 #include <esp_log.h>
 #include <esp_system.h>
-#include <mbedtls/sha256.h>
 
 namespace {
 
@@ -119,17 +116,22 @@ ProfileHorizon::ExitTargetOp mapExitTargetOp(TargetOperator op) {
 }
 
 float selectBeverageFlowGS(const AutoTuning::ShotSample &smp) {
-    // Prefer EMA-smoothed measuredFlow (vf) so 1-2 Hz Bluetooth scales don't drop alternating 250 ms ticks to zero.
-    return (std::isfinite(smp.measuredFlow) && smp.measuredFlow > 0.05f) ? smp.measuredFlow : smp.flow;
+    return EspressoRL::selectBeverageFlowGS(smp.measuredFlow, smp.flow);
 }
 
 float canonicalFinerGrindSteps(const AutoTuning::GrinderSnapshot &grinder) {
-    const float raw = grinder.relativeStepsFromReference.value_or(0.0f);
-    if (!std::isfinite(raw)) {
-        return 0.0f;
-    }
-    const float sign = (grinder.stepDirection == "higher_is_coarser") ? -1.0f : 1.0f;
-    return raw * sign;
+    return EspressoRL::canonicalFinerGrindSteps(grinder.relativeStepsFromReference.value_or(0.0f),
+                                                grinder.stepDirection == "higher_is_coarser");
+}
+
+EspressoRL::CpboRecipeDomain toCoreDomain(const AutoTuning::RecipeDomain &d) {
+    EspressoRL::CpboRecipeDomain out;
+    out.grindRadiusSteps = d.grindRadiusSteps;
+    out.doseMinG = d.doseMinG;
+    out.doseMaxG = d.doseMaxG;
+    out.targetOutputMinG = d.targetOutputMinG;
+    out.targetOutputMaxG = d.targetOutputMaxG;
+    return out;
 }
 
 EspressoRL::PumpMode mapHorizonMode(ProfileHorizon::Mode m) {
@@ -163,17 +165,7 @@ std::string makeRecommendationId() {
     return std::string(buf);
 }
 
-std::string makeRunId(const std::string &contextKey) {
-    // FNV-1a 64-bit deterministic run identifier from active bean/grinder/profile context.
-    uint64_t hash = 14695981039346656037ULL;
-    for (unsigned char ch : contextKey) {
-        hash ^= static_cast<uint64_t>(ch);
-        hash *= 1099511628211ULL;
-    }
-    char buf[36];
-    std::snprintf(buf, sizeof(buf), "obrun_%016llx", static_cast<unsigned long long>(hash));
-    return std::string(buf);
-}
+std::string makeRunId(const std::string &contextKey) { return EspressoRL::makeDeterministicRunId(contextKey); }
 
 EspressoRL::PreferenceLabel mapPreferenceLabel(AutoTuning::PreferenceLabel label) {
     switch (label) {
@@ -205,22 +197,11 @@ const char *trustActionName(EspressoRL::TrustRegionAction action) {
     }
 }
 
-double quantizeStep(double val, double minVal, double maxVal, double resolution) {
-    const double clipped = std::clamp(val, minVal, maxVal);
-    if (resolution <= 0.0) {
-        return clipped;
-    }
-    const double steps = std::floor(((clipped - minVal) / resolution) + 0.5 + 1e-12);
-    return std::clamp(minVal + steps * resolution, minVal, maxVal);
-}
-
 std::uint64_t computeTasteGoalBucketHash(AutoTuning::TasteGoal const &goal) {
     if (goal.mode == AutoTuning::TasteGoalMode::Balanced) {
         return 0ULL;
     }
-    // Canonical sorted JSON matching Python TasteGoal.fingerprint:
-    // {"mode":"custom","schema_version":1,"targets":{"<sorted_key>":"<level>",...}}
-    std::vector<std::pair<std::string, const char *>> entries;
+    std::vector<std::pair<std::string, std::string>> entries;
     for (std::size_t i = 0; i < AutoTuning::TASTE_GOAL_ATTRIBUTE_COUNT; ++i) {
         const AutoTuning::TasteLevel lvl = goal.targets[i];
         if (lvl == AutoTuning::TasteLevel::Unspecified) {
@@ -234,33 +215,7 @@ std::uint64_t computeTasteGoalBucketHash(AutoTuning::TasteGoal const &goal) {
             entries.emplace_back(key, val);
         }
     }
-    if (entries.empty()) {
-        return 0ULL;
-    }
-    std::sort(entries.begin(), entries.end(),
-              [](const auto &a, const auto &b) { return a.first < b.first; });
-    std::string canonical = "{\"mode\":\"custom\",\"schema_version\":1,\"targets\":{";
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-        if (i > 0) {
-            canonical.push_back(',');
-        }
-        canonical.push_back('"');
-        canonical += entries[i].first;
-        canonical += "\":\"";
-        canonical += entries[i].second;
-        canonical.push_back('"');
-    }
-    canonical += "}}";
-
-    std::uint8_t digest[32]{};
-    mbedtls_sha256(reinterpret_cast<const unsigned char *>(canonical.data()), canonical.size(), digest, 0);
-    static constexpr char kHex[] = "0123456789abcdef";
-    char hexFp[64];
-    for (std::size_t i = 0; i < 32; ++i) {
-        hexFp[2 * i] = kHex[(digest[i] >> 4) & 0x0Fu];
-        hexFp[2 * i + 1] = kHex[digest[i] & 0x0Fu];
-    }
-    return EspressoRL::hashTasteGoalFingerprint(hexFp, sizeof(hexFp), false);
+    return EspressoRL::computeTasteGoalBucketHash(false, entries);
 }
 
 } // namespace
@@ -283,18 +238,8 @@ struct OnBoardEspressoRLPlugin::Workspace {
     std::vector<float, PsramStlAllocator<float>> histY;
 
     // Between-shot CPBO point & comparison store for the active run.
-    struct CpboPoint {
+    struct CpboPoint : EspressoRL::CpboObservedPoint {
         std::string shotId;
-        double grindSteps = 0.0;
-        double doseG = 18.0;
-        double targetYieldG = 36.0;
-        double beverageOutG = 0.0;
-        std::array<float, 3> splineDelta{0.0f, 0.0f, 0.0f};
-        std::uint8_t normDim = 3;
-        std::array<double, 6> normX{0.5, 0.5, 0.5, 0.5, 0.5, 0.5};
-        std::array<double, EspressoRL::PHYSICS_PROXY_DIM> phi0{};
-        bool hasTrajectoryFeatures = false;
-        EspressoRL::TrajectoryFeatureVec trajFeatures{};
     };
 
     OnBoardOpt::ControlMode controlMode = OnBoardOpt::ControlMode::RecipeOnly;
@@ -1903,40 +1848,36 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
         workspace_->lastShotHydraulicGrindSteps = shot.hydraulicGrindSteps;
         workspace_->lastShotDoseG = shot.doseG;
 
-        // 1. Update hydraulic VFE Nyström GP + bev/pump ratio from shot telemetry.
+        // 1. Update hydraulic VFE Nyström GP + bev/pump ratio from shot telemetry via EspressoRLCore.
         if (!shot.samples.empty() && !shot.excludeFromOptimization) {
             const std::size_t n = shot.samples.size();
-            std::vector<float, PsramStlAllocator<float>> qPump(n), qBev(n);
-            std::vector<uint8_t, PsramStlAllocator<uint8_t>> mask(n, 0);
-            const float mPhys = EspressoRL::physicsPriorLogConductance(shot.hydraulicGrindSteps, shot.doseG,
-                                                                       workspace_->predictor.physics());
-            float maxWeightSeen = 0.0f;
+            std::vector<EspressoRL::HydraulicShotSample, PsramStlAllocator<EspressoRL::HydraulicShotSample>> hSamples(n);
             for (std::size_t i = 0; i < n; ++i) {
                 const auto &s = shot.samples[i];
-                const float bevFlow = selectBeverageFlowGS(s);
-                qPump[i] = s.pumpFlow;
-                qBev[i] = bevFlow;
-                const bool isExtendedRec = (s.systemInfo & SYSTEM_INFO_EXTENDED_RECORDING) != 0;
-                const bool cupRemoved = std::isfinite(s.weight) && (s.weight + 1.0f < maxWeightSeen);
-                if (std::isfinite(s.weight) && s.weight > maxWeightSeen) {
-                    maxWeightSeen = s.weight;
+                hSamples[i].pressureBar = s.pressure;
+                hSamples[i].pumpFlowMlS = s.pumpFlow;
+                hSamples[i].measuredFlowGS = s.measuredFlow;
+                hSamples[i].rawFlowGS = s.flow;
+                hSamples[i].weightG = s.weight;
+                hSamples[i].waterPumpedMl = s.waterPumped.value_or(0.0f);
+                hSamples[i].targetPressureBar = s.targetPressure;
+                hSamples[i].targetFlowMlS = s.targetFlow;
+                hSamples[i].valveOpen = s.valveOpen;
+                hSamples[i].systemInfo = static_cast<std::uint8_t>(s.systemInfo & 0xFFu);
+            }
+            std::vector<float, PsramStlAllocator<float>> qPump(n), qBev(n), residBuf(n);
+            std::vector<uint8_t, PsramStlAllocator<uint8_t>> mask(n, 0);
+            std::vector<EspressoRL::FeatureVec4, PsramStlAllocator<EspressoRL::FeatureVec4>> featBuf(n);
+            const std::size_t residCount = EspressoRL::extractHydraulicShotResiduals(
+                hSamples.data(), n, shot.hydraulicGrindSteps, shot.doseG, workspace_->predictor.physics(), qPump.data(),
+                qBev.data(), mask.data(), featBuf.data(), residBuf.data());
+            for (std::size_t i = 0; i < residCount; ++i) {
+                if (workspace_->histZ.size() >= MAX_HYDRAULIC_HISTORY) {
+                    workspace_->histZ.erase(workspace_->histZ.begin());
+                    workspace_->histY.erase(workspace_->histY.begin());
                 }
-                const bool pumpActive = s.targetPressure > 0.1f || s.targetFlow > 0.1f || s.pumpFlow > 0.15f;
-                const bool active = !isExtendedRec && !cupRemoved && s.valveOpen && pumpActive && s.pressure >= 1.5f &&
-                                    bevFlow >= 0.20f && s.weight >= 0.5f;
-                mask[i] = active ? 1u : 0u;
-                if (active) {
-                    const float obsEll = std::log(std::max(bevFlow, 0.05f) / std::sqrt(std::max(s.pressure, 0.1f)));
-                    const float resid = std::clamp(obsEll - mPhys, -2.0f, 2.0f);
-                    const float waterMl = s.waterPumped.value_or(0.0f);
-                    if (workspace_->histZ.size() >= MAX_HYDRAULIC_HISTORY) {
-                        workspace_->histZ.erase(workspace_->histZ.begin());
-                        workspace_->histY.erase(workspace_->histY.begin());
-                    }
-                    workspace_->histZ.push_back(
-                        EspressoRL::buildHydraulicFeature(waterMl, s.pressure, shot.hydraulicGrindSteps, shot.doseG));
-                    workspace_->histY.push_back(resid);
-                }
+                workspace_->histZ.push_back(featBuf[i]);
+                workspace_->histY.push_back(residBuf[i]);
             }
             workspace_->predictor.updateBevToPumpRatio(qPump.data(), qBev.data(), mask.data(), n);
             if (!workspace_->histZ.empty()) {
@@ -1950,143 +1891,115 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
         if (!shot.hydraulicOnly && shot.localOptimizationEnabled && !shot.excludeFromOptimization &&
             shot.hasUsableDose && workspace_->findPointByShotId(shot.shotId) < 0) {
             const AutoTuning::RecipeDomain domain = controller_->getSettings().getRLRecipeDomain();
-            const double fineness = std::clamp(
-                (static_cast<double>(shot.relativeGrindSteps) + domain.grindRadiusSteps) /
-                    std::max(2.0 * domain.grindRadiusSteps, 1e-6),
-                0.0, 1.0);
-            const double doseNorm = std::clamp(
-                (static_cast<double>(shot.doseG) - static_cast<double>(domain.doseMinG)) /
-                    std::max<double>(static_cast<double>(domain.doseMaxG - domain.doseMinG), 1e-6),
-                0.0, 1.0);
-            const double yieldNorm = std::clamp(
-                (static_cast<double>(shot.targetYieldG) - static_cast<double>(domain.targetOutputMinG)) /
-                    std::max<double>(static_cast<double>(domain.targetOutputMaxG - domain.targetOutputMinG), 1e-6),
-                0.0, 1.0);
-
-            const std::array<float, 3> realizedSpline = OnBoardOpt::modeTunesSpline(currentMode)
-                                                            ? OnBoardOpt::quantizeSplineDelta(shot.realizedSplineDelta)
-                                                            : std::array<float, 3>{0.0f, 0.0f, 0.0f};
-            const double s0 = OnBoardOpt::splineKnotToNorm(realizedSpline[0]);
-            const double s1 = OnBoardOpt::splineKnotToNorm(realizedSpline[1]);
-            const double s2 = OnBoardOpt::splineKnotToNorm(realizedSpline[2]);
-
             Workspace::CpboPoint pt;
-            pt.shotId = shot.shotId;
-            pt.grindSteps = shot.relativeGrindSteps;
-            pt.doseG = shot.doseG;
-            pt.targetYieldG = shot.targetYieldG;
-            pt.beverageOutG = shot.beverageOutG;
-            pt.splineDelta = realizedSpline;
-            pt.normDim = static_cast<std::uint8_t>(OnBoardOpt::rawDimForMode(currentMode));
-            if (currentMode == OnBoardOpt::ControlMode::SplineOnly) {
-                pt.normX = {s0, s1, s2, 0.5, 0.5, 0.5};
-            } else if (currentMode == OnBoardOpt::ControlMode::Joint6D) {
-                pt.normX = {fineness, doseNorm, yieldNorm, s0, s1, s2};
-            } else {
-                pt.normX = {fineness, doseNorm, yieldNorm, 0.5, 0.5, 0.5};
-            }
-            pt.phi0 = EspressoRL::computePhi0(fineness, shot.doseG, shot.targetYieldG);
-            if (shot.samples.size() >= 2) {
-                std::vector<EspressoRL::TrajectorySamplePoint, PsramStlAllocator<EspressoRL::TrajectorySamplePoint>>
-                    tPts(shot.samples.size());
-                for (std::size_t i = 0; i < shot.samples.size(); ++i) {
-                    const auto &s = shot.samples[i];
-                    tPts[i].elapsedS = static_cast<float>(s.elapsedMs) / 1000.0f;
-                    tPts[i].pressureBar = s.pressure;
-                    tPts[i].beverageFlowGS = selectBeverageFlowGS(s);
-                    tPts[i].weightG = s.weight;
-                    tPts[i].temperatureC = s.temperature;
-                    tPts[i].valveOpen = s.valveOpen;
-                    tPts[i].systemInfo = static_cast<std::uint8_t>(s.systemInfo & 0xFFu);
-                }
-                pt.hasTrajectoryFeatures = EspressoRL::extractTrajectoryFeatures(
-                    tPts.data(), tPts.size(), shot.doseG, shot.beverageOutG, shot.shotTimeS, pt.trajFeatures);
-            }
-
-            if (workspace_->points.size() >= MAX_CPBO_POINTS) {
-                workspace_->points.erase(workspace_->points.begin());
-                if (workspace_->bestPointIndex > 0) {
-                    --workspace_->bestPointIndex;
-                }
-                std::vector<EspressoRL::ComparisonPair> shifted;
-                shifted.reserve(workspace_->comparisons.size());
-                for (const auto &c : workspace_->comparisons) {
-                    if (c.newIdx > 0 && c.anchorIdx > 0) {
-                        shifted.push_back({c.newIdx - 1, c.anchorIdx - 1, c.label});
+            const bool pointBuilt = EspressoRL::buildCpboObservedPoint(
+                currentMode, toCoreDomain(domain), shot.relativeGrindSteps, shot.doseG, shot.targetYieldG,
+                shot.beverageOutG, shot.realizedSplineDelta, pt);
+            if (pointBuilt) {
+                pt.shotId = shot.shotId;
+                if (shot.samples.size() >= 2) {
+                    std::vector<EspressoRL::TrajectorySamplePoint, PsramStlAllocator<EspressoRL::TrajectorySamplePoint>>
+                        tPts(shot.samples.size());
+                    for (std::size_t i = 0; i < shot.samples.size(); ++i) {
+                        const auto &s = shot.samples[i];
+                        tPts[i].elapsedS = static_cast<float>(s.elapsedMs) / 1000.0f;
+                        tPts[i].pressureBar = s.pressure;
+                        tPts[i].beverageFlowGS = selectBeverageFlowGS(s);
+                        tPts[i].weightG = s.weight;
+                        tPts[i].temperatureC = s.temperature;
+                        tPts[i].valveOpen = s.valveOpen;
+                        tPts[i].systemInfo = static_cast<std::uint8_t>(s.systemInfo & 0xFFu);
                     }
+                    pt.hasTrajectoryFeatures = EspressoRL::extractTrajectoryFeatures(
+                        tPts.data(), tPts.size(), shot.doseG, shot.beverageOutG, shot.shotTimeS, pt.trajFeatures);
                 }
-                workspace_->comparisons.swap(shifted);
-            }
-            const std::size_t newIdx = workspace_->points.size();
-            workspace_->points.push_back(pt);
-            workspace_->localShotCount += 1;
 
-            if (!workspace_->hasBestPoint) {
-                workspace_->bestPointIndex = newIdx;
-                workspace_->hasBestPoint = true;
-                workspace_->trustRegion.center.assign(pt.normX.begin(), pt.normX.begin() + pt.normDim);
-
-                // In spline-tuning modes, propose a gentle initial warp after Shot #1 so Shot #2 contrasts cleanly.
-                if (OnBoardOpt::modeTunesSpline(currentMode)) {
-                    const AutoTuning::Timestamp nowSec =
-                        std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
-                    AutoTuning::Recommendation rec;
-                    rec.recommendationId = makeRecommendationId();
-                    rec.sourceShotId = shot.shotId;
-                    rec.installId = "on_board_esp32s3";
-                    rec.machineId = shot.machineId.empty() ? machineId() : shot.machineId;
-                    rec.beanContextId = shot.beanContextId;
-                    rec.grinderContextId = shot.grinderContextId;
-                    rec.profileId = shot.profileId;
-                    rec.rawProfileHash = shot.rawProfileHash;
-                    rec.tasteGoal = shot.tasteGoal;
-                    rec.createdAt = nowSec;
-                    rec.updatedAt = nowSec;
-                    rec.mode = AutoTuning::RecommendationMode::CpboBestIncumbent;
-                    rec.status = AutoTuning::RecommendationStatus::Pending;
-                    rec.reason = (currentMode == OnBoardOpt::ControlMode::SplineOnly)
-                                     ? "on_board_spline_only_initial_probe"
-                                     : "on_board_joint6d_initial_probe";
-                    rec.optimizationRunId = workspace_->optimizationRunId;
-                    rec.comparisonAnchorShotId = shot.shotId;
-                    rec.comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
-                    rec.preferenceFeedbackRequired = true;
-                    rec.grindDeltaStepsFromCurrent = 0.0f;
-                    rec.projectedRelativeStepFromReference = static_cast<float>(pt.grindSteps);
-                    rec.nextDoseG = static_cast<float>(pt.doseG);
-                    rec.targetYieldG = static_cast<float>(pt.targetYieldG);
-                    rec.targetRatio = static_cast<float>(pt.targetYieldG / std::max(pt.doseG, 0.1));
-                    rec.confidence = 0.5f;
-
-                    workspace_->latestRecommendation = rec;
-                    workspace_->hasLatestRecommendation = true;
-                    workspace_->lastRecommendationId = rec.recommendationId;
-                    workspace_->lastRecommendationAt = nowSec;
-                    workspace_->hasPendingSplineDelta = true;
-                    workspace_->pendingSplineDelta = OnBoardOpt::INITIAL_EXPLORATION_SPLINE_GS;
-                    workspace_->pendingSplineRecId = rec.recommendationId;
-                    initialSplineRec = std::move(rec);
+                if (workspace_->points.size() >= MAX_CPBO_POINTS) {
+                    workspace_->points.erase(workspace_->points.begin());
+                    if (workspace_->bestPointIndex > 0) {
+                        --workspace_->bestPointIndex;
+                    }
+                    std::vector<EspressoRL::ComparisonPair> shifted;
+                    shifted.reserve(workspace_->comparisons.size());
+                    for (const auto &c : workspace_->comparisons) {
+                        if (c.newIdx > 0 && c.anchorIdx > 0) {
+                            shifted.push_back({c.newIdx - 1, c.anchorIdx - 1, c.label});
+                        }
+                    }
+                    workspace_->comparisons.swap(shifted);
                 }
-            } else if (workspace_->bestPointIndex < workspace_->points.size() && workspace_->bestPointIndex != newIdx) {
-                const auto &anchor = workspace_->points[workspace_->bestPointIndex];
-                AutoTuning::PreferenceRequest req;
-                req.recommendationId = workspace_->lastRecommendationId;
-                req.installId = "on_board_esp32s3";
-                req.optimizationRunId = workspace_->optimizationRunId;
-                req.newShotId = shot.shotId;
-                req.anchorShotId = anchor.shotId;
-                req.comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
-                req.tasteGoal = workspace_->activeTasteGoal;
-                AutoTuning::PreferenceAnchorSummary ancSum;
-                ancSum.timestamp = workspace_->lastShotAt;
-                ancSum.relativeGrindSteps = static_cast<float>(anchor.grindSteps);
-                ancSum.doseG = static_cast<float>(anchor.doseG);
-                ancSum.targetYieldG = static_cast<float>(anchor.targetYieldG);
-                ancSum.beverageOutG = static_cast<float>(anchor.beverageOutG);
-                ancSum.profileLabel = workspace_->activeProfileLabel;
-                req.anchor = ancSum;
-                if (req.valid()) {
-                    prefReq = std::move(req);
+                const std::size_t newIdx = workspace_->points.size();
+                workspace_->points.push_back(pt);
+                workspace_->localShotCount += 1;
+
+                if (!workspace_->hasBestPoint) {
+                    workspace_->bestPointIndex = newIdx;
+                    workspace_->hasBestPoint = true;
+                    workspace_->trustRegion.center.assign(pt.normX.begin(), pt.normX.begin() + pt.normDim);
+
+                    // In spline-tuning modes, propose a gentle initial warp after Shot #1 so Shot #2 contrasts cleanly.
+                    if (OnBoardOpt::modeTunesSpline(currentMode)) {
+                        const AutoTuning::Timestamp nowSec =
+                            std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
+                        AutoTuning::Recommendation rec;
+                        rec.recommendationId = makeRecommendationId();
+                        rec.sourceShotId = shot.shotId;
+                        rec.installId = "on_board_esp32s3";
+                        rec.machineId = shot.machineId.empty() ? machineId() : shot.machineId;
+                        rec.beanContextId = shot.beanContextId;
+                        rec.grinderContextId = shot.grinderContextId;
+                        rec.profileId = shot.profileId;
+                        rec.rawProfileHash = shot.rawProfileHash;
+                        rec.tasteGoal = shot.tasteGoal;
+                        rec.createdAt = nowSec;
+                        rec.updatedAt = nowSec;
+                        rec.mode = AutoTuning::RecommendationMode::CpboBestIncumbent;
+                        rec.status = AutoTuning::RecommendationStatus::Pending;
+                        rec.reason = (currentMode == OnBoardOpt::ControlMode::SplineOnly)
+                                         ? "on_board_spline_only_initial_probe"
+                                         : "on_board_joint6d_initial_probe";
+                        rec.optimizationRunId = workspace_->optimizationRunId;
+                        rec.comparisonAnchorShotId = shot.shotId;
+                        rec.comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
+                        rec.preferenceFeedbackRequired = true;
+                        rec.grindDeltaStepsFromCurrent = 0.0f;
+                        rec.projectedRelativeStepFromReference = static_cast<float>(pt.grindSteps);
+                        rec.nextDoseG = static_cast<float>(pt.doseG);
+                        rec.targetYieldG = static_cast<float>(pt.targetYieldG);
+                        rec.targetRatio = static_cast<float>(pt.targetYieldG / std::max(pt.doseG, 0.1));
+                        rec.confidence = 0.5f;
+
+                        workspace_->latestRecommendation = rec;
+                        workspace_->hasLatestRecommendation = true;
+                        workspace_->lastRecommendationId = rec.recommendationId;
+                        workspace_->lastRecommendationAt = nowSec;
+                        workspace_->hasPendingSplineDelta = true;
+                        workspace_->pendingSplineDelta = OnBoardOpt::INITIAL_EXPLORATION_SPLINE_GS;
+                        workspace_->pendingSplineRecId = rec.recommendationId;
+                        initialSplineRec = std::move(rec);
+                    }
+                } else if (workspace_->bestPointIndex < workspace_->points.size() &&
+                           workspace_->bestPointIndex != newIdx) {
+                    const auto &anchor = workspace_->points[workspace_->bestPointIndex];
+                    AutoTuning::PreferenceRequest req;
+                    req.recommendationId = workspace_->lastRecommendationId;
+                    req.installId = "on_board_esp32s3";
+                    req.optimizationRunId = workspace_->optimizationRunId;
+                    req.newShotId = shot.shotId;
+                    req.anchorShotId = anchor.shotId;
+                    req.comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
+                    req.tasteGoal = workspace_->activeTasteGoal;
+                    AutoTuning::PreferenceAnchorSummary ancSum;
+                    ancSum.timestamp = workspace_->lastShotAt;
+                    ancSum.relativeGrindSteps = static_cast<float>(anchor.grindSteps);
+                    ancSum.doseG = static_cast<float>(anchor.doseG);
+                    ancSum.targetYieldG = static_cast<float>(anchor.targetYieldG);
+                    ancSum.beverageOutG = static_cast<float>(anchor.beverageOutG);
+                    ancSum.profileLabel = workspace_->activeProfileLabel;
+                    req.anchor = ancSum;
+                    if (req.valid()) {
+                        prefReq = std::move(req);
+                    }
                 }
             }
         }
@@ -2152,6 +2065,8 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
     std::string runId, beanId, grinderId, profileId, rawHash, sourceShotId;
     AutoTuning::TasteGoal goal;
     auto priorCopy = makePsramUnique<EspressoRL::TrajectoryTastePrior>();
+    std::unique_ptr<EspressoRL::CombinedHydraulicPredictor, PsramDeleter<EspressoRL::CombinedHydraulicPredictor>>
+        predictorCopy;
     float basePeakP = 8.5f;
     float baseTailP = 5.5f;
     float baseTempC = 93.0f;
@@ -2185,6 +2100,9 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
         }
         mode = workspace_->controlMode;
         *priorCopy = workspace_->communityPrior;
+        if (priorCopy->valid && priorCopy->approved) {
+            predictorCopy = makePsramUnique<EspressoRL::CombinedHydraulicPredictor>(workspace_->predictor);
+        }
         const std::size_t rawDim = OnBoardOpt::rawDimForMode(mode);
         const EspressoRL::PreferenceLabel lbl = mapPreferenceLabel(feedback.label);
         if (workspace_->comparisons.size() >= MAX_CPBO_COMPARISONS) {
@@ -2250,60 +2168,10 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
         }
     }
 
-    const std::size_t rawDim = OnBoardOpt::rawDimForMode(mode);
-    const std::size_t physDim =
-        (mode == OnBoardOpt::ControlMode::SplineOnly) ? 3u : EspressoRL::PHYSICS_PROXY_DIM;
-    const std::size_t stride = rawDim + physDim;
-
-    // Fit robust physics scaler over evaluated points + deterministic 3x3x3 domain scaffold.
-    std::vector<double> physGrid;
-    physGrid.reserve((pointsCopy.size() + 27) * physDim);
-    if (mode == OnBoardOpt::ControlMode::SplineOnly) {
-        for (const auto &pt : pointsCopy) {
-            const auto sf = OnBoardOpt::computeSplineShapeFeatures(pt.splineDelta);
-            physGrid.insert(physGrid.end(), sf.begin(), sf.end());
-        }
-        for (float d0 : {-1.0f, 0.0f, 1.0f}) {
-            for (float d1 : {-1.0f, 0.0f, 1.0f}) {
-                for (float d2 : {-1.0f, 0.0f, 1.0f}) {
-                    const auto sf = OnBoardOpt::computeSplineShapeFeatures({d0, d1, d2});
-                    physGrid.insert(physGrid.end(), sf.begin(), sf.end());
-                }
-            }
-        }
-    } else {
-        for (const auto &pt : pointsCopy) {
-            physGrid.insert(physGrid.end(), pt.phi0.begin(), pt.phi0.end());
-        }
-        for (double f : {0.0, 0.5, 1.0}) {
-            for (double d : {0.0, 0.5, 1.0}) {
-                for (double o : {0.0, 0.5, 1.0}) {
-                    const double dose = domain.doseMinG + d * (domain.doseMaxG - domain.doseMinG);
-                    const double yield = domain.targetOutputMinG + o * (domain.targetOutputMaxG - domain.targetOutputMinG);
-                    const auto p0 = EspressoRL::computePhi0(f, dose, yield);
-                    physGrid.insert(physGrid.end(), p0.begin(), p0.end());
-                }
-            }
-        }
-    }
-
-    EspressoRL::EmbeddedRobustScaler scaler;
-    if (!scaler.fit(physGrid.data(), physGrid.size() / physDim, physDim)) {
-        return;
-    }
-
-    std::vector<double> trainInputs(pointsCopy.size() * stride, 0.0);
-    for (std::size_t i = 0; i < pointsCopy.size(); ++i) {
-        double *row = trainInputs.data() + i * stride;
-        for (std::size_t d = 0; d < rawDim; ++d) {
-            row[d] = pointsCopy[i].normX[d];
-        }
-        if (mode == OnBoardOpt::ControlMode::SplineOnly) {
-            const auto sf = OnBoardOpt::computeSplineShapeFeatures(pointsCopy[i].splineDelta);
-            scaler.transformRow(sf.data(), row + rawDim);
-        } else {
-            scaler.transformRow(pointsCopy[i].phi0.data(), row + rawDim);
-        }
+    std::vector<EspressoRL::CpboObservedPoint> obsPoints;
+    obsPoints.reserve(pointsCopy.size());
+    for (const auto &pt : pointsCopy) {
+        obsPoints.push_back(static_cast<const EspressoRL::CpboObservedPoint &>(pt));
     }
 
     YieldContext yCtx;
@@ -2313,189 +2181,49 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
     yCtx.lastYieldMs = yCtx.startedAtMs;
 
     const bool usePrior = priorCopy->valid && priorCopy->approved;
-    const std::uint64_t goalHash = usePrior ? computeTasteGoalBucketHash(goal) : 0ULL;
-    std::vector<double> trainPriorMean;
-    if (usePrior) {
-        trainPriorMean.assign(pointsCopy.size(), 0.0);
-        for (std::size_t i = 0; i < pointsCopy.size(); ++i) {
-            if (pointsCopy[i].hasTrajectoryFeatures) {
-                trainPriorMean[i] =
-                    static_cast<double>(priorCopy->evaluate(pointsCopy[i].trajFeatures, goalHash, compsCopy.size()));
-            }
-        }
+    auto stepIn = makePsramUnique<EspressoRL::CpboStepInput>();
+    auto stepOut = makePsramUnique<EspressoRL::CpboStepResult>();
+    if (!stepIn || !stepOut) {
+        return;
     }
+    stepIn->mode = mode;
+    stepIn->domain = toCoreDomain(domain);
+    stepIn->points = obsPoints.data();
+    stepIn->pointCount = obsPoints.size();
+    stepIn->comparisons = compsCopy.data();
+    stepIn->comparisonCount = compsCopy.size();
+    stepIn->anchorIndex = anchorIdx;
+    stepIn->trustRegion = trState;
+    stepIn->gpConfig.maxOuterIters = 35;
+    stepIn->mesConfig.posteriorMaxFunctionSamples = 256;
+    stepIn->mesConfig.gumbelMaximumSamples = 1000;
+    stepIn->mesConfig.maximumValueBins = 8;
+    stepIn->mesSeed = static_cast<std::uint64_t>(compsCopy.size() + 17u);
+    stepIn->communityPrior = usePrior ? priorCopy.get() : nullptr;
+    stepIn->hydraulicPredictor = usePrior ? predictorCopy.get() : nullptr;
+    stepIn->tasteGoalHash = usePrior ? computeTasteGoalBucketHash(goal) : 0ULL;
+    stepIn->basePeakPressureBar = basePeakP;
+    stepIn->baseTailPressureBar = baseTailP;
+    stepIn->baseTemperatureC = baseTempC;
 
-    EspressoRL::PreferenceGPConfig gpCfg;
-    gpCfg.maxOuterIters = 35;
-    if (mode == OnBoardOpt::ControlMode::SplineOnly) {
-        gpCfg.initialRawKernelWeight = 0.75;
-        gpCfg.initialPhysicsKernelWeight = 0.25;
-    }
-    EspressoRL::EmbeddedPreferenceGPModel model;
-    const bool fitOk = EspressoRL::fitEmbeddedPreferenceGP(
-        trainInputs.data(), pointsCopy.size(), rawDim, physDim, 0, compsCopy.data(), compsCopy.size(), gpCfg, model,
-        cooperativeYieldCallback, &yCtx, usePrior ? trainPriorMean.data() : nullptr);
-    if (!fitOk || model.cancelled) {
+    if (!EspressoRL::runOnBoardCpboStep(*stepIn, *stepOut, cooperativeYieldCallback, &yCtx) || stepOut->cancelled) {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
         if (workspace_) {
-            workspace_->lastCpboCancelled = model.cancelled;
+            workspace_->lastCpboCancelled = stepOut->cancelled;
         }
-        ESP_LOGW(LOG_TAG, "On-board CPBO fit %s", model.cancelled ? "cooperatively aborted" : "failed");
-        publishStatusEvent();
-        return;
-    }
-
-    // Compute lengthscale-shaped trust-region bounds & deterministic 64-candidate discretization (+ anchor at index 0).
-    std::vector<double> lo(rawDim, 0.0), hi(rawDim, 1.0);
-    if (!trState.locallyConverged) {
-        const EspressoRL::TrustRegionConfig trCfg;
-        EspressoRL::computeLevel1TrustRegionBounds(trState, model.hyperparams.rawLengthscales(), trCfg, lo, hi);
-    }
-
-    std::vector<double> anchorNorm(pointsCopy[anchorIdx].normX.begin(), pointsCopy[anchorIdx].normX.begin() + rawDim);
-    std::vector<std::array<double, 6>> cands;
-    if (!OnBoardOpt::generateTrustRegionCandidates(mode, anchorNorm, lo, hi, cands) || cands.size() < 2) {
-        return;
-    }
-
-    std::vector<double> queryInputs(cands.size() * stride, 0.0);
-    for (std::size_t i = 0; i < cands.size(); ++i) {
-        double *row = queryInputs.data() + i * stride;
-        for (std::size_t d = 0; d < rawDim; ++d) {
-            row[d] = cands[i][d];
-        }
-        if (mode == OnBoardOpt::ControlMode::SplineOnly) {
-            const std::array<float, 3> candSpline = {
-                OnBoardOpt::normToSplineKnot(cands[i][0]),
-                OnBoardOpt::normToSplineKnot(cands[i][1]),
-                OnBoardOpt::normToSplineKnot(cands[i][2]),
-            };
-            const auto sf = OnBoardOpt::computeSplineShapeFeatures(candSpline);
-            scaler.transformRow(sf.data(), row + rawDim);
-        } else {
-            const double dose = quantizeStep(domain.doseMinG + cands[i][1] * (domain.doseMaxG - domain.doseMinG),
-                                             domain.doseMinG, domain.doseMaxG, 0.1);
-            const double yield =
-                quantizeStep(domain.targetOutputMinG + cands[i][2] * (domain.targetOutputMaxG - domain.targetOutputMinG),
-                             domain.targetOutputMinG, domain.targetOutputMaxG, 0.5);
-            const auto p0 = EspressoRL::computePhi0(cands[i][0], dose, yield);
-            scaler.transformRow(p0.data(), row + rawDim);
-        }
-    }
-
-    std::vector<double> queryPriorMean;
-    if (usePrior) {
-        queryPriorMean.assign(cands.size(), 0.0);
-        const auto &anchorRef = pointsCopy[anchorIdx];
-        std::lock_guard<std::mutex> lock(workspaceMutex_);
-        if (workspace_ && !brewActive_.load(std::memory_order_acquire)) {
-            for (std::size_t i = 0; i < cands.size(); ++i) {
-                if (brewActive_.load(std::memory_order_acquire)) {
-                    break;
-                }
-                double cGrind = anchorRef.grindSteps;
-                double cDose = anchorRef.doseG;
-                double cYield = anchorRef.targetYieldG;
-                std::array<float, 3> cSpline{0.0f, 0.0f, 0.0f};
-                if (OnBoardOpt::modeTunesRecipe(mode)) {
-                    cGrind = -domain.grindRadiusSteps + cands[i][0] * (2.0 * domain.grindRadiusSteps);
-                    cDose = domain.doseMinG + cands[i][1] * (domain.doseMaxG - domain.doseMinG);
-                    cYield = domain.targetOutputMinG + cands[i][2] * (domain.targetOutputMaxG - domain.targetOutputMinG);
-                }
-                if (mode == OnBoardOpt::ControlMode::SplineOnly) {
-                    cSpline = {OnBoardOpt::normToSplineKnot(cands[i][0]), OnBoardOpt::normToSplineKnot(cands[i][1]),
-                               OnBoardOpt::normToSplineKnot(cands[i][2])};
-                } else if (mode == OnBoardOpt::ControlMode::Joint6D) {
-                    cSpline = {OnBoardOpt::normToSplineKnot(cands[i][3]), OnBoardOpt::normToSplineKnot(cands[i][4]),
-                               OnBoardOpt::normToSplineKnot(cands[i][5])};
-                }
-                EspressoRL::TrajectoryFeatureVec candFeat{};
-                if (EspressoRL::predictCandidateTrajectoryFeatures(
-                        workspace_->predictor, static_cast<float>(cGrind), static_cast<float>(cDose),
-                        static_cast<float>(cYield), cSpline, basePeakP, baseTailP, baseTempC, candFeat)) {
-                    queryPriorMean[i] =
-                        static_cast<double>(priorCopy->evaluate(candFeat, goalHash, compsCopy.size()));
-                }
-            }
-        }
-    }
-
-    std::vector<double> postMean, postCov;
-    if (!model.predict(queryInputs.data(), cands.size(), postMean, postCov,
-                       usePrior ? queryPriorMean.data() : nullptr)) {
-        return;
-    }
-
-    std::vector<std::size_t> candIndices;
-    candIndices.reserve(cands.size() - 1);
-    for (std::size_t i = 1; i < cands.size(); ++i) {
-        candIndices.push_back(i);
-    }
-
-    EspressoRL::MESConfig mesCfg;
-    mesCfg.posteriorMaxFunctionSamples = 256;
-    mesCfg.gumbelMaximumSamples = 1000;
-    mesCfg.maximumValueBins = 8;
-    EspressoRL::EmbeddedMESResult mes;
-    if (!EspressoRL::evaluateEmbeddedCpboMes(postMean.data(), postCov.data(), cands.size(), candIndices.data(),
-                                             candIndices.size(), nullptr, 0, 0, model.gamma, model.sigmaPref, mesCfg,
-                                             static_cast<uint64_t>(compsCopy.size() + 17), mes,
-                                             cooperativeYieldCallback, &yCtx) ||
-        mes.cancelled) {
-        std::lock_guard<std::mutex> lock(workspaceMutex_);
-        if (workspace_) {
-            workspace_->lastCpboCancelled = mes.cancelled;
-        }
+        ESP_LOGW(LOG_TAG, "On-board CPBO fit %s", stepOut->cancelled ? "cooperatively aborted" : "failed");
         publishStatusEvent();
         return;
     }
 
     const uint32_t fitMs = static_cast<uint32_t>(millis() - yCtx.startedAtMs);
-    const auto &chosen = cands[mes.candidateIndex];
     const auto &anchorPt = pointsCopy[anchorIdx];
 
-    double nextGrindRel = anchorPt.grindSteps;
-    double nextDoseG = anchorPt.doseG;
-    double nextYieldG = anchorPt.targetYieldG;
-    std::array<float, 3> nextSpline{0.0f, 0.0f, 0.0f};
-    bool hasPendingSpline = false;
-
-    if (OnBoardOpt::modeTunesRecipe(mode)) {
-        nextGrindRel =
-            quantizeStep(-domain.grindRadiusSteps + chosen[0] * (2.0 * domain.grindRadiusSteps), -domain.grindRadiusSteps,
-                         domain.grindRadiusSteps, 0.5);
-        nextDoseG = quantizeStep(domain.doseMinG + chosen[1] * (domain.doseMaxG - domain.doseMinG), domain.doseMinG,
-                                 domain.doseMaxG, 0.1);
-        nextYieldG = quantizeStep(domain.targetOutputMinG + chosen[2] * (domain.targetOutputMaxG - domain.targetOutputMinG),
-                                  domain.targetOutputMinG, domain.targetOutputMaxG, 0.5);
-    }
-    if (mode == OnBoardOpt::ControlMode::SplineOnly) {
-        nextSpline = {
-            OnBoardOpt::normToSplineKnot(chosen[0]),
-            OnBoardOpt::normToSplineKnot(chosen[1]),
-            OnBoardOpt::normToSplineKnot(chosen[2]),
-        };
-        hasPendingSpline = true;
-    } else if (mode == OnBoardOpt::ControlMode::Joint6D) {
-        nextSpline = {
-            OnBoardOpt::normToSplineKnot(chosen[3]),
-            OnBoardOpt::normToSplineKnot(chosen[4]),
-            OnBoardOpt::normToSplineKnot(chosen[5]),
-        };
-        hasPendingSpline = true;
-    }
-
-    if (hasPendingSpline && !OnBoardOpt::isValidSplineDelta(nextSpline)) {
-        ESP_LOGW(LOG_TAG, "On-board CPBO spline warp rejected by safety validator");
-        return;
-    }
-
     AutoTuning::RecommendationTargets targetCheck;
-    targetCheck.nextDoseG = static_cast<float>(nextDoseG);
-    targetCheck.targetYieldG = static_cast<float>(nextYieldG);
-    targetCheck.targetRatio = static_cast<float>(nextYieldG / std::max(nextDoseG, 0.1));
-    targetCheck.grindDeltaStepsFromCurrent =
-        OnBoardOpt::modeTunesRecipe(mode) ? static_cast<float>(nextGrindRel - anchorPt.grindSteps) : 0.0f;
+    targetCheck.nextDoseG = static_cast<float>(stepOut->nextDoseG);
+    targetCheck.targetYieldG = static_cast<float>(stepOut->nextYieldG);
+    targetCheck.targetRatio = static_cast<float>(stepOut->nextYieldG / std::max(stepOut->nextDoseG, 0.1));
+    targetCheck.grindDeltaStepsFromCurrent = static_cast<float>(stepOut->nextGrindDeltaFromAnchor);
     std::string rejectReason;
     if (!AutoTuning::validateRecommendationTargets(targetCheck, domain, rejectReason)) {
         ESP_LOGW(LOG_TAG, "On-board CPBO recommendation rejected by safety validator: %s", rejectReason.c_str());
@@ -2524,16 +2252,20 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
     rec.comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
     rec.preferenceFeedbackRequired = true;
     rec.grindDeltaStepsFromCurrent = targetCheck.grindDeltaStepsFromCurrent;
-    rec.projectedRelativeStepFromReference = static_cast<float>(nextGrindRel);
+    rec.projectedRelativeStepFromReference = static_cast<float>(stepOut->nextGrindRel);
     rec.nextDoseG = targetCheck.nextDoseG;
     rec.targetYieldG = targetCheck.targetYieldG;
     rec.targetRatio = targetCheck.targetRatio;
-    rec.confidence = static_cast<float>(std::clamp(mes.outcomeProbabilities[0], 0.0, 1.0));
+    rec.confidence = static_cast<float>(stepOut->confidence);
+
+    const std::array<float, 3> nextSpline = stepOut->nextSplineDelta;
+    const bool hasPendingSpline = stepOut->hasSplineDelta;
+    const double acqValue = stepOut->acquisitionValue;
 
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
         if (workspace_) {
-            workspace_->lastModel = std::move(model);
+            workspace_->lastModel = std::move(stepOut->model);
             workspace_->latestRecommendation = rec;
             workspace_->hasLatestRecommendation = true;
             workspace_->lastRecommendationId = rec.recommendationId;
@@ -2549,9 +2281,9 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
     ESP_LOGI(LOG_TAG,
              "On-board CPBO (%s) completed in %lu ms (ELBO=%.3f, IG=%.4f, dGrind=%.2f, dose=%.1f, yield=%.1f, "
              "spline=[%+.2f,%+.2f,%+.2f])",
-             OnBoardOpt::controlModeKey(mode), static_cast<unsigned long>(fitMs), workspace_->lastModel.elbo,
-             mes.acquisitionValue, rec.grindDeltaStepsFromCurrent, rec.nextDoseG, rec.targetYieldG, nextSpline[0],
-             nextSpline[1], nextSpline[2]);
+             OnBoardOpt::controlModeKey(mode), static_cast<unsigned long>(fitMs), workspace_->lastModel.elbo, acqValue,
+             rec.grindDeltaStepsFromCurrent, rec.nextDoseG, rec.targetYieldG, nextSpline[0], nextSpline[1],
+             nextSpline[2]);
 
     if (controller_->getSettings().isRLCommunityUploadEnabled()) {
         if (auto *communityUpload = controller_->getCommunityUploadPort()) {
