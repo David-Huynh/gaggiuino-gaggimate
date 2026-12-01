@@ -141,6 +141,27 @@ bool StorageCoordinator::flashActive() const {
     return flashOwned;
 }
 
+unsigned StorageCoordinator::flashDepthCount() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    return flashOwned ? flashDepth : 0u;
+}
+
+const char *StorageCoordinator::flashOwnerName() const {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!flashOwned) {
+        return "";
+    }
+#if defined(ARDUINO_ARCH_ESP32)
+    if (flashOwner == nullptr) {
+        return "boot";
+    }
+    const char *name = pcTaskGetName(static_cast<TaskHandle_t>(flashOwner));
+    return name != nullptr ? name : "unknown";
+#else
+    return "host_thread";
+#endif
+}
+
 bool StorageCoordinator::currentThreadOwnsFlash() const {
     std::lock_guard<std::mutex> lock(mutex);
     return flashOwned && flashOwner == currentFlashOwner();

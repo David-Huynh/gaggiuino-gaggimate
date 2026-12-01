@@ -13,6 +13,8 @@
 #include <limits>
 #include <string>
 
+using String = std::string;
+#include "display/core/Event.h"
 #include "display/core/AutoTuning.cpp"
 #include "display/core/LiveBrewLease.h"
 #include "OnBoardOptimizationMode.h"
@@ -338,6 +340,10 @@ static void test_router_onboard_and_offboard_isolation() {
     TEST_ASSERT_TRUE(onBoardRouter.useOnBoardOptimizer());
     TEST_ASSERT_TRUE(onBoardRouter.acceptOptimizerStatus());
     TEST_ASSERT_TRUE(onBoardRouter.optimizationActive());
+    TEST_ASSERT_TRUE(onBoardRouter.acceptActionableRecommendations());
+    // Critical MQTTPlugin isolation invariant: in on_board mode, acceptActionableRecommendations() is true
+    // while routeOffBoardTransport() is false, so MQTTPlugin must gate on BOTH!
+    TEST_ASSERT_FALSE(onBoardRouter.routeOffBoardTransport() && onBoardRouter.acceptActionableRecommendations());
     TEST_ASSERT_EQUAL_STRING("ready", onBoardRouter.providerStatus());
 #else
     TEST_ASSERT_FALSE(onBoardRouter.providerAvailable());
@@ -448,6 +454,22 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
     }
     src.comparisons.push_back({1u, 0u, 0u});
     src.comparisons.push_back({2u, 1u, 1u});
+    src.hasLatestRecommendation = true;
+    src.latestRecommendation.recommendationId = "obrec_002";
+    src.latestRecommendation.sourceShotId = "shot_003";
+    src.latestRecommendation.comparisonAnchorShotId = "shot_002";
+    src.latestRecommendation.reason = "on_board_joint_6d_shadow";
+    src.latestRecommendation.createdAt = 1794214215;
+    src.latestRecommendation.updatedAt = 1794214216;
+    src.latestRecommendation.mode = 0u;
+    src.latestRecommendation.status = 0u;
+    src.latestRecommendation.grindDeltaStepsFromCurrent = 1.5f;
+    src.latestRecommendation.projectedRelativeStepFromReference = -0.5f;
+    src.latestRecommendation.nextDoseG = 16.5f;
+    src.latestRecommendation.targetYieldG = 38.0f;
+    src.latestRecommendation.targetRatio = 38.0f / 16.5f;
+    src.latestRecommendation.confidence = 0.62f;
+    src.latestRecommendation.preferenceFeedbackRequired = true;
 
     std::vector<std::uint8_t> bytes;
     TEST_ASSERT_TRUE(OnBoardStateCodec::encode(src, bytes));
@@ -475,6 +497,40 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
     TEST_ASSERT_EQUAL_UINT32(2u, static_cast<uint32_t>(dst.comparisons.size()));
     TEST_ASSERT_EQUAL_UINT16(1u, dst.bestPointIndex);
     TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.16, dst.trustLength);
+    TEST_ASSERT_TRUE(dst.hasLatestRecommendation);
+    TEST_ASSERT_EQUAL_STRING("obrec_002", dst.latestRecommendation.recommendationId.c_str());
+    TEST_ASSERT_EQUAL_STRING("shot_003", dst.latestRecommendation.sourceShotId.c_str());
+    TEST_ASSERT_EQUAL_STRING("shot_002", dst.latestRecommendation.comparisonAnchorShotId.c_str());
+    TEST_ASSERT_EQUAL_STRING("on_board_joint_6d_shadow", dst.latestRecommendation.reason.c_str());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.5f, dst.latestRecommendation.grindDeltaStepsFromCurrent);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, -0.5f, dst.latestRecommendation.projectedRelativeStepFromReference);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 16.5f, dst.latestRecommendation.nextDoseG);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 38.0f, dst.latestRecommendation.targetYieldG);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.62f, dst.latestRecommendation.confidence);
+    TEST_ASSERT_TRUE(dst.latestRecommendation.preferenceFeedbackRequired);
+
+    // 0. Backward compatibility: valid V2 binary blob (without trailing V3 recommendation section) decodes cleanly.
+    {
+        OnBoardStateCodec::PersistedState v2Src = src;
+        v2Src.hasLatestRecommendation = false;
+        std::vector<std::uint8_t> v2Bytes;
+        TEST_ASSERT_TRUE(OnBoardStateCodec::encode(v2Src, v2Bytes));
+        // Strip the trailing 1-byte hasLatestRecommendation flag and rewrite header for FORMAT_VERSION_V2.
+        v2Bytes.pop_back();
+        const std::uint16_t v2Ver = OnBoardStateCodec::FORMAT_VERSION_V2;
+        const std::uint32_t v2PayloadLen = static_cast<std::uint32_t>(v2Bytes.size() - OnBoardStateCodec::HEADER_SIZE);
+        const std::uint32_t v2Crc =
+            OnBoardStateCodec::crc32(v2Bytes.data() + OnBoardStateCodec::HEADER_SIZE, v2PayloadLen);
+        std::memcpy(v2Bytes.data() + 4, &v2Ver, sizeof(v2Ver));
+        std::memcpy(v2Bytes.data() + 8, &v2PayloadLen, sizeof(v2PayloadLen));
+        std::memcpy(v2Bytes.data() + 12, &v2Crc, sizeof(v2Crc));
+
+        OnBoardStateCodec::PersistedState v2Dst;
+        TEST_ASSERT_TRUE(OnBoardStateCodec::decode(v2Bytes.data(), v2Bytes.size(), v2Dst));
+        TEST_ASSERT_FALSE(v2Dst.hasLatestRecommendation);
+        TEST_ASSERT_EQUAL_UINT32(3u, static_cast<uint32_t>(v2Dst.points.size()));
+        TEST_ASSERT_EQUAL_UINT32(2u, static_cast<uint32_t>(v2Dst.comparisons.size()));
+    }
 
     // 1. Single bit flip inside payload must fail CRC32 cleanly.
     auto badCrc = bytes;
@@ -507,6 +563,68 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
     badState = src;
     badState.comparisons.push_back({0u, 0u, 0u}); // self-comparison invalid
     TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
+
+    // 5. Zero-trust rejection of invalid V3 persisted recommendation fields.
+    badState = src;
+    badState.latestRecommendation.recommendationId = "";
+    TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
+    badState = src;
+    badState.latestRecommendation.mode = 2u;
+    TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
+    badState = src;
+    badState.latestRecommendation.status = 9u;
+    TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
+    badState = src;
+    badState.latestRecommendation.grindDeltaStepsFromCurrent = std::numeric_limits<float>::quiet_NaN();
+    TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
+    badState = src;
+    badState.latestRecommendation.nextDoseG = 0.0f;
+    TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
+    badState = src;
+    badState.latestRecommendation.confidence = 1.5f;
+    TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
+
+    // 6. Invalid V3 hasRecByte = 2 with valid CRC must be rejected on decode.
+    {
+        OnBoardStateCodec::PersistedState noRecSrc = src;
+        noRecSrc.hasLatestRecommendation = false;
+        std::vector<std::uint8_t> badFlagBytes;
+        TEST_ASSERT_TRUE(OnBoardStateCodec::encode(noRecSrc, badFlagBytes));
+        badFlagBytes.back() = 2u;
+        const std::uint32_t payloadLen =
+            static_cast<std::uint32_t>(badFlagBytes.size() - OnBoardStateCodec::HEADER_SIZE);
+        const std::uint32_t crc =
+            OnBoardStateCodec::crc32(badFlagBytes.data() + OnBoardStateCodec::HEADER_SIZE, payloadLen);
+        std::memcpy(badFlagBytes.data() + 12, &crc, sizeof(crc));
+        TEST_ASSERT_FALSE(OnBoardStateCodec::decode(badFlagBytes.data(), badFlagBytes.size(), dst));
+    }
+}
+
+static void test_event_set_overwrites_in_place_without_shadowing() {
+    Event ev;
+    ev.id = "rl:preference";
+    ev.setInt("decision_persisted", 0);
+    ev.setInt("decision_persisted", 1);
+    TEST_ASSERT_EQUAL_INT(1, ev.getInt("decision_persisted"));
+    TEST_ASSERT_EQUAL_UINT32(1u, static_cast<uint32_t>(ev.data.size()));
+
+    ev.setInt64("timestamp", 100);
+    ev.setInt64("timestamp", 1794214200);
+    TEST_ASSERT_EQUAL_INT64(1794214200, ev.getInt64("timestamp"));
+
+    ev.setFloat("value", 1.25f);
+    ev.setFloat("value", 9.5f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 9.5f, ev.getFloat("value"));
+
+    ev.setString("error", "stale_error");
+    ev.setString("error", "");
+    TEST_ASSERT_EQUAL_STRING("", ev.getString("error").c_str());
+
+    int a = 1, b = 2;
+    ev.setPointer("ctx", &a);
+    ev.setPointer("ctx", &b);
+    TEST_ASSERT_EQUAL_PTR(&b, ev.getPointer<int>("ctx"));
+    TEST_ASSERT_EQUAL_UINT32(5u, static_cast<uint32_t>(ev.data.size()));
 }
 
 // ---------------------------------------------------------------------------
@@ -784,6 +902,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_universal_schema_matrix_cremina_direct_lever_lh_and_standard);
     RUN_TEST(test_router_onboard_and_offboard_isolation);
     RUN_TEST(test_onboard_state_codec_roundtrip_and_zero_trust_corruption);
+    RUN_TEST(test_event_set_overwrites_in_place_without_shadowing);
     RUN_TEST(test_onboard_optimization_modes_and_spline_6d_cpbo_end_to_end);
     return UNITY_END();
 }

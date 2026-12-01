@@ -47,7 +47,8 @@ class CommunityUploadPlugin : public Plugin, public AutoTuning::CommunityUploadP
     bool finalizePayloadForInstall(const String &installId, const String &recordType, const String &recordId,
                                    String &payloadJson, String &errorOut) const;
     bool writePriorAtomically(const std::uint8_t *bytes, std::size_t len) const;
-    void refreshDirectStatus(const String &statusOverride = "", const String &summaryOverride = "");
+    bool refreshDirectStatus(const String &statusOverride = "", const String &summaryOverride = "",
+                             bool nonBlocking = false);
     void publishDirectStatus();
 
     Controller *controller = nullptr;
@@ -64,6 +65,7 @@ class CommunityUploadPlugin : public Plugin, public AutoTuning::CommunityUploadP
     std::uint32_t bootMs_ = 0;
     std::uint32_t lastIdlePollMs_ = 0;
     std::uint32_t lastStatusPublishMs_ = 0;
+    std::uint32_t lastStatusAttemptMs_ = 0;
     mutable std::mutex statusMutex_;
     DirectStatusSnapshot cachedStatus_{};
     String lastAuthOrSyncError_;

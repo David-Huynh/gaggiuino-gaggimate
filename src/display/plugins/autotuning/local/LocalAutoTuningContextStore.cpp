@@ -31,7 +31,6 @@ static void addParsedContextJson(JsonObject target, const char *key, const Strin
 } // namespace
 
 bool LocalAutoTuningContextStore::begin() const {
-    auto flashLease = StorageCoordinator::instance().acquireFlash();
     const bool available = LocalAutoTuningFiles::ensureDirectory(STORE_DIR);
     if (available) {
         LocalAutoTuningFiles::recoverDirectory(STORE_DIR);
@@ -40,8 +39,7 @@ bool LocalAutoTuningContextStore::begin() const {
 }
 
 bool LocalAutoTuningContextStore::save(Settings const &settings) const {
-    auto flashLease = StorageCoordinator::instance().acquireFlash();
-    if (!begin()) {
+    if (!LocalAutoTuningFiles::ensureDirectory(STORE_DIR)) {
         return false;
     }
     JsonDocument document(&psramAllocator);

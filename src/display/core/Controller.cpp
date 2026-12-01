@@ -237,6 +237,11 @@ void Controller::setup() {
     // The optimizer transport must exist even when legacy Home Assistant MQTT
     // is disabled, including when off-board optimization is enabled at runtime.
     pluginManager->registerPlugin(new MQTTPlugin());
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    // Register OnBoardEspressoRL before UI plugins so decision_persisted / control_persisted
+    // flags are populated before WebUIPlugin or AutoTuningPreferencePlugin read them.
+    pluginManager->registerPlugin(&OnBoardEspressoRL);
+#endif
 #ifndef GAGGIMATE_HEADLESS
     pluginManager->registerPlugin(new AutoTuningPreferencePlugin());
 #endif
@@ -247,9 +252,6 @@ void Controller::setup() {
     }
 #ifndef GAGGIMATE_SIM
     pluginManager->registerPlugin(&AutoTuningCapture);
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-    pluginManager->registerPlugin(&OnBoardEspressoRL);
-#endif
 #endif
     pluginManager->registerPlugin(&ShotHistory);
     pluginManager->registerPlugin(&LocalAutoTuningStore);

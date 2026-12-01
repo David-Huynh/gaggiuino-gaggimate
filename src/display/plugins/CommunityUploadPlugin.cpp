@@ -139,7 +139,8 @@ void CommunityUploadPlugin::setup(Controller *ctrl, PluginManager *pm) {
             if (isOnBoardSelected()) {
                 nextSyncAllowedMs_.store(0u, std::memory_order_release);
                 syncRequested_.store(true, std::memory_order_release);
-                refreshDirectStatus();
+                // Never block loopTask/async_tcp on FlashLease during brew start or active brews.
+                refreshDirectStatus("", "", true);
             }
         };
         pluginManager->on("settings:changed", onConfigOrNet);
@@ -165,11 +166,14 @@ void CommunityUploadPlugin::loop() {
     const std::uint32_t nowMs = millis();
     if (lastStatusPublishMs_ == 0u || static_cast<std::uint32_t>(nowMs - lastStatusPublishMs_) >= STATUS_REFRESH_INTERVAL_MS) {
         if (!syncTaskRunning_.load(std::memory_order_acquire) && !controller->isActive() &&
-            !controller->isBrewStartPending()) {
-            lastStatusPublishMs_ = nowMs;
-            refreshDirectStatus();
-            if (statusPublishRequested_.exchange(false, std::memory_order_acq_rel)) {
-                publishDirectStatus();
+            !controller->isBrewStartPending() &&
+            (lastStatusAttemptMs_ == 0u || static_cast<std::uint32_t>(nowMs - lastStatusAttemptMs_) >= 1000u)) {
+            lastStatusAttemptMs_ = nowMs;
+            if (refreshDirectStatus("", "", true)) {
+                lastStatusPublishMs_ = nowMs;
+                if (statusPublishRequested_.exchange(false, std::memory_order_acq_rel)) {
+                    publishDirectStatus();
+                }
             }
         }
     }
@@ -983,23 +987,33 @@ void CommunityUploadPlugin::runDirectSyncPass() {
     refreshDirectStatus(statusKeyOverride, statusSummaryOverride);
 }
 
-void CommunityUploadPlugin::refreshDirectStatus(const String &statusOverride, const String &summaryOverride) {
+bool CommunityUploadPlugin::refreshDirectStatus(const String &statusOverride, const String &summaryOverride,
+                                                bool nonBlocking) {
     if (controller == nullptr || !isOnBoardSelected()) {
-        return;
+        return false;
     }
     Settings const &settings = controller->getSettings();
     const bool requested = settings.isRLCommunityUploadEnabled();
     const String baseUrl = settings.getEffectiveRLUploadBaseUrl();
     const bool urlConfigured = baseUrl.startsWith("https://");
     const bool credConfigured = settings.hasRLOnBoardUploadCredentials();
-    const auto stats = backlog.stats();
+    CommunityUploadQueue::Stats stats{};
+    bool storageAvail = false;
+    if (nonBlocking) {
+        if (!backlog.trySnapshot(stats, storageAvail)) {
+            return false;
+        }
+    } else {
+        stats = backlog.stats();
+        storageAvail = backlog.storageAvailable();
+    }
     hasWorkHint_.store(stats.pending > 0 || stats.failed > 0, std::memory_order_release);
 
     DirectStatusSnapshot snap;
     snap.requested = requested;
     snap.configured = urlConfigured && credConfigured;
     snap.effective = requested && urlConfigured;
-    snap.storageAvailable = backlog.storageAvailable();
+    snap.storageAvailable = storageAvail;
     snap.pendingCount = stats.pending;
     snap.failedCount = stats.failed;
     snap.rejectedCount = stats.rejected;
@@ -1041,6 +1055,7 @@ void CommunityUploadPlugin::refreshDirectStatus(const String &statusOverride, co
         cachedStatus_ = std::move(snap);
     }
     statusPublishRequested_.store(true, std::memory_order_release);
+    return true;
 }
 
 void CommunityUploadPlugin::publishDirectStatus() {

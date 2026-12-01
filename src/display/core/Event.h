@@ -53,16 +53,46 @@ struct Event {
         return objectPayloadType == payloadTypeToken<T>() ? static_cast<T const *>(objectPayload.get()) : nullptr;
     }
 
-    void setInt(const String &key, int value) { data.emplace_back(key, value); }
+    void setInt(const String &key, int value) {
+        if (EventDataEntry *existing = findMutable(key, EventDataType::EVENT_TYPE_INT)) {
+            existing->intValue = value;
+            return;
+        }
+        data.emplace_back(key, value);
+    }
 
-    void setInt64(const String &key, std::int64_t value) { data.emplace_back(key, value); }
+    void setInt64(const String &key, std::int64_t value) {
+        if (EventDataEntry *existing = findMutable(key, EventDataType::EVENT_TYPE_INT64)) {
+            existing->int64Value = value;
+            return;
+        }
+        data.emplace_back(key, value);
+    }
 
-    void setFloat(const String &key, float value) { data.emplace_back(key, value); }
+    void setFloat(const String &key, float value) {
+        if (EventDataEntry *existing = findMutable(key, EventDataType::EVENT_TYPE_FLOAT)) {
+            existing->floatValue = value;
+            return;
+        }
+        data.emplace_back(key, value);
+    }
 
-    void setString(const String &key, const String &value) { data.emplace_back(key, value); }
+    void setString(const String &key, const String &value) {
+        if (EventDataEntry *existing = findMutable(key, EventDataType::EVENT_TYPE_STRING)) {
+            existing->stringValue = value;
+            return;
+        }
+        data.emplace_back(key, value);
+    }
 
     // Non-owning; only valid for the duration of the trigger() call unless the emitter documents otherwise
-    void setPointer(const String &key, void *value) { data.emplace_back(key, value); }
+    void setPointer(const String &key, void *value) {
+        if (EventDataEntry *existing = findMutable(key, EventDataType::EVENT_TYPE_POINTER)) {
+            existing->pointerValue = value;
+            return;
+        }
+        data.emplace_back(key, value);
+    }
 
     int getInt(const String &key) const {
         const EventDataEntry *entry = find(key, EventDataType::EVENT_TYPE_INT);
@@ -100,6 +130,11 @@ struct Event {
         }
 
   private:
+    EventDataEntry *findMutable(const String &key, EventDataType type) {
+        auto it = std::find_if(data.begin(), data.end(), [&](const EventDataEntry &e) { return e.key == key && e.type == type; });
+        return it != data.end() ? &*it : nullptr;
+    }
+
     const EventDataEntry *find(const String &key, EventDataType type) const {
         auto it = std::find_if(data.begin(), data.end(), [&](const EventDataEntry &e) { return e.key == key && e.type == type; });
         return it != data.end() ? &*it : nullptr;

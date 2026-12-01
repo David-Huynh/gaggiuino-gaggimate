@@ -2045,6 +2045,93 @@ static void test_propose_initial_cpbo_exploration_all_modes_prior_and_bounds(voi
     TEST_ASSERT_FALSE(proposeInitialCpboExploration(bad, out));
 }
 
+static void test_cpbo_identical_points_tie_and_mes_fpu32_parity() {
+    // 1. Live hardware repro: two identical recipe shots with a TIE comparison ("No noticeable difference").
+    CpboRecipeDomain domain;
+    domain.grindRadiusSteps = 10.0;
+    domain.doseMinG = 14.0;
+    domain.doseMaxG = 24.0;
+    domain.targetOutputMinG = 20.0;
+    domain.targetOutputMaxG = 70.0;
+    domain.grindResolutionSteps = 0.5;
+    domain.doseResolutionG = 0.5;
+    domain.yieldResolutionG = 1.0;
+
+    CpboObservedPoint pts[2];
+    TEST_ASSERT_TRUE(buildCpboObservedPoint(OnBoardOpt::ControlMode::RecipeOnly, domain, -1.0, 20.8, 48.4, 47.5,
+                                            {0.0f, 0.0f, 0.0f}, pts[0]));
+    TEST_ASSERT_TRUE(buildCpboObservedPoint(OnBoardOpt::ControlMode::RecipeOnly, domain, -1.0, 20.8, 48.4, 47.5,
+                                            {0.0f, 0.0f, 0.0f}, pts[1]));
+    ComparisonPair cmp{1u, 0u, PreferenceLabel::TIE};
+    Level1TrustRegionState tr;
+    tr.center.assign(pts[0].normX.begin(), pts[0].normX.begin() + 3);
+    tr.length = 0.20;
+    Level1TrustRegionState nextTr;
+    std::vector<double> newCenter(pts[1].normX.begin(), pts[1].normX.begin() + 3);
+    TEST_ASSERT_TRUE(updateLevel1TrustRegion(tr, PreferenceLabel::TIE, newCenter, TrustRegionConfig{}, nextTr));
+
+    CpboStepInput in;
+    in.mode = OnBoardOpt::ControlMode::RecipeOnly;
+    in.domain = domain;
+    in.points = pts;
+    in.pointCount = 2;
+    in.comparisons = &cmp;
+    in.comparisonCount = 1;
+    in.anchorIndex = 0;
+    in.trustRegion = nextTr;
+    in.gpConfig.maxOuterIters = 35;
+    in.mesConfig.posteriorMaxFunctionSamples = 256;
+    in.mesConfig.gumbelMaximumSamples = 1000;
+    in.mesConfig.maximumValueBins = 8;
+    in.mesSeed = 18ULL;
+
+    CpboStepResult out;
+    TEST_ASSERT_TRUE(runOnBoardCpboStep(in, out));
+    TEST_ASSERT_TRUE(out.valid);
+    TEST_ASSERT_FALSE(out.cancelled);
+    TEST_ASSERT_TRUE(std::isfinite(out.nextGrindRel) && std::isfinite(out.nextDoseG) && std::isfinite(out.nextYieldG));
+    TEST_ASSERT_TRUE(out.nextGrindRel >= -domain.grindRadiusSteps - 1e-9 &&
+                     out.nextGrindRel <= domain.grindRadiusSteps + 1e-9);
+    TEST_ASSERT_TRUE(out.nextDoseG >= domain.doseMinG - 1e-9 && out.nextDoseG <= domain.doseMaxG + 1e-9);
+    TEST_ASSERT_TRUE(out.nextYieldG >= domain.targetOutputMinG - 1e-9 &&
+                     out.nextYieldG <= domain.targetOutputMaxG + 1e-9);
+    TEST_ASSERT_TRUE(out.confidence >= 0.0 && out.confidence <= 1.0);
+    const bool moved = (std::fabs(out.nextGrindDeltaFromAnchor) > 1e-6) ||
+                       (std::fabs(out.nextDoseG - pts[0].doseG) > 1e-6) ||
+                       (std::fabs(out.nextYieldG - pts[0].targetYieldG) > 1e-6);
+    TEST_ASSERT_TRUE(moved);
+
+    // 2. Hardware-FPU MES quadrature boundary checks: tiny gamma (no cancellation), strong asymmetry, swap symmetry, invalid inputs.
+    std::array<double, 3> pA{}, pB{};
+    bool usedGibbs = true;
+    TEST_ASSERT_TRUE(conditionalJndProbsBivariateTruncated(0.3, -0.2, 0.7, 0.25, 0.8, 1.5, 1.5, 1e-4, 0.20, 11ULL, 256,
+                                                           64, 2, pA, usedGibbs));
+    TEST_ASSERT_FALSE(usedGibbs);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-12, 1.0, pA[0] + pA[1] + pA[2]);
+    TEST_ASSERT_TRUE(pA[1] > 0.0 && pA[1] < 0.05);
+
+    TEST_ASSERT_TRUE(conditionalJndProbsBivariateTruncated(4.0, -4.0, 0.5, 0.1, 0.5, 8.0, 8.0, 0.10, 0.20, 12ULL, 256,
+                                                           64, 2, pA, usedGibbs));
+    TEST_ASSERT_FALSE(usedGibbs);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-12, 1.0, pA[0] + pA[1] + pA[2]);
+    TEST_ASSERT_TRUE(pA[0] > 0.99 && pA[2] < 1e-4);
+
+    // Swap symmetry: swapping (meanX, covXX, upperX) <-> (meanA, covAA, upperA) swaps pNew <-> pAnc.
+    TEST_ASSERT_TRUE(conditionalJndProbsBivariateTruncated(0.4, -0.3, 0.9, 0.35, 0.9, 1.1, 1.1, 0.15, 0.20, 13ULL, 256,
+                                                           64, 2, pA, usedGibbs));
+    TEST_ASSERT_TRUE(conditionalJndProbsBivariateTruncated(-0.3, 0.4, 0.9, 0.35, 0.9, 1.1, 1.1, 0.15, 0.20, 13ULL, 256,
+                                                           64, 2, pB, usedGibbs));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-5, pA[0], pB[2]);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-5, pA[1], pB[1]);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-5, pA[2], pB[0]);
+
+    // Invalid inputs rejected.
+    TEST_ASSERT_FALSE(conditionalJndProbsBivariateTruncated(std::numeric_limits<double>::quiet_NaN(), 0.0, 1.0, 0.0,
+                                                            1.0, 1.0, 1.0, 0.1, 0.2, 1ULL, 64, 16, 1, pA, usedGibbs));
+    TEST_ASSERT_FALSE(
+        conditionalJndProbsBivariateTruncated(0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.1, 0.0, 1ULL, 64, 16, 1, pA, usedGibbs));
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -2089,5 +2176,6 @@ int main(int argc, char **argv) {
     RUN_TEST(test_fast_vfe_tick_mean_and_qr_cache_exact_parity);
     RUN_TEST(test_fast_mpc_tick_rollout_parity_bounds_and_invalid_inputs);
     RUN_TEST(test_propose_initial_cpbo_exploration_all_modes_prior_and_bounds);
+    RUN_TEST(test_cpbo_identical_points_tie_and_mes_fpu32_parity);
     return UNITY_END();
 }

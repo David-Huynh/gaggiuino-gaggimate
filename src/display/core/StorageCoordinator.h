@@ -62,6 +62,8 @@ class StorageCoordinator {
     bool processPending() const;
     std::uint64_t processGeneration() const;
     bool flashActive() const;
+    unsigned flashDepthCount() const;
+    const char *flashOwnerName() const;
     bool currentThreadOwnsFlash() const;
     void assertFlashLease() const;
 

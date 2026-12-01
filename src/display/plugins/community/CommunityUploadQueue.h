@@ -65,6 +65,7 @@ class CommunityUploadQueue {
                                     const String &replacementPayload);
     MutationResult removeIfCurrent(Item const &expected, const String &expectedPayload);
     Stats stats() const;
+    bool trySnapshot(Stats &outStats, bool &outAvailable) const;
     bool discardMismatched(const String &endpoint, bool hasCredentials, const String &installId);
     void prune();
 

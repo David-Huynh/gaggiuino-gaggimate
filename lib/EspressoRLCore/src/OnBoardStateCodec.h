@@ -14,7 +14,8 @@ namespace OnBoardStateCodec {
 
 constexpr std::uint32_t MAGIC = 0x314C5245u; // "ERL1"
 constexpr std::uint16_t FORMAT_VERSION_V1 = 1u;
-constexpr std::uint16_t FORMAT_VERSION = 2u;
+constexpr std::uint16_t FORMAT_VERSION_V2 = 2u;
+constexpr std::uint16_t FORMAT_VERSION = 3u;
 constexpr std::size_t HEADER_SIZE = 16;
 constexpr std::size_t MAX_ENCODED_BYTES = 64u * 1024u;
 constexpr std::size_t MAX_HISTORY = 480;
@@ -41,6 +42,24 @@ struct PersistedComparison {
     std::uint16_t newIndex = 0;
     std::uint16_t anchorIndex = 0;
     std::uint8_t label = 2; // 0=NEW_BETTER, 1=ANCHOR_BETTER, 2=TIE
+};
+
+struct PersistedRecommendation {
+    std::string recommendationId;
+    std::string sourceShotId;
+    std::string comparisonAnchorShotId;
+    std::string reason;
+    std::int64_t createdAt = 0;
+    std::int64_t updatedAt = 0;
+    std::uint8_t mode = 0;   // 0=CpboBestIncumbent, 1=RestoreBest
+    std::uint8_t status = 0; // 0=Pending, 1=Shown, 2=Accepted, 3=Ignored
+    float grindDeltaStepsFromCurrent = 0.0f;
+    float projectedRelativeStepFromReference = 0.0f;
+    float nextDoseG = 18.0f;
+    float targetYieldG = 36.0f;
+    float targetRatio = 2.0f;
+    float confidence = 0.0f;
+    bool preferenceFeedbackRequired = true;
 };
 
 struct PersistedState {
@@ -88,6 +107,9 @@ struct PersistedState {
     std::vector<float> histY;
     std::vector<PersistedPoint> points;
     std::vector<PersistedComparison> comparisons;
+
+    bool hasLatestRecommendation = false;
+    PersistedRecommendation latestRecommendation;
 };
 
 inline std::uint32_t crc32(const std::uint8_t *data, std::size_t len) {
@@ -242,6 +264,21 @@ inline bool validateState(const PersistedState &st) {
             return false;
         }
     }
+    if (st.hasLatestRecommendation) {
+        const auto &rec = st.latestRecommendation;
+        if (rec.recommendationId.empty() || rec.recommendationId.size() > MAX_STRING_LEN ||
+            rec.sourceShotId.size() > MAX_STRING_LEN || rec.comparisonAnchorShotId.size() > MAX_STRING_LEN ||
+            rec.reason.size() > MAX_STRING_LEN || rec.mode > 1u || rec.status > 3u ||
+            !std::isfinite(rec.grindDeltaStepsFromCurrent) || std::fabs(rec.grindDeltaStepsFromCurrent) > 100.0f ||
+            !std::isfinite(rec.projectedRelativeStepFromReference) ||
+            std::fabs(rec.projectedRelativeStepFromReference) > 500.0f || !std::isfinite(rec.nextDoseG) ||
+            rec.nextDoseG <= 0.0f || rec.nextDoseG > 100.0f || !std::isfinite(rec.targetYieldG) ||
+            rec.targetYieldG <= 0.0f || rec.targetYieldG > 500.0f || !std::isfinite(rec.targetRatio) ||
+            rec.targetRatio <= 0.0f || rec.targetRatio > 20.0f || !std::isfinite(rec.confidence) ||
+            rec.confidence < 0.0f || rec.confidence > 1.0f) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -351,6 +388,29 @@ inline bool encode(const PersistedState &st, std::vector<std::uint8_t> &outBytes
         detail::appendPod<std::uint8_t>(outBytes, cmp.label);
     }
 
+    detail::appendPod<std::uint8_t>(outBytes, st.hasLatestRecommendation ? 1u : 0u);
+    if (st.hasLatestRecommendation) {
+        const auto &rec = st.latestRecommendation;
+        if (!detail::appendString(outBytes, rec.recommendationId) ||
+            !detail::appendString(outBytes, rec.sourceShotId) ||
+            !detail::appendString(outBytes, rec.comparisonAnchorShotId) ||
+            !detail::appendString(outBytes, rec.reason)) {
+            outBytes.clear();
+            return false;
+        }
+        detail::appendPod<std::int64_t>(outBytes, rec.createdAt);
+        detail::appendPod<std::int64_t>(outBytes, rec.updatedAt);
+        detail::appendPod<std::uint8_t>(outBytes, rec.mode);
+        detail::appendPod<std::uint8_t>(outBytes, rec.status);
+        detail::appendPod<float>(outBytes, rec.grindDeltaStepsFromCurrent);
+        detail::appendPod<float>(outBytes, rec.projectedRelativeStepFromReference);
+        detail::appendPod<float>(outBytes, rec.nextDoseG);
+        detail::appendPod<float>(outBytes, rec.targetYieldG);
+        detail::appendPod<float>(outBytes, rec.targetRatio);
+        detail::appendPod<float>(outBytes, rec.confidence);
+        detail::appendPod<std::uint8_t>(outBytes, rec.preferenceFeedbackRequired ? 1u : 0u);
+    }
+
     if (outBytes.size() > MAX_ENCODED_BYTES) {
         outBytes.clear();
         return false;
@@ -383,7 +443,8 @@ inline bool decode(const std::uint8_t *data, std::size_t size, PersistedState &o
         !r.readPod(expectedCrc)) {
         return false;
     }
-    if (magic != MAGIC || (version != FORMAT_VERSION_V1 && version != FORMAT_VERSION) ||
+    if (magic != MAGIC ||
+        (version != FORMAT_VERSION_V1 && version != FORMAT_VERSION_V2 && version != FORMAT_VERSION) ||
         payloadLen != (size - HEADER_SIZE)) {
         return false;
     }
@@ -391,7 +452,8 @@ inline bool decode(const std::uint8_t *data, std::size_t size, PersistedState &o
         return false;
     }
 
-    const bool isV2 = (version == FORMAT_VERSION);
+    const bool isV2 = (version >= FORMAT_VERSION_V2);
+    const bool isV3 = (version >= FORMAT_VERSION);
     PersistedState st;
     if (!r.readString(st.activeContextKey) || !r.readString(st.optimizationRunId) ||
         !r.readString(st.activeBeanContextId) || !r.readString(st.activeGrinderContextId) ||
@@ -534,6 +596,29 @@ inline bool decode(const std::uint8_t *data, std::size_t size, PersistedState &o
         if (!r.readPod(cmp.newIndex) || !r.readPod(cmp.anchorIndex) || !r.readPod(cmp.label)) {
             return false;
         }
+    }
+
+    if (isV3) {
+        std::uint8_t hasRecByte = 0;
+        if (!r.readPod(hasRecByte) || hasRecByte > 1u) {
+            return false;
+        }
+        st.hasLatestRecommendation = (hasRecByte == 1u);
+        if (st.hasLatestRecommendation) {
+            auto &rec = st.latestRecommendation;
+            std::uint8_t prefReqByte = 0;
+            if (!r.readString(rec.recommendationId) || !r.readString(rec.sourceShotId) ||
+                !r.readString(rec.comparisonAnchorShotId) || !r.readString(rec.reason) || !r.readPod(rec.createdAt) ||
+                !r.readPod(rec.updatedAt) || !r.readPod(rec.mode) || !r.readPod(rec.status) ||
+                !r.readPod(rec.grindDeltaStepsFromCurrent) || !r.readPod(rec.projectedRelativeStepFromReference) ||
+                !r.readPod(rec.nextDoseG) || !r.readPod(rec.targetYieldG) || !r.readPod(rec.targetRatio) ||
+                !r.readPod(rec.confidence) || !r.readPod(prefReqByte) || prefReqByte > 1u) {
+                return false;
+            }
+            rec.preferenceFeedbackRequired = (prefReqByte == 1u);
+        }
+    } else {
+        st.hasLatestRecommendation = false;
     }
 
     if (r.remaining() != 0 || !detail::validateState(st)) {

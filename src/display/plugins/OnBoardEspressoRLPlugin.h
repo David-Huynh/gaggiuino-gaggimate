@@ -70,6 +70,7 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
         ReloadPrior,
         IngestShot,
         ProcessPreference,
+        ProposeExploration,
         SwitchControlMode,
         ResetSpline,
         PersistState,
@@ -109,6 +110,7 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
         std::uint8_t targetControlMode = 0;
         std::unique_ptr<PendingShotWork, PsramDeleter<PendingShotWork>> shot;
         std::optional<AutoTuning::PreferenceFeedback> preference;
+        std::string explorationSourceShotId;
     };
 
     static void workerTaskEntry(void *arg);
@@ -116,6 +118,9 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
     void processWorkItem(WorkItem &item);
     void handleIngestShot(PendingShotWork const &shot);
     void handleProcessPreference(AutoTuning::PreferenceFeedback const &feedback);
+    bool proposeExplorationFallback(const std::string &sourceShotId, const char *reasonSuffix, bool onlyIfNoActiveRec);
+    void maybeBackfillInitialRecommendation();
+    void syncCachedTelemetryLocked();
     void handleSwitchControlMode(std::uint8_t mode);
     void handleResetSpline();
     bool applyLatestRecommendation(const std::string &recommendationId);

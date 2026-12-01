@@ -53,21 +53,58 @@ constexpr std::array<double, 24> kGl24Weights = {
     5.92985849154363601e-02, 4.42774388174194122e-02, 2.85313886289335593e-02, 1.23412297999886903e-02,
 };
 
-constexpr std::array<double, 20> kGl20Nodes = {
-    -9.93128599185094996e-01, -9.63971927277913809e-01, -9.12234428251325946e-01, -8.39116971822218782e-01,
-    -7.46331906460150796e-01, -6.36053680726515025e-01, -5.10867001950827126e-01, -3.73706088715419549e-01,
-    -2.27785851141645068e-01, -7.65265211334973383e-02, 7.65265211334973383e-02,  2.27785851141645068e-01,
-    3.73706088715419549e-01,  5.10867001950827126e-01,  6.36053680726515025e-01,  7.46331906460150796e-01,
-    8.39116971822218782e-01,  9.12234428251325946e-01,  9.63971927277913809e-01,  9.93128599185094996e-01,
+// 20-point Gauss-Legendre nodes/weights in float32 for hardware-FPU MES inner quadrature.
+constexpr std::array<float, 20> kGl20NodesF32 = {
+    -9.93128599e-01f, -9.63971927e-01f, -9.12234428e-01f, -8.39116972e-01f, -7.46331906e-01f,
+    -6.36053681e-01f, -5.10867002e-01f, -3.73706089e-01f, -2.27785851e-01f, -7.65265211e-02f,
+    7.65265211e-02f,  2.27785851e-01f,  3.73706089e-01f,  5.10867002e-01f,  6.36053681e-01f,
+    7.46331906e-01f,  8.39116972e-01f,  9.12234428e-01f,  9.63971927e-01f,  9.93128599e-01f,
 };
 
-constexpr std::array<double, 20> kGl20Weights = {
-    1.76140071391508932e-02, 4.06014298003864460e-02, 6.26720483341087903e-02, 8.32767415767047131e-02,
-    1.01930119817240705e-01, 1.18194531961518606e-01, 1.31688638449176887e-01, 1.42096109318382402e-01,
-    1.49172986472604241e-01, 1.52753387130726281e-01, 1.52753387130726281e-01, 1.49172986472604241e-01,
-    1.42096109318382402e-01, 1.31688638449176887e-01, 1.18194531961518606e-01, 1.01930119817240705e-01,
-    8.32767415767047131e-02, 6.26720483341087903e-02, 4.06014298003864460e-02, 1.76140071391508932e-02,
+constexpr std::array<float, 20> kGl20WeightsF32 = {
+    1.76140071e-02f, 4.06014298e-02f, 6.26720483e-02f, 8.32767416e-02f, 1.01930120e-01f,
+    1.18194532e-01f, 1.31688638e-01f, 1.42096109e-01f, 1.49172986e-01f, 1.52753387e-01f,
+    1.52753387e-01f, 1.49172986e-01f, 1.42096109e-01f, 1.31688638e-01f, 1.18194532e-01f,
+    1.01930120e-01f, 8.32767416e-02f, 6.26720483e-02f, 4.06014298e-02f, 1.76140071e-02f,
 };
+
+// Pure single-precision upper standard-normal tail Phi(-z) for z >= 0
+// using Abramowitz & Stegun 7.1.26 (max abs error <= 7.5e-8, 0 software f64 calls on ESP32-S3).
+inline float fastNormalTailPosF32(float zNonNeg) {
+    if (zNonNeg >= 8.0f) {
+        return 0.0f;
+    }
+    constexpr float kInvSqrt2F = 0.70710678118654752440f;
+    const float x = zNonNeg * kInvSqrt2F;
+    const float t = 1.0f / (1.0f + 0.3275911f * x);
+    const float poly =
+        t * (0.254829592f + t * (-0.284496736f + t * (1.421413741f + t * (-1.453152027f + t * 1.061405429f))));
+    return 0.5f * poly * std::exp(-x * x);
+}
+
+// Cancellation-free single-precision JND outcome probabilities (2 expf calls vs 4 software f64 erfc calls).
+// Preserves exact symmetry pNew(diff) == pAnc(-diff) and avoids 1 - (1 - tail) cancellation when pTie is tiny.
+inline void fastJndProbsF32(float diff, float gammaF, float invScaleF, float &pNew, float &pTie, float &pAnc) {
+    const float uNew = (diff - gammaF) * invScaleF;
+    const float uAnc = (-diff - gammaF) * invScaleF;
+    if (uNew >= 0.0f) {
+        const float tailNew = fastNormalTailPosF32(uNew);
+        const float tailAnc = fastNormalTailPosF32(-uAnc);
+        pNew = 1.0f - tailNew;
+        pAnc = tailAnc;
+        pTie = std::max(tailNew - tailAnc, 0.0f);
+    } else if (uAnc >= 0.0f) {
+        const float tailAnc = fastNormalTailPosF32(uAnc);
+        const float tailNew = fastNormalTailPosF32(-uNew);
+        pAnc = 1.0f - tailAnc;
+        pNew = tailNew;
+        pTie = std::max(tailAnc - tailNew, 0.0f);
+    } else {
+        pNew = fastNormalTailPosF32(-uNew);
+        pAnc = fastNormalTailPosF32(-uAnc);
+        pTie = std::max(1.0f - pNew - pAnc, 0.0f);
+    }
+}
 
 /// Deterministic SplitMix64 PRNG (portable across x86/ARM/Xtensa).
 class SplitMix64 {
@@ -1806,20 +1843,39 @@ bool conditionalJndProbsBivariateTruncated(double meanX, double meanA, double co
 
     const double sXCond = sX * std::sqrt(std::max(1.0 - rho * rho, 1e-12));
 
-    std::array<double, 24> fAArr{};
-    std::array<double, 24> logWaArr{};
-    std::array<double, 24> mXCondArr{};
-    std::array<double, 24> alphaXCondArr{};
+    std::array<float, 24> halfXArr{};
+    std::array<float, 24> midXArr{};
+    std::array<float, 24> rowPeakExpArr{};
+    std::array<float, 24> mXMinusFAArr{};
+    std::array<double, 24> rowPeakLogArr{};
 
+    double maxLog = -std::numeric_limits<double>::infinity();
     bool deepTail = false;
     for (std::size_t ia = 0; ia < 24; ++ia) {
         const double zA = midA + halfA * kGl24Nodes[ia];
-        fAArr[ia] = meanA + sA * zA;
-        logWaArr[ia] = std::log(halfA * kGl24Weights[ia]) - 0.5 * zA * zA;
-        mXCondArr[ia] = meanX + rho * sX * zA;
-        alphaXCondArr[ia] = std::isfinite(upperX) ? ((upperX - mXCondArr[ia]) / sXCond) : 5.5;
-        if (alphaXCondArr[ia] < -6.0) {
+        const double fA = meanA + sA * zA;
+        const double logWa = std::log(halfA * kGl24Weights[ia]) - 0.5 * zA * zA;
+        const double mXCond = meanX + rho * sX * zA;
+        const double aXc = std::isfinite(upperX) ? ((upperX - mXCond) / sXCond) : 5.5;
+        if (aXc < -6.0) {
             deepTail = true;
+            break;
+        }
+        const double xHi = std::min(aXc, 5.5);
+        const double xLo = (aXc >= 0.0) ? -5.5 : (xHi - 5.0);
+        const double halfX = 0.5 * (xHi - xLo);
+        const double midX = 0.5 * (xHi + xLo);
+        const double zPeak = (xLo <= 0.0 && xHi >= 0.0) ? 0.0 : ((xHi < 0.0) ? xHi : xLo);
+        const double rowPeakExp = -0.5 * zPeak * zPeak;
+        const double rowPeakLog = logWa + std::log(halfX) + rowPeakExp;
+
+        halfXArr[ia] = static_cast<float>(halfX);
+        midXArr[ia] = static_cast<float>(midX);
+        rowPeakExpArr[ia] = static_cast<float>(rowPeakExp);
+        mXMinusFAArr[ia] = static_cast<float>(mXCond - fA);
+        rowPeakLogArr[ia] = rowPeakLog;
+        if (rowPeakLog > maxLog) {
+            maxLog = rowPeakLog;
         }
     }
 
@@ -1831,49 +1887,51 @@ bool conditionalJndProbsBivariateTruncated(double meanX, double meanA, double co
         return true;
     }
 
-    // Streaming two-pass log-sum-exp over 24 x 20 = 480 nodes (zero heap, minimal stack).
-    std::array<double, 20> logGl20Weights{};
-    for (std::size_t ix = 0; ix < 20; ++ix) {
-        logGl20Weights[ix] = std::log(kGl20Weights[ix]);
-    }
-
-    double maxLog = -std::numeric_limits<double>::infinity();
-    for (std::size_t ia = 0; ia < 24; ++ia) {
-        const double aXc = alphaXCondArr[ia];
-        const double xHi = std::min(aXc, 5.5);
-        const double xLo = (aXc >= 0.0) ? -5.5 : (xHi - 5.0);
-        const double halfX = 0.5 * (xHi - xLo);
-        const double midX = 0.5 * (xHi + xLo);
-        const double baseLog = logWaArr[ia] + std::log(halfX);
-        for (std::size_t ix = 0; ix < 20; ++ix) {
-            const double zX = midX + halfX * kGl20Nodes[ix];
-            const double lj = baseLog + logGl20Weights[ix] - 0.5 * zX * zX;
-            if (lj > maxLog) {
-                maxLog = lj;
-            }
-        }
-    }
+    // Single-pass hardware-FPU float32 inner quadrature over 24 x 20 nodes with double outer accumulation.
+    // Closed-form row peak scaling prevents underflow/overflow while eliminating pass 1 and 983k software f64 erfc calls.
+    const float sXCondF = static_cast<float>(sXCond);
+    const float gammaF = static_cast<float>(gamma);
+    const float invScaleF = static_cast<float>(1.0 / (kSqrt2 * sigmaPref));
 
     double wSum = 0.0;
     std::array<double, 3> probs{0.0, 0.0, 0.0};
     for (std::size_t ia = 0; ia < 24; ++ia) {
-        const double aXc = alphaXCondArr[ia];
-        const double xHi = std::min(aXc, 5.5);
-        const double xLo = (aXc >= 0.0) ? -5.5 : (xHi - 5.0);
-        const double halfX = 0.5 * (xHi - xLo);
-        const double midX = 0.5 * (xHi + xLo);
-        const double baseLog = logWaArr[ia] + std::log(halfX);
-        for (std::size_t ix = 0; ix < 20; ++ix) {
-            const double zX = midX + halfX * kGl20Nodes[ix];
-            const double lj = baseLog + logGl20Weights[ix] - 0.5 * zX * zX;
-            const double w = std::exp(lj - maxLog);
-            wSum += w;
-            const double fX = mXCondArr[ia] + sXCond * zX;
-            const auto p = jndProbabilities(fX - fAArr[ia], gamma, sigmaPref);
-            probs[0] += w * p[0];
-            probs[1] += w * p[1];
-            probs[2] += w * p[2];
+        const double rowDelta = rowPeakLogArr[ia] - maxLog;
+        if (rowDelta < -28.0) {
+            continue;
         }
+        const float rowScale = std::exp(static_cast<float>(rowDelta));
+        const float halfXF = halfXArr[ia];
+        const float midXF = midXArr[ia];
+        const float rowPeakExpF = rowPeakExpArr[ia];
+        const float mXMinusFA = mXMinusFAArr[ia];
+
+        float rowWSum = 0.0f;
+        float rowP0 = 0.0f;
+        float rowP1 = 0.0f;
+        float rowP2 = 0.0f;
+        for (std::size_t ix = 0; ix < 20; ++ix) {
+            const float zX = midXF + halfXF * kGl20NodesF32[ix];
+            const float relExp = -0.5f * zX * zX - rowPeakExpF;
+            if (relExp < -28.0f) {
+                continue;
+            }
+            const float w = kGl20WeightsF32[ix] * std::exp(relExp);
+            rowWSum += w;
+            const float diff = mXMinusFA + sXCondF * zX;
+            float p0 = 0.0f;
+            float p1 = 0.0f;
+            float p2 = 0.0f;
+            fastJndProbsF32(diff, gammaF, invScaleF, p0, p1, p2);
+            rowP0 += w * p0;
+            rowP1 += w * p1;
+            rowP2 += w * p2;
+        }
+        const double rowScaleD = static_cast<double>(rowScale);
+        wSum += rowScaleD * static_cast<double>(rowWSum);
+        probs[0] += rowScaleD * static_cast<double>(rowP0);
+        probs[1] += rowScaleD * static_cast<double>(rowP1);
+        probs[2] += rowScaleD * static_cast<double>(rowP2);
     }
 
     const double norm = std::max(wSum, 1e-300);

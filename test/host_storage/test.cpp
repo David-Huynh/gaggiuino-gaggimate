@@ -3,6 +3,7 @@
 #include <cassert>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <future>
 #include <thread>
 #include <utility>
@@ -19,6 +20,7 @@ TaskHandle_t xTaskGetCurrentTaskHandle() {
     ++taskQueries;
     return currentTask;
 }
+const char *pcTaskGetName(TaskHandle_t task) { return task ? "testTask" : nullptr; }
 #endif
 
 // Match Settings: acquire/release during global construction, before main.
@@ -27,15 +29,27 @@ struct BootProbe {
     BootProbe() {
         auto &storage = StorageCoordinator::instance();
         assert(!storage.currentThreadOwnsFlash());
+        assert(storage.flashDepthCount() == 0);
+        assert(std::strcmp(storage.flashOwnerName(), "") == 0);
         {
             auto outer = storage.acquireFlash();
+            assert(storage.flashDepthCount() == 1);
+#if defined(ARDUINO_ARCH_ESP32)
+            assert(std::strcmp(storage.flashOwnerName(), "boot") == 0);
+#else
+            assert(std::strcmp(storage.flashOwnerName(), "host_thread") == 0);
+#endif
             auto inner = storage.tryAcquireFlash();
             assert(outer && inner && storage.currentThreadOwnsFlash());
+            assert(storage.flashDepthCount() == 2);
             storage.assertFlashLease();
             inner.reset();
             assert(storage.flashActive());
+            assert(storage.flashDepthCount() == 1);
         }
         assert(!storage.flashActive());
+        assert(storage.flashDepthCount() == 0);
+        assert(std::strcmp(storage.flashOwnerName(), "") == 0);
 #if defined(ARDUINO_ARCH_ESP32)
         assert(taskQueries.load() == 0);
 #endif
@@ -62,6 +76,8 @@ static void testNativeTaskIdentity(bool wrongOwner) {
     auto &storage = StorageCoordinator::instance();
     auto ownerTask = currentTask;
     auto flash = storage.acquireFlash();
+    assert(storage.flashDepthCount() == 1);
+    assert(std::strcmp(storage.flashOwnerName(), "testTask") == 0);
     int otherTask;
     // Two FreeRTOS tasks on the same host thread: a pthread ID cannot distinguish them.
     currentTask = &otherTask;
@@ -107,6 +123,37 @@ static void testExclusionAndWakeup() {
     processTask.join();
     assert(!storage.processActive() && !storage.processPending());
     assert(storage.tryAcquireFlash());
+
+    // Non-nested checkpoint() yields immediately to a pending process waiter (critical for brew start).
+    {
+        auto scanLease = storage.acquireFlash();
+        assert(storage.flashDepthCount() == 1);
+        std::promise<void> brewStarted, finishBrew;
+        auto brewReady = brewStarted.get_future();
+        auto brewDone = finishBrew.get_future();
+        std::thread brewTask([&] {
+            auto proc = storage.acquireProcess();
+            assert(proc);
+            brewStarted.set_value();
+            brewDone.wait();
+        });
+        auto waitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!storage.processPending() && std::chrono::steady_clock::now() < waitDeadline)
+            std::this_thread::yield();
+        assert(storage.processPending());
+        std::thread releaser([&] {
+            const auto status = brewReady.wait_for(std::chrono::seconds(5));
+            assert(status == std::future_status::ready);
+            assert(storage.processActive());
+            finishBrew.set_value();
+        });
+        const bool checkpointOk = scanLease.checkpoint();
+        assert(checkpointOk);
+        releaser.join();
+        brewTask.join();
+        scanLease.reset();
+        assert(!storage.flashActive() && storage.flashDepthCount() == 0);
+    }
 }
 
 int main(int argc, char **) {

@@ -1850,6 +1850,8 @@ void WebUIPlugin::setupServer() {
         doc["process_lease"] = storage.processActive();
         doc["process_waiting_for_flash"] = storage.processPending();
         doc["flash_lease"] = storage.flashActive();
+        doc["flash_depth"] = storage.flashDepthCount();
+        doc["flash_owner"] = storage.flashOwnerName();
 #ifndef GAGGIMATE_DISABLE_HARDWARE_SCALE
         const auto tare = controller->getTareDiagnostics();
         JsonObject t = doc["tare"].to<JsonObject>();

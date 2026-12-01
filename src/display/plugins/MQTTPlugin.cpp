@@ -1882,8 +1882,11 @@ void MQTTPlugin::failRestoreBest() {
 }
 
 void MQTTPlugin::resumeOptimization(Event &event) {
+    if (!isAutoTuningEnabled()) {
+        return;
+    }
     event.setInt("control_persisted", 0);
-    if (latestStatusCPBOOptimizationRunId.isEmpty() || !isAutoTuningEnabled() || controller->isActive()) {
+    if (latestStatusCPBOOptimizationRunId.isEmpty() || controller->isActive()) {
         event.setString("error", "No optimization run is available, or the machine is busy");
         return;
     }
@@ -1907,8 +1910,11 @@ void MQTTPlugin::resumeOptimization(Event &event) {
 }
 
 void MQTTPlugin::requestRestoreBest(Event &event) {
+    if (!controller || !isAutoTuningEnabled()) {
+        return;
+    }
     event.setInt("control_persisted", 0);
-    if (!controller || !isAutoTuningEnabled() || controller->isActive() ||
+    if (controller->isActive() ||
         latestStatusCPBOOptimizationRunId.isEmpty() || latestStatusCPBOBestShotId.isEmpty()) {
         event.setString("error", "No best shot is available, or the machine is busy");
         return;
@@ -1946,7 +1952,8 @@ void MQTTPlugin::requestRestoreBest(Event &event) {
 bool MQTTPlugin::isAutoTuningParticipating() const {
     if (!controller)
         return false;
-    return AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), this).acceptActionableRecommendations();
+    const auto router = AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), this);
+    return router.routeOffBoardTransport() && router.acceptActionableRecommendations();
 }
 
 bool MQTTPlugin::offBoardCommunityUploadActive() const {
@@ -2135,6 +2142,9 @@ void MQTTPlugin::setup(Controller *ctrl, PluginManager *pm) {
     pm->on("settings:changed", [this](Event const &) { requestReconnect(); });
 
     pm->on("rl:preference", [this](Event &event) {
+        if (!isAutoTuningEnabled()) {
+            return;
+        }
         if (!isAutoTuningParticipating()) {
             event.setInt("decision_persisted", 0);
             return;
@@ -2170,31 +2180,49 @@ void MQTTPlugin::setup(Controller *ctrl, PluginManager *pm) {
     });
 
     pm->on("rl:recommendation:apply", [this](Event &event) {
+        if (!isAutoTuningEnabled()) {
+            return;
+        }
         if (event.getString("recommendation_id") == latestRecommendation.recommendationId.c_str()) {
             event.setInt("decision_persisted", applyLatestRecommendation() ? 1 : 0);
         }
     });
 
     pm->on("rl:recommendation:ignore", [this](Event &event) {
+        if (!isAutoTuningEnabled()) {
+            return;
+        }
         if (event.getString("recommendation_id") == latestRecommendation.recommendationId.c_str()) {
             event.setInt("decision_persisted", ignoreLatestRecommendation() ? 1 : 0);
         }
     });
 
-    pm->on("rl:shot:correction",
-           [this](Event &event) { event.setInt("optimizer_persisted", publishShotCorrection(event) ? 1 : 0); });
+    pm->on("rl:shot:correction", [this](Event &event) {
+        if (!isAutoTuningEnabled() && !offBoardCommunityUploadActive()) {
+            return;
+        }
+        event.setInt("optimizer_persisted", publishShotCorrection(event) ? 1 : 0);
+    });
 
-    pm->on("rl:local:reset", [this](Event const &event) { publishLocalReset(event); });
+    pm->on("rl:local:reset", [this](Event const &event) {
+        if (!isAutoTuningEnabled()) {
+            return;
+        }
+        publishLocalReset(event);
+    });
 
     pm->on("rl:settings:changed", [this](Event const &event) {
         String reason;
-        if (event.getInt("optimizer_configuration_changed") > 0 || !isAutoTuningParticipating() ||
-            (hasRecommendation && !validateLatestRecommendation(reason))) {
+        if (hasRecommendation &&
+            (event.getInt("optimizer_configuration_changed") > 0 || !isAutoTuningParticipating() ||
+             !validateLatestRecommendation(reason))) {
             clearLatestRecommendationAndNotify();
         }
         requestReconnect();
-        publishOptimizerSettings();
-        publishMachineState("idle", true);
+        if (isAutoTuningEnabled()) {
+            publishOptimizerSettings();
+            publishMachineState("idle", true);
+        }
     });
 
     pm->on("rl:optimization:resume-exploration", [this](Event &event) { resumeOptimization(event); });
@@ -2204,6 +2232,9 @@ void MQTTPlugin::setup(Controller *ctrl, PluginManager *pm) {
     pm->on("rl:optimization:stop-best", [this](Event &event) { requestRestoreBest(event); });
 
     pm->on("rl:optimization:control", [this](Event &event) {
+        if (!isAutoTuningEnabled()) {
+            return;
+        }
         event.setInt("control_persisted", publishOptimizerControl(event) ? 1 : 0);
     });
 
@@ -2216,12 +2247,20 @@ void MQTTPlugin::setup(Controller *ctrl, PluginManager *pm) {
             !AutoTuning::recommendationContextMatches(latestRecommendation, machineId().c_str(),
                 settings.getRLBeanContextId().c_str(), settings.getRLGrinderContextId().c_str(),
                 profiles->getSelectedProfile().id.c_str(), goal))) clearLatestRecommendationAndNotify();
-        publishMachineState("idle", true);
+        if (isAutoTuningEnabled()) {
+            publishMachineState("idle", true);
+        }
     };
     pm->on("profiles:profile:select", profileChanged);
     pm->on("profiles:profile:save", profileChanged);
 
     pm->on("rl:taste-goal:changed", [this](Event const &) {
+        if (!isAutoTuningEnabled()) {
+            if (hasRecommendation) {
+                clearLatestRecommendation();
+            }
+            return;
+        }
         clearLatestRecommendation();
         Event cleared;
         cleared.id = "rl:recommendation:cleared";
@@ -2231,6 +2270,9 @@ void MQTTPlugin::setup(Controller *ctrl, PluginManager *pm) {
     });
 
     pm->on("rl:status:refresh", [this](Event const &) {
+        if (!isAutoTuningEnabled()) {
+            return;
+        }
         publishOptimizerSettings();
         publishMachineState("idle", true);
     });

@@ -78,6 +78,7 @@ static bool removeOldestAcrossSummaryStores() {
     if (!haveShot && !haveRecommendation) {
         return false;
     }
+    auto flashLease = StorageCoordinator::instance().acquireFlash();
     return haveShot && (!haveRecommendation || shotTime <= recommendationTime) ? LittleFS.remove(shotPath)
                                                                                : LittleFS.remove(recommendationPath);
 }
@@ -85,7 +86,6 @@ static bool removeOldestAcrossSummaryStores() {
 } // namespace
 
 bool LocalAutoTuningSummaryStore::begin() const {
-    auto flashLease = StorageCoordinator::instance().acquireFlash();
     const bool available = LocalAutoTuningFiles::ensureDirectory(STORE_DIR) && LocalAutoTuningFiles::ensureDirectory(SHOT_DIR) &&
                            LocalAutoTuningFiles::ensureDirectory(RECOMMENDATION_DIR);
     if (available) {
@@ -96,12 +96,10 @@ bool LocalAutoTuningSummaryStore::begin() const {
 }
 
 bool LocalAutoTuningSummaryStore::reset() const {
-    auto flashLease = StorageCoordinator::instance().acquireFlash();
     return begin() && LocalAutoTuningFiles::clearDirectory(SHOT_DIR) && LocalAutoTuningFiles::clearDirectory(RECOMMENDATION_DIR);
 }
 
 LocalAutoTuningSummaryStore::Stats LocalAutoTuningSummaryStore::stats() const {
-    auto flashLease = StorageCoordinator::instance().acquireFlash();
     Stats result;
     const LocalAutoTuningFiles::DirectoryStats shots = LocalAutoTuningFiles::directoryStats(SHOT_DIR);
     const LocalAutoTuningFiles::DirectoryStats recommendations = LocalAutoTuningFiles::directoryStats(RECOMMENDATION_DIR);
@@ -227,12 +225,12 @@ bool LocalAutoTuningSummaryStore::upsertShot(JsonObjectConst raw) {
 }
 
 bool LocalAutoTuningSummaryStore::upsertRecommendation(JsonObjectConst raw) {
-    auto flashLease = StorageCoordinator::instance().acquireFlash();
-    if (!begin() || raw.isNull()) {
+    if (raw.isNull()) {
         return false;
     }
     const String recommendationId = raw["recommendation_id"].as<String>();
-    if (recommendationId.isEmpty()) {
+    if (recommendationId.isEmpty() || !LocalAutoTuningFiles::ensureDirectory(STORE_DIR) ||
+        !LocalAutoTuningFiles::ensureDirectory(RECOMMENDATION_DIR)) {
         return false;
     }
 
@@ -401,7 +399,6 @@ bool LocalAutoTuningSummaryStore::patchRecommendationStatus(const String &recomm
 }
 
 void LocalAutoTuningSummaryStore::prune() const {
-    auto flashLease = StorageCoordinator::instance().acquireFlash();
     if (!begin()) {
         return;
     }

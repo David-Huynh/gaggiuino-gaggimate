@@ -38,6 +38,20 @@ struct QueueLock {
     }
 };
 
+struct TryQueueLock {
+    SemaphoreHandle_t mutex;
+    bool locked;
+
+    explicit TryQueueLock(SemaphoreHandle_t value)
+        : mutex(value), locked(value && xSemaphoreTakeRecursive(value, 0) == pdTRUE) {}
+
+    ~TryQueueLock() {
+        if (locked) {
+            xSemaphoreGiveRecursive(mutex);
+        }
+    }
+};
+
 static String safeIdentifier(String value, size_t maxLength = 220) {
     value.trim();
     String output;
@@ -648,6 +662,65 @@ CommunityUploadQueue::Stats CommunityUploadQueue::stats() const {
         flashLease.checkpoint();
     }
     return result;
+}
+
+bool CommunityUploadQueue::trySnapshot(Stats &outStats, bool &outAvailable) const {
+    outStats = Stats{};
+    outAvailable = false;
+    TryQueueLock lock(mutex);
+    if (!lock.locked) {
+        return false;
+    }
+    auto &storage = StorageCoordinator::instance();
+    auto flashLease = storage.tryAcquireFlash();
+    if (!flashLease) {
+        return false;
+    }
+    if (!ensureDirectoryUnlocked(flashLease)) {
+        return true;
+    }
+    outAvailable = true;
+    if (!LittleFSUtil::existsQuietly(QUEUE_DIR)) {
+        return true;
+    }
+    File root = LittleFS.open(QUEUE_DIR);
+    if (!root || !root.isDirectory()) {
+        return true;
+    }
+    std::vector<String> paths;
+    File file = root.openNextFile();
+    while (file) {
+        if (storage.processPending() || storage.processActive()) {
+            file.close();
+            root.close();
+            return false;
+        }
+        const String path = LittleFSUtil::pathFromEntry(QUEUE_DIR, file.name());
+        const bool regularFile = !file.isDirectory();
+        file.close();
+        if (regularFile && isQueuePath(path)) {
+            paths.push_back(path);
+        }
+        file = root.openNextFile();
+    }
+    root.close();
+    for (const String &path : paths) {
+        if (storage.processPending() || storage.processActive()) {
+            return false;
+        }
+        Item item;
+        if (readItemUnlocked(path, item, flashLease)) {
+            outStats.bytes += item.bytes;
+            if (item.status == Status::Failed) {
+                ++outStats.failed;
+            } else if (item.status == Status::Rejected) {
+                ++outStats.rejected;
+            } else {
+                ++outStats.pending;
+            }
+        }
+    }
+    return true;
 }
 
 bool CommunityUploadQueue::discardMismatched(const String &endpoint, bool hasCredentials, const String &installId) {
