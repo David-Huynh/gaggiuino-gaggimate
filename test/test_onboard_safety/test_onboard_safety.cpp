@@ -15,6 +15,7 @@
 
 using String = std::string;
 #include "display/core/Event.h"
+#include "display/core/AutoTuningModels.cpp"
 #include "display/core/AutoTuning.cpp"
 #include "display/core/LiveBrewLease.h"
 #include "OnBoardOptimizationMode.h"
@@ -627,6 +628,119 @@ static void test_event_set_overwrites_in_place_without_shadowing() {
     TEST_ASSERT_EQUAL_UINT32(5u, static_cast<uint32_t>(ev.data.size()));
 }
 
+static void test_grinder_rebase_and_intended_position_staging_zero_trust() {
+    AutoTuning::RecipeDomain domain;
+    domain.grindRadiusSteps = 10.0f;
+    domain.doseMinG = 18.0f;
+    domain.doseMaxG = 22.0f;
+    domain.targetOutputMinG = 27.0f;
+    domain.targetOutputMaxG = 60.0f;
+
+    // 1. Live Mokkom 64 initial exploration scenario (higher_is_coarser, absRef=25, currentAbs=24, rel=-1 -> probe rel=-2 / abs=23).
+    AutoTuning::GrinderSnapshot mokkom;
+    mokkom.contextId = "grinder_mokkom_64";
+    mokkom.calibrationMode = "absolute_display_calibrated";
+    mokkom.adjustmentMode = "stepless";
+    mokkom.stepDirection = "higher_is_coarser";
+    mokkom.referenceLabel = "Initial setting";
+    mokkom.micronsPerStep = 15.0f;
+    mokkom.currentAbsoluteStep = 24.0f;
+    mokkom.absoluteReferenceStep = 25.0f;
+    mokkom.relativeStepsFromReference = -1.0f;
+    mokkom.observed = true; // Even if caller passed observed=true, staging must force observed=false!
+
+    AutoTuning::Recommendation rec;
+    rec.projectedRelativeStepFromReference = -2.0f;
+    rec.grindDeltaStepsFromCurrent = 0.0f; // stale / un-rebased before apply
+    std::string reason;
+    TEST_ASSERT_TRUE(AutoTuning::rebaseRecommendationGrind(rec, mokkom, domain, reason));
+    TEST_ASSERT_EQUAL_STRING("", reason.c_str());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, -1.0f, rec.grindDeltaStepsFromCurrent);
+    TEST_ASSERT_TRUE(rec.currentAbsoluteStep.has_value());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 24.0f, *rec.currentAbsoluteStep);
+    TEST_ASSERT_TRUE(rec.absoluteReferenceStep.has_value());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 25.0f, *rec.absoluteReferenceStep);
+    TEST_ASSERT_TRUE(rec.projectedAbsoluteStep.has_value());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 23.0f, *rec.projectedAbsoluteStep);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 15.0f, rec.grindDeltaMicronsFromCurrent);          // -1 * 15 * -1 = +15 um finer
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 30.0f, rec.projectedRelativeMicronsFromReference); // -2 * 15 * -1 = +30 um finer
+
+    AutoTuning::GrinderSnapshot staged;
+    TEST_ASSERT_TRUE(AutoTuning::computeIntendedGrinderPosition(rec, mokkom, staged));
+    TEST_ASSERT_FALSE(staged.observed); // Zero-trust follow-through: staging never marks physical movement observed!
+    TEST_ASSERT_TRUE(staged.relativeStepsFromReference.has_value());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, -2.0f, *staged.relativeStepsFromReference);
+    TEST_ASSERT_TRUE(staged.currentAbsoluteStep.has_value());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 23.0f, *staged.currentAbsoluteStep);
+    TEST_ASSERT_TRUE(staged.absoluteReferenceStep.has_value());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 25.0f, *staged.absoluteReferenceStep);
+    TEST_ASSERT_EQUAL_STRING("absolute_display_calibrated", staged.calibrationMode.c_str());
+
+    // 2. No-op when grinder is already at the intended position and delta is zero.
+    AutoTuning::Recommendation alreadyThere = rec;
+    alreadyThere.grindDeltaStepsFromCurrent = 0.0f;
+    TEST_ASSERT_FALSE(AutoTuning::computeIntendedGrinderPosition(alreadyThere, staged, staged));
+    TEST_ASSERT_FALSE(staged.observed);
+
+    // 3. Restore-best case: grinder moved to rel=-2 (abs=23), best shot was at rel=-1 (abs=24).
+    AutoTuning::GrinderSnapshot movedGrinder = mokkom;
+    movedGrinder.currentAbsoluteStep = 23.0f;
+    movedGrinder.relativeStepsFromReference = -2.0f;
+    AutoTuning::Recommendation restoreRec;
+    restoreRec.projectedRelativeStepFromReference = -1.0f;
+    restoreRec.grindDeltaStepsFromCurrent = 0.0f;
+    TEST_ASSERT_TRUE(AutoTuning::rebaseRecommendationGrind(restoreRec, movedGrinder, domain, reason));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.0f, restoreRec.grindDeltaStepsFromCurrent);
+    TEST_ASSERT_TRUE(restoreRec.projectedAbsoluteStep.has_value());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 24.0f, *restoreRec.projectedAbsoluteStep);
+    AutoTuning::GrinderSnapshot restoredStaged;
+    TEST_ASSERT_TRUE(AutoTuning::computeIntendedGrinderPosition(restoreRec, movedGrinder, restoredStaged));
+    TEST_ASSERT_FALSE(restoredStaged.observed);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, -1.0f, *restoredStaged.relativeStepsFromReference);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 24.0f, *restoredStaged.currentAbsoluteStep);
+
+    // 4. Relative-only calibrated grinder (higher_is_finer, no absolute step).
+    AutoTuning::GrinderSnapshot relOnly;
+    relOnly.stepDirection = "higher_is_finer";
+    relOnly.micronsPerStep = 10.0f;
+    relOnly.relativeStepsFromReference = 0.5f;
+    AutoTuning::Recommendation relRec;
+    relRec.projectedRelativeStepFromReference = 1.5f;
+    TEST_ASSERT_TRUE(AutoTuning::rebaseRecommendationGrind(relRec, relOnly, domain, reason));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.0f, relRec.grindDeltaStepsFromCurrent);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 10.0f, relRec.grindDeltaMicronsFromCurrent);
+    TEST_ASSERT_FALSE(relRec.projectedAbsoluteStep.has_value());
+    AutoTuning::GrinderSnapshot relStaged;
+    TEST_ASSERT_TRUE(AutoTuning::computeIntendedGrinderPosition(relRec, relOnly, relStaged));
+    TEST_ASSERT_FALSE(relStaged.observed);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.5f, *relStaged.relativeStepsFromReference);
+    TEST_ASSERT_FALSE(relStaged.currentAbsoluteStep.has_value());
+    TEST_ASSERT_EQUAL_STRING("relative_calibrated", relStaged.calibrationMode.c_str());
+
+    // 5. Boundary & invalid-input rejections (out-of-domain, NaN, Inf, missing active position).
+    AutoTuning::Recommendation outOfDomain = rec;
+    outOfDomain.projectedRelativeStepFromReference = 10.5f; // > grindRadiusSteps (10.0)
+    TEST_ASSERT_FALSE(AutoTuning::rebaseRecommendationGrind(outOfDomain, mokkom, domain, reason));
+
+    AutoTuning::Recommendation nanRec = rec;
+    nanRec.projectedRelativeStepFromReference = std::numeric_limits<float>::quiet_NaN();
+    TEST_ASSERT_FALSE(AutoTuning::rebaseRecommendationGrind(nanRec, mokkom, domain, reason));
+    TEST_ASSERT_FALSE(AutoTuning::computeIntendedGrinderPosition(nanRec, mokkom, staged));
+
+    AutoTuning::Recommendation hugeRec = rec;
+    hugeRec.projectedRelativeStepFromReference = 15000.0f;
+    TEST_ASSERT_FALSE(AutoTuning::computeIntendedGrinderPosition(hugeRec, mokkom, staged));
+
+    AutoTuning::GrinderSnapshot unpositioned;
+    TEST_ASSERT_FALSE(AutoTuning::rebaseRecommendationGrind(rec, unpositioned, domain, reason));
+    TEST_ASSERT_EQUAL_STRING("active grinder position is unavailable", reason.c_str());
+    // Unpositioned grinder still stages relativeStepsFromReference cleanly with observed=false.
+    AutoTuning::GrinderSnapshot unposStaged;
+    TEST_ASSERT_TRUE(AutoTuning::computeIntendedGrinderPosition(rec, unpositioned, unposStaged));
+    TEST_ASSERT_FALSE(unposStaged.observed);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, -2.0f, *unposStaged.relativeStepsFromReference);
+}
+
 // ---------------------------------------------------------------------------
 // Group E: 3-Mode On-Board Optimization (RecipeOnly, SplineOnly, Joint6D)
 // ---------------------------------------------------------------------------
@@ -903,6 +1017,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_router_onboard_and_offboard_isolation);
     RUN_TEST(test_onboard_state_codec_roundtrip_and_zero_trust_corruption);
     RUN_TEST(test_event_set_overwrites_in_place_without_shadowing);
+    RUN_TEST(test_grinder_rebase_and_intended_position_staging_zero_trust);
     RUN_TEST(test_onboard_optimization_modes_and_spline_6d_cpbo_end_to_end);
     return UNITY_END();
 }

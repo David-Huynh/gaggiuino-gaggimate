@@ -71,6 +71,126 @@ bool validateRecommendationTargets(RecommendationTargets const &targets, RecipeD
     return true;
 }
 
+bool rebaseRecommendationGrind(Recommendation &recommendation, GrinderSnapshot const &activeGrinder,
+                               RecipeDomain const &domain, std::string &reason) {
+    if (!validateRecipeDomain(domain, reason)) {
+        return false;
+    }
+    const float projectedRelativeStep = recommendation.projectedRelativeStepFromReference;
+    if (!std::isfinite(projectedRelativeStep) || std::fabs(projectedRelativeStep) > domain.grindRadiusSteps ||
+        std::fabs(projectedRelativeStep) > 10000.0f) {
+        reason = "recommended grind setting is outside the configured recipe domain";
+        return false;
+    }
+
+    std::optional<float> activeRelative = activeGrinder.relativeStepsFromReference;
+    if (activeGrinder.currentAbsoluteStep.has_value() && std::isfinite(*activeGrinder.currentAbsoluteStep) &&
+        activeGrinder.absoluteReferenceStep.has_value() && std::isfinite(*activeGrinder.absoluteReferenceStep)) {
+        activeRelative = *activeGrinder.currentAbsoluteStep - *activeGrinder.absoluteReferenceStep;
+    }
+    if (!activeRelative.has_value() || !std::isfinite(*activeRelative)) {
+        reason = "active grinder position is unavailable";
+        return false;
+    }
+
+    const std::string stepDirection =
+        (activeGrinder.stepDirection == "higher_is_coarser") ? "higher_is_coarser" : "higher_is_finer";
+    const float directionSign = (stepDirection == "higher_is_coarser") ? -1.0f : 1.0f;
+
+    recommendation.grindDeltaStepsFromCurrent = projectedRelativeStep - *activeRelative;
+    if (!activeGrinder.calibrationMode.empty()) {
+        recommendation.grinderCalibrationMode = activeGrinder.calibrationMode;
+    }
+    if (!activeGrinder.adjustmentMode.empty()) {
+        recommendation.grinderAdjustmentMode = activeGrinder.adjustmentMode;
+    }
+    recommendation.stepDirection = stepDirection;
+    if (!activeGrinder.referenceLabel.empty()) {
+        recommendation.referenceLabel = activeGrinder.referenceLabel;
+    }
+
+    if (activeGrinder.micronsPerStep.has_value() && std::isfinite(*activeGrinder.micronsPerStep) &&
+        *activeGrinder.micronsPerStep > 0.0f) {
+        recommendation.micronsPerStep = *activeGrinder.micronsPerStep;
+        const float micronScale = *activeGrinder.micronsPerStep * directionSign;
+        recommendation.grindDeltaMicronsFromCurrent = recommendation.grindDeltaStepsFromCurrent * micronScale;
+        recommendation.projectedRelativeMicronsFromReference = projectedRelativeStep * micronScale;
+    } else {
+        recommendation.micronsPerStep.reset();
+        recommendation.grindDeltaMicronsFromCurrent = 0.0f;
+        recommendation.projectedRelativeMicronsFromReference = 0.0f;
+    }
+
+    if (activeGrinder.currentAbsoluteStep.has_value() && std::isfinite(*activeGrinder.currentAbsoluteStep)) {
+        const float absoluteReferenceStep =
+            (activeGrinder.absoluteReferenceStep.has_value() && std::isfinite(*activeGrinder.absoluteReferenceStep))
+                ? *activeGrinder.absoluteReferenceStep
+                : (*activeGrinder.currentAbsoluteStep - *activeRelative);
+        recommendation.currentAbsoluteStep = *activeGrinder.currentAbsoluteStep;
+        recommendation.absoluteReferenceStep = absoluteReferenceStep;
+        recommendation.projectedAbsoluteStep = absoluteReferenceStep + projectedRelativeStep;
+    } else {
+        recommendation.currentAbsoluteStep.reset();
+        recommendation.absoluteReferenceStep.reset();
+        recommendation.projectedAbsoluteStep.reset();
+    }
+    reason = "";
+    return true;
+}
+
+bool computeIntendedGrinderPosition(Recommendation const &recommendation, GrinderSnapshot const &activeGrinder,
+                                    GrinderSnapshot &outStaged) {
+    outStaged = activeGrinder;
+    // Zero-trust invariant: staging the intended manual grinder position for the UI
+    // and prefill must never claim physical grinder movement was observed.
+    outStaged.observed = false;
+
+    const float rawProjectedRel = recommendation.projectedRelativeStepFromReference;
+    if (!std::isfinite(rawProjectedRel) || std::fabs(rawProjectedRel) > 10000.0f) {
+        return false;
+    }
+
+    std::optional<float> activeRelative = activeGrinder.relativeStepsFromReference;
+    if (activeGrinder.currentAbsoluteStep.has_value() && std::isfinite(*activeGrinder.currentAbsoluteStep) &&
+        activeGrinder.absoluteReferenceStep.has_value() && std::isfinite(*activeGrinder.absoluteReferenceStep)) {
+        activeRelative = *activeGrinder.currentAbsoluteStep - *activeGrinder.absoluteReferenceStep;
+    }
+    const bool deltaNonZero =
+        std::isfinite(recommendation.grindDeltaStepsFromCurrent) &&
+        std::fabs(recommendation.grindDeltaStepsFromCurrent) >= 0.001f;
+    const bool positionChanged =
+        !activeRelative.has_value() || std::fabs(rawProjectedRel - *activeRelative) >= 0.001f;
+    if (!deltaNonZero && !positionChanged) {
+        return false;
+    }
+
+    const float projectedRelative = std::clamp(rawProjectedRel, -10000.0f, 10000.0f);
+    outStaged.relativeStepsFromReference = projectedRelative;
+
+    std::optional<float> projectedAbsolute;
+    if (recommendation.projectedAbsoluteStep.has_value() && std::isfinite(*recommendation.projectedAbsoluteStep)) {
+        projectedAbsolute = std::clamp(*recommendation.projectedAbsoluteStep, -10000.0f, 10000.0f);
+    } else if (activeGrinder.absoluteReferenceStep.has_value() && std::isfinite(*activeGrinder.absoluteReferenceStep)) {
+        projectedAbsolute = std::clamp(*activeGrinder.absoluteReferenceStep + projectedRelative, -10000.0f, 10000.0f);
+    } else if (activeGrinder.currentAbsoluteStep.has_value() && std::isfinite(*activeGrinder.currentAbsoluteStep) &&
+               activeRelative.has_value() && std::isfinite(*activeRelative)) {
+        const float absRef = *activeGrinder.currentAbsoluteStep - *activeRelative;
+        projectedAbsolute = std::clamp(absRef + projectedRelative, -10000.0f, 10000.0f);
+    }
+
+    if (projectedAbsolute.has_value()) {
+        outStaged.currentAbsoluteStep = *projectedAbsolute;
+        if (!outStaged.absoluteReferenceStep.has_value() || !std::isfinite(*outStaged.absoluteReferenceStep)) {
+            outStaged.absoluteReferenceStep = *projectedAbsolute - projectedRelative;
+        }
+        outStaged.calibrationMode = "absolute_display_calibrated";
+    } else if (outStaged.micronsPerStep.has_value() && std::isfinite(*outStaged.micronsPerStep) &&
+               *outStaged.micronsPerStep > 0.0f) {
+        outStaged.calibrationMode = "relative_calibrated";
+    }
+    return true;
+}
+
 namespace {
 
 class DisabledProvider final : public OptimizerProvider {

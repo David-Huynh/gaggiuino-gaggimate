@@ -262,7 +262,7 @@ struct Profile {
         return volume;
     }
 
-    bool setFinalVolumetricTarget(float targetVolume) {
+    bool setFinalVolumetricTarget(float targetVolume, float doseForRatio = 0.0f) {
         if (!std::isfinite(targetVolume) || targetVolume <= 0.0f) {
             return false;
         }
@@ -271,6 +271,16 @@ struct Profile {
             for (auto &target : phase->targets) {
                 if (target.type == TargetType::TARGET_TYPE_VOLUMETRIC && target.value > 0.0f) {
                     target.value = targetVolume;
+                    return true;
+                }
+                if (target.type == TargetType::TARGET_TYPE_RATIO && target.value > 0.0f) {
+                    const float effectiveDose =
+                        (std::isfinite(doseForRatio) && doseForRatio > 0.0f) ? doseForRatio : dose;
+                    if (!std::isfinite(effectiveDose) || effectiveDose <= 0.0f) {
+                        return false;
+                    }
+                    dose = effectiveDose;
+                    target.value = targetVolume / effectiveDose;
                     return true;
                 }
             }

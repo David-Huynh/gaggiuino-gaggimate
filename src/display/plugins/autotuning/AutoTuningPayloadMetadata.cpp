@@ -1,8 +1,10 @@
 #include "AutoTuningPayloadMetadata.h"
 
+#include "AutoTuningJsonCodec.h"
 #include "AutoTuningTasteGoalJson.h"
 
 #include <cmath>
+#include <display/core/AutoTuning.h>
 #include <display/core/Controller.h>
 #include <display/core/ProfileManager.h>
 #include <display/core/Settings.h>
@@ -202,6 +204,145 @@ void addProfile(Controller *controller, JsonDocument &document) {
     document["profile_type"] = profile.type.c_str();
     document["profile_phase_count"] = profile.phaseCount;
     document["profile_temperature_c"] = profile.temperatureC;
+}
+
+bool loadActiveGrinder(Settings const &settings, AutoTuning::GrinderSnapshot &outGrinder) {
+    outGrinder = AutoTuning::GrinderSnapshot{};
+    const String grinderId = settings.getRLGrinderContextId();
+    if (grinderId.isEmpty()) {
+        return false;
+    }
+    JsonDocument contextsDoc(&psramAllocator);
+    if (deserializeJson(contextsDoc, settings.getRLGrinderContextsJson()) || !contextsDoc.is<JsonArrayConst>()) {
+        return false;
+    }
+    JsonObjectConst context = findContext(contextsDoc.as<JsonArrayConst>(), grinderId);
+    if (context.isNull()) {
+        return false;
+    }
+
+    outGrinder.contextId = grinderId.c_str();
+    outGrinder.contextName = settings.getRLGrinderContextName().c_str();
+    outGrinder.calibrationMode = grinderCalibrationMode(context).c_str();
+    outGrinder.stepDirection = normalizedStepDirection(context["step_direction"]).c_str();
+    outGrinder.adjustmentMode = normalizedGrinderAdjustmentMode(context["grinder_adjustment_mode"]).c_str();
+    outGrinder.referenceLabel = context["reference_label"].as<String>().c_str();
+
+    if (finiteNumber(context["current_absolute_step"])) {
+        outGrinder.currentAbsoluteStep = context["current_absolute_step"].as<float>();
+    }
+    if (finiteNumber(context["absolute_reference_step"])) {
+        outGrinder.absoluteReferenceStep = context["absolute_reference_step"].as<float>();
+    }
+    if (outGrinder.currentAbsoluteStep.has_value() && outGrinder.absoluteReferenceStep.has_value()) {
+        outGrinder.relativeStepsFromReference = *outGrinder.currentAbsoluteStep - *outGrinder.absoluteReferenceStep;
+    } else if (finiteNumber(context["current_relative_step"])) {
+        outGrinder.relativeStepsFromReference = context["current_relative_step"].as<float>();
+    }
+    if (positiveFiniteNumber(context["microns_per_step"])) {
+        outGrinder.micronsPerStep = context["microns_per_step"].as<float>();
+        if (outGrinder.relativeStepsFromReference.has_value()) {
+            const float directionSign = (outGrinder.stepDirection == "higher_is_coarser") ? -1.0f : 1.0f;
+            outGrinder.relativeMicronsFromReference =
+                (*outGrinder.relativeStepsFromReference) * (*outGrinder.micronsPerStep) * directionSign;
+        }
+    }
+    outGrinder.observed = false;
+    return true;
+}
+
+bool rebaseRecommendationGrindProjection(Settings const &settings, AutoTuning::Recommendation &recommendation,
+                                         std::string &reason) {
+    AutoTuning::GrinderSnapshot active;
+    if (!loadActiveGrinder(settings, active)) {
+        reason = "active grinder position is unavailable";
+        return false;
+    }
+    return AutoTuning::rebaseRecommendationGrind(recommendation, active, settings.getRLRecipeDomain(), reason);
+}
+
+bool stageIntendedGrinderPosition(Settings &settings, AutoTuning::Recommendation const &recommendation) {
+    const String activeContextId = settings.getRLGrinderContextId();
+    if (activeContextId.isEmpty()) {
+        return false;
+    }
+    AutoTuning::GrinderSnapshot active;
+    if (!loadActiveGrinder(settings, active)) {
+        return false;
+    }
+    AutoTuning::GrinderSnapshot staged;
+    if (!AutoTuning::computeIntendedGrinderPosition(recommendation, active, staged) ||
+        !staged.relativeStepsFromReference.has_value()) {
+        return false;
+    }
+
+    JsonDocument contextsDoc(&psramAllocator);
+    if (deserializeJson(contextsDoc, settings.getRLGrinderContextsJson()) || !contextsDoc.is<JsonArray>()) {
+        return false;
+    }
+    JsonObject activeContext;
+    for (JsonObject context : contextsDoc.as<JsonArray>()) {
+        if (context["id"].as<String>() == activeContextId) {
+            activeContext = context;
+            break;
+        }
+    }
+    if (activeContext.isNull()) {
+        return false;
+    }
+
+    activeContext["current_relative_step"] = *staged.relativeStepsFromReference;
+    if (staged.currentAbsoluteStep.has_value()) {
+        activeContext["current_absolute_step"] = *staged.currentAbsoluteStep;
+        if (!finiteNumber(activeContext["absolute_reference_step"]) && staged.absoluteReferenceStep.has_value()) {
+            activeContext["absolute_reference_step"] = *staged.absoluteReferenceStep;
+        }
+        activeContext["grinder_calibration_mode"] = "absolute_display_calibrated";
+    } else if (positiveFiniteNumber(activeContext["microns_per_step"])) {
+        activeContext["grinder_calibration_mode"] = "relative_calibrated";
+    }
+
+    String contextsJson;
+    serializeJson(contextsDoc, contextsJson);
+    settings.setRLGrinderContextsJson(contextsJson);
+    return true;
+}
+
+void persistRecommendationView(Settings &settings, AutoTuning::Recommendation const &recommendation) {
+    JsonDocument view(&psramAllocator);
+    if (!AutoTuningJsonCodec::writeRecommendation(recommendation, view)) {
+        return;
+    }
+    view["updated_at"] = recommendation.createdAt;
+    view["shown_count"] = 0;
+    for (const char *key : {"accepted_at", "ignored_at", "edited_at", "used_at", "superseded_at",
+                            "apply_acknowledged_at", "apply_status", "apply_error", "reason"}) {
+        view.remove(key);
+    }
+    String json;
+    serializeJson(view, json);
+    if (json.length() > 4096) {
+        return;
+    }
+    if (json != settings.getRLSavedRecommendationJson()) {
+        settings.setRLSavedRecommendationJson(json);
+    }
+}
+
+void clearSavedRecommendationViewIfMatches(Settings &settings, std::string const &recommendationId) {
+    const String saved = settings.getRLSavedRecommendationJson();
+    if (saved.isEmpty()) {
+        return;
+    }
+    if (recommendationId.empty()) {
+        settings.setRLSavedRecommendationJson("");
+        return;
+    }
+    JsonDocument doc(&psramAllocator);
+    if (deserializeJson(doc, saved) || !doc.is<JsonObject>() ||
+        doc["recommendation_id"].as<String>() == recommendationId.c_str()) {
+        settings.setRLSavedRecommendationJson("");
+    }
 }
 
 } // namespace AutoTuningPayloadMetadata

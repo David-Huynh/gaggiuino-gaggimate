@@ -250,6 +250,15 @@ void populateRecommendationGrinderMetadata(Controller *controller, AutoTuning::R
     if (controller == nullptr) {
         return;
     }
+    const Settings &settings = controller->getSettings();
+    const String activeGrinderId = settings.getRLGrinderContextId();
+    if (!activeGrinderId.isEmpty() && !rec.grinderContextId.empty() && activeGrinderId.c_str() != rec.grinderContextId) {
+        return;
+    }
+    std::string rebaseReason;
+    if (AutoTuningPayloadMetadata::rebaseRecommendationGrindProjection(settings, rec, rebaseReason)) {
+        return;
+    }
     auto recipe = makePsramUnique<AutoTuning::RecipeSnapshot>();
     if (!recipe) {
         return;
@@ -532,9 +541,14 @@ void OnBoardEspressoRLPlugin::setup(Controller *ctrl, PluginManager *pm) {
             event.setInt("decision_persisted", 1);
             return;
         }
+        auto prefCopy = makePsramUnique<AutoTuning::PreferenceFeedback>(*pref);
+        if (!prefCopy) {
+            event.setInt("decision_persisted", 0);
+            return;
+        }
         WorkItem work;
         work.kind = WorkKind::ProcessPreference;
-        work.preference = *pref;
+        work.preference = std::move(prefCopy);
         event.setInt("decision_persisted", enqueueWork(std::move(work)) ? 1 : 0);
     });
 
@@ -747,11 +761,14 @@ bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted cons
         AutoTuning::RecipeSnapshot recipe;
         AutoTuningPayloadMetadata::captureRecipe(controller_, recipe);
         const Settings &s = controller_->getSettings();
-        float dose = 0.0f;
+        float dose = recipe.doseTargetG.value_or(static_cast<float>(s.getTargetGrindVolume()));
+        if (!std::isfinite(dose) || dose <= 1.0f) {
+            dose = 0.0f;
+        }
         float yield = 0.0f;
         if (auto *pm = controller_->getProfileManager()) {
             const Profile &sel = pm->getSelectedProfile();
-            if (std::isfinite(sel.dose) && sel.dose > 1.0f) {
+            if (dose <= 1.0f && std::isfinite(sel.dose) && sel.dose > 1.0f) {
                 dose = sel.dose;
             }
             const float vol = sel.getTotalVolume();
@@ -760,8 +777,7 @@ bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted cons
             }
         }
         if (dose <= 1.0f) {
-            const float grinderDose = recipe.doseTargetG.value_or(static_cast<float>(s.getTargetGrindVolume()));
-            dose = (std::isfinite(grinderDose) && grinderDose > 1.0f) ? grinderDose : 18.0f;
+            dose = 18.0f;
         }
         liveDoseG_ = dose;
         liveTargetYieldG_ = (yield >= 5.0f) ? yield : std::clamp(2.0f * liveDoseG_, 10.0f, 90.0f);
@@ -1507,7 +1523,10 @@ bool OnBoardEspressoRLPlugin::applyLatestRecommendation(const std::string &recom
         return false;
     }
 
-    AutoTuning::Recommendation rec;
+    auto rec = makePsramUnique<AutoTuning::Recommendation>();
+    if (!rec) {
+        return false;
+    }
     OnBoardOpt::ControlMode mode = OnBoardOpt::ControlMode::RecipeOnly;
     bool applySpline = false;
     std::array<float, 3> proposedSpline{0.0f, 0.0f, 0.0f};
@@ -1517,15 +1536,15 @@ bool OnBoardEspressoRLPlugin::applyLatestRecommendation(const std::string &recom
             workspace_->latestRecommendation.recommendationId != recommendationId) {
             return false;
         }
-        rec = workspace_->latestRecommendation;
+        *rec = workspace_->latestRecommendation;
         mode = workspace_->controlMode;
         applySpline = OnBoardOpt::modeTunesSpline(mode) && workspace_->hasPendingSplineDelta &&
                       workspace_->pendingSplineRecId == recommendationId;
         proposedSpline = workspace_->pendingSplineDelta;
     }
 
-    if (rec.status != AutoTuning::RecommendationStatus::Pending &&
-        rec.status != AutoTuning::RecommendationStatus::Shown) {
+    if (rec->status != AutoTuning::RecommendationStatus::Pending &&
+        rec->status != AutoTuning::RecommendationStatus::Shown) {
         return false;
     }
 
@@ -1533,7 +1552,7 @@ bool OnBoardEspressoRLPlugin::applyLatestRecommendation(const std::string &recom
     AutoTuning::TasteGoal goal;
     auto *profiles = controller_->getProfileManager();
     if (!profiles || !AutoTuning::activeTasteGoal(settings, goal) ||
-        !AutoTuning::recommendationContextMatches(rec, machineId(), settings.getRLBeanContextId().c_str(),
+        !AutoTuning::recommendationContextMatches(*rec, machineId(), settings.getRLBeanContextId().c_str(),
                                                    settings.getRLGrinderContextId().c_str(),
                                                    profiles->getSelectedProfile().id.c_str(), goal)) {
         ESP_LOGW(LOG_TAG, "Refused on-board recommendation apply: active context changed");
@@ -1546,43 +1565,64 @@ bool OnBoardEspressoRLPlugin::applyLatestRecommendation(const std::string &recom
     }
 
     if (OnBoardOpt::modeTunesRecipe(mode)) {
+        std::string reason;
+        if (!AutoTuningPayloadMetadata::rebaseRecommendationGrindProjection(settings, *rec, reason) &&
+            reason != "active grinder position is unavailable") {
+            ESP_LOGW(LOG_TAG, "Refused on-board recommendation apply: %s", reason.c_str());
+            return false;
+        }
+
         AutoTuning::RecommendationTargets check;
-        check.nextDoseG = rec.nextDoseG;
-        check.targetYieldG = rec.targetYieldG;
-        check.targetRatio = rec.targetRatio;
-        check.grindDeltaStepsFromCurrent = rec.grindDeltaStepsFromCurrent;
-        std::string rejectReason;
-        if (!AutoTuning::validateRecommendationTargets(check, settings.getRLRecipeDomain(), rejectReason)) {
-            ESP_LOGW(LOG_TAG, "Refused on-board recommendation apply: %s", rejectReason.c_str());
+        check.nextDoseG = rec->nextDoseG;
+        check.targetYieldG = rec->targetYieldG;
+        check.targetRatio = rec->targetRatio;
+        check.grindDeltaStepsFromCurrent = rec->grindDeltaStepsFromCurrent;
+        reason.clear();
+        if (!AutoTuning::validateRecommendationTargets(check, settings.getRLRecipeDomain(), reason)) {
+            ESP_LOGW(LOG_TAG, "Refused on-board recommendation apply: %s", reason.c_str());
             return false;
         }
-        Profile profile = profiles->getSelectedProfile();
-        if (profile.id.c_str() != rec.profileId) {
+
+        auto profile = makePsramUnique<Profile>(profiles->getSelectedProfile());
+        if (!profile || profile->id.c_str() != rec->profileId) {
             return false;
         }
-        if (rec.nextDoseG > 0.0f) {
-            controller_->setTargetGrindVolume(rec.nextDoseG);
-        }
-        if (rec.targetYieldG > 0.0f) {
-            if (!profile.setFinalVolumetricTarget(rec.targetYieldG) || !profiles->saveProfile(profile)) {
+        // Apply fallible profile yield write before mutating Settings so failures never half-apply.
+        if (rec->targetYieldG > 0.0f) {
+            if (!profile->setFinalVolumetricTarget(rec->targetYieldG, rec->nextDoseG) ||
+                !profiles->saveProfile(*profile)) {
                 ESP_LOGW(LOG_TAG, "Failed to update profile target yield on recommendation apply");
                 return false;
             }
         }
+
         auto &mutableSettings = controller_->getSettings();
+        // Stage intended manual grinder setting for UI display and next-shot confirmation prefill.
+        // AutoTuningCapturePlugin still forces grinder.observed=false so actual follow-through is verified post-shot.
+        AutoTuningPayloadMetadata::stageIntendedGrinderPosition(mutableSettings, *rec);
+        if (rec->nextDoseG > 0.0f) {
+            controller_->setTargetGrindVolume(rec->nextDoseG);
+        }
+        rec->status = AutoTuning::RecommendationStatus::Accepted;
+        rec->updatedAt = std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
+        AutoTuningPayloadMetadata::persistRecommendationView(mutableSettings, *rec);
         mutableSettings.setRLRecipeChangedAt(EpochTime::now());
         mutableSettings.save(true);
         if (pluginManager_ != nullptr) {
             pluginManager_->trigger("rl:recipe:changed");
         }
+    } else {
+        rec->status = AutoTuning::RecommendationStatus::Accepted;
+        rec->updatedAt = std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
+        auto &mutableSettings = controller_->getSettings();
+        AutoTuningPayloadMetadata::persistRecommendationView(mutableSettings, *rec);
+        mutableSettings.save(true);
     }
 
-    rec.status = AutoTuning::RecommendationStatus::Accepted;
-    rec.updatedAt = std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
         if (workspace_) {
-            workspace_->latestRecommendation = rec;
+            workspace_->latestRecommendation = *rec;
             if (applySpline) {
                 workspace_->activeSplineDelta = OnBoardOpt::quantizeSplineDelta(proposedSpline);
             } else if (!OnBoardOpt::modeTunesSpline(mode)) {
@@ -1597,7 +1637,7 @@ bool OnBoardEspressoRLPlugin::applyLatestRecommendation(const std::string &recom
     if (pluginManager_ != nullptr) {
         Event accepted;
         accepted.id = "rl:recommendation:received";
-        accepted.setPayload(rec);
+        accepted.setPayload(*rec);
         pluginManager_->trigger(accepted);
     }
     WorkItem persistWork;
@@ -1622,6 +1662,14 @@ bool OnBoardEspressoRLPlugin::ignoreLatestRecommendation(const std::string &reco
             workspace_->hasPendingSplineDelta = false;
             workspace_->pendingSplineDelta = {0.0f, 0.0f, 0.0f};
             workspace_->pendingSplineRecId.clear();
+        }
+    }
+    if (controller_ != nullptr) {
+        auto &mutableSettings = controller_->getSettings();
+        const String before = mutableSettings.getRLSavedRecommendationJson();
+        AutoTuningPayloadMetadata::clearSavedRecommendationViewIfMatches(mutableSettings, recommendationId);
+        if (before != mutableSettings.getRLSavedRecommendationJson()) {
+            mutableSettings.save(true);
         }
     }
     if (pluginManager_ != nullptr) {
@@ -1650,18 +1698,15 @@ void OnBoardEspressoRLPlugin::handleStopBest(Event &event) {
         return;
     }
 
-    std::string bestShotId;
-    double bestGrindSteps = 0.0;
-    double bestDoseG = 0.0;
-    double bestTargetYieldG = 0.0;
+    auto rec = makePsramUnique<AutoTuning::Recommendation>();
+    if (!rec) {
+        event.setInt("control_persisted", 0);
+        event.setString("error", "Unable to allocate restore recommendation");
+        return;
+    }
+
     std::array<float, 3> bestSplineDelta{0.0f, 0.0f, 0.0f};
     OnBoardOpt::ControlMode mode = OnBoardOpt::ControlMode::RecipeOnly;
-    std::string runId;
-    std::string beanId;
-    std::string grinderId;
-    std::string profileId;
-    std::string rawHash;
-    AutoTuning::TasteGoal goal = AutoTuning::TasteGoal::balanced();
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
         if (!workspace_->hasBestPoint || workspace_->bestPointIndex >= workspace_->points.size()) {
@@ -1670,23 +1715,24 @@ void OnBoardEspressoRLPlugin::handleStopBest(Event &event) {
             return;
         }
         const auto &bestPt = workspace_->points[workspace_->bestPointIndex];
-        bestShotId = bestPt.shotId;
-        bestGrindSteps = bestPt.grindSteps;
-        bestDoseG = bestPt.doseG;
-        bestTargetYieldG = bestPt.targetYieldG;
+        rec->sourceShotId = bestPt.shotId;
+        rec->comparisonAnchorShotId = bestPt.shotId;
+        rec->projectedRelativeStepFromReference = static_cast<float>(bestPt.grindSteps);
+        rec->nextDoseG = static_cast<float>(bestPt.doseG);
+        rec->targetYieldG = static_cast<float>(bestPt.targetYieldG);
+        rec->targetRatio = static_cast<float>(bestPt.targetYieldG / std::max(bestPt.doseG, 0.1));
         bestSplineDelta = bestPt.splineDelta;
         mode = workspace_->controlMode;
-        runId = workspace_->optimizationRunId;
-        beanId = workspace_->activeBeanContextId;
-        grinderId = workspace_->activeGrinderContextId;
-        profileId = workspace_->activeProfileId;
-        rawHash = workspace_->activeRawProfileHash;
-        goal = workspace_->activeTasteGoal;
+        rec->optimizationRunId = workspace_->optimizationRunId;
+        rec->beanContextId = workspace_->activeBeanContextId;
+        rec->grinderContextId = workspace_->activeGrinderContextId;
+        rec->profileId = workspace_->activeProfileId;
+        rec->rawProfileHash = workspace_->activeRawProfileHash;
+        rec->tasteGoal = workspace_->activeTasteGoal;
     }
 
     auto &settings = controller_->getSettings();
     auto *profiles = controller_->getProfileManager();
-    const AutoTuning::RecipeDomain domain = settings.getRLRecipeDomain();
     const bool applyRecipe = OnBoardOpt::modeTunesRecipe(mode);
     const bool applySpline = OnBoardOpt::modeTunesSpline(mode);
     const std::array<float, 3> restoredSpline =
@@ -1698,68 +1744,67 @@ void OnBoardEspressoRLPlugin::handleStopBest(Event &event) {
         return;
     }
 
-    AutoTuning::RecommendationTargets targetCheck;
-    targetCheck.nextDoseG = static_cast<float>(bestDoseG);
-    targetCheck.targetYieldG = static_cast<float>(bestTargetYieldG);
-    targetCheck.targetRatio = static_cast<float>(bestTargetYieldG / std::max(bestDoseG, 0.1));
-    targetCheck.grindDeltaStepsFromCurrent = 0.0f;
-    std::string rejectReason;
-    if (applyRecipe && !AutoTuning::validateRecommendationTargets(targetCheck, domain, rejectReason)) {
-        event.setInt("control_persisted", 0);
-        event.setString("error", rejectReason.c_str());
-        return;
-    }
+    const AutoTuning::Timestamp nowSec = std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
+    rec->recommendationId = makeRecommendationId();
+    rec->installId = "on_board_esp32s3";
+    rec->machineId = machineId();
+    rec->createdAt = nowSec;
+    rec->updatedAt = nowSec;
+    rec->mode = AutoTuning::RecommendationMode::RestoreBest;
+    rec->status = AutoTuning::RecommendationStatus::Accepted;
+    rec->reason = "on_board_restore_best";
+    rec->comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
+    rec->preferenceFeedbackRequired = false;
+    rec->grindDeltaStepsFromCurrent = 0.0f;
 
     if (applyRecipe) {
+        std::string reason;
+        if (!AutoTuningPayloadMetadata::rebaseRecommendationGrindProjection(settings, *rec, reason) &&
+            reason != "active grinder position is unavailable") {
+            event.setInt("control_persisted", 0);
+            event.setString("error", reason.c_str());
+            return;
+        }
+
+        AutoTuning::RecommendationTargets targetCheck;
+        targetCheck.nextDoseG = rec->nextDoseG;
+        targetCheck.targetYieldG = rec->targetYieldG;
+        targetCheck.targetRatio = rec->targetRatio;
+        targetCheck.grindDeltaStepsFromCurrent = rec->grindDeltaStepsFromCurrent;
+        reason.clear();
+        if (!AutoTuning::validateRecommendationTargets(targetCheck, settings.getRLRecipeDomain(), reason)) {
+            event.setInt("control_persisted", 0);
+            event.setString("error", reason.c_str());
+            return;
+        }
+
         if (!profiles) {
             event.setInt("control_persisted", 0);
             event.setString("error", "Profile manager is unavailable");
             return;
         }
         auto profile = makePsramUnique<Profile>(profiles->getSelectedProfile());
-        if (!profileId.empty() && profile->id.c_str() != profileId) {
+        if (!profile || (!rec->profileId.empty() && profile->id.c_str() != rec->profileId)) {
             event.setInt("control_persisted", 0);
             event.setString("error", "Selected profile does not match the best shot");
             return;
         }
-        if (targetCheck.nextDoseG > 0.0f) {
-            controller_->setTargetGrindVolume(targetCheck.nextDoseG);
-        }
         if (targetCheck.targetYieldG > 0.0f) {
-            if (!profile->setFinalVolumetricTarget(targetCheck.targetYieldG) || !profiles->saveProfile(*profile)) {
+            if (!profile->setFinalVolumetricTarget(targetCheck.targetYieldG, targetCheck.nextDoseG) ||
+                !profiles->saveProfile(*profile)) {
                 event.setInt("control_persisted", 0);
                 event.setString("error", "Unable to save profile target yield");
                 return;
             }
         }
+        AutoTuningPayloadMetadata::stageIntendedGrinderPosition(settings, *rec);
+        if (targetCheck.nextDoseG > 0.0f) {
+            controller_->setTargetGrindVolume(targetCheck.nextDoseG);
+        }
         settings.setRLRecipeChangedAt(EpochTime::now());
     }
 
-    const AutoTuning::Timestamp nowSec = std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
-    auto rec = makePsramUnique<AutoTuning::Recommendation>();
-    rec->recommendationId = makeRecommendationId();
-    rec->sourceShotId = bestShotId;
-    rec->installId = "on_board_esp32s3";
-    rec->machineId = machineId();
-    rec->beanContextId = beanId;
-    rec->grinderContextId = grinderId;
-    rec->profileId = profileId;
-    rec->rawProfileHash = rawHash;
-    rec->tasteGoal = goal;
-    rec->createdAt = nowSec;
-    rec->updatedAt = nowSec;
-    rec->mode = AutoTuning::RecommendationMode::RestoreBest;
-    rec->status = AutoTuning::RecommendationStatus::Accepted;
-    rec->reason = "on_board_restore_best";
-    rec->optimizationRunId = runId;
-    rec->comparisonAnchorShotId = bestShotId;
-    rec->comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
-    rec->preferenceFeedbackRequired = false;
-    rec->grindDeltaStepsFromCurrent = 0.0f;
-    rec->projectedRelativeStepFromReference = static_cast<float>(bestGrindSteps);
-    rec->nextDoseG = targetCheck.nextDoseG;
-    rec->targetYieldG = targetCheck.targetYieldG;
-    rec->targetRatio = targetCheck.targetRatio;
+    AutoTuningPayloadMetadata::persistRecommendationView(settings, *rec);
 
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
@@ -1787,14 +1832,14 @@ void OnBoardEspressoRLPlugin::handleStopBest(Event &event) {
         if (applyRecipe) {
             pluginManager_->trigger("rl:recipe:changed");
         }
-        Event recEv;
-        recEv.id = "rl:recommendation:received";
-        recEv.setPayload(*rec);
-        pluginManager_->trigger(recEv);
+        {
+            Event recEv;
+            recEv.id = "rl:recommendation:received";
+            recEv.setPayload(*rec);
+            pluginManager_->trigger(recEv);
+        }
         pluginManager_->trigger("rl:restore:state");
-        Event clear;
-        clear.id = "rl:prompts:invalidated";
-        pluginManager_->trigger(clear);
+        pluginManager_->trigger("rl:prompts:invalidated");
     }
 
     WorkItem persistWork;

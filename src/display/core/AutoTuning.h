@@ -44,6 +44,10 @@ struct OptimizerConfiguration {
 
 bool validateRecipeDomain(RecipeDomain const &domain, std::string &reason);
 bool validateRecommendationTargets(RecommendationTargets const &targets, RecipeDomain const &domain, std::string &reason);
+bool rebaseRecommendationGrind(Recommendation &recommendation, GrinderSnapshot const &activeGrinder,
+                               RecipeDomain const &domain, std::string &reason);
+bool computeIntendedGrinderPosition(Recommendation const &recommendation, GrinderSnapshot const &activeGrinder,
+                                    GrinderSnapshot &outStaged);
 
 class OptimizerProvider {
   public:

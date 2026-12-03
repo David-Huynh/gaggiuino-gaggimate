@@ -109,7 +109,7 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
         WorkKind kind = WorkKind::RefreshStatus;
         std::uint8_t targetControlMode = 0;
         std::unique_ptr<PendingShotWork, PsramDeleter<PendingShotWork>> shot;
-        std::optional<AutoTuning::PreferenceFeedback> preference;
+        std::unique_ptr<AutoTuning::PreferenceFeedback, PsramDeleter<AutoTuning::PreferenceFeedback>> preference;
         std::string explorationSourceShotId;
     };
 
