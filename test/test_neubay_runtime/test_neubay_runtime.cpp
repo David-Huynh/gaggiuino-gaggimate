@@ -1,0 +1,752 @@
+// Native C++17 Unity parity, security, and safety tests for PreferenceH3Encoder + NeubayActorRuntime.
+// Host-side, zero ESP32/Arduino/WiFi/TFLite runtime — run via:
+//   pio test -e native -f test_neubay_runtime
+
+#include <unity.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <string>
+#include <vector>
+
+// Direct-include EspressoRLCore pure-STL TUs (standard PlatformIO native Unity pattern).
+#include "Ed25519Verify.cpp"
+#include "NeubayActorRuntime.cpp"
+#include "PreferenceH3Encoder.cpp"
+
+using namespace EspressoRL;
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Minimal Zero-Dependency Pure-STL JSON Reader (for esp32_neubay_golden_v1.json)
+// ---------------------------------------------------------------------------
+
+struct JsonVal {
+    enum class Type { Null, Bool, Number, String, Array, Object };
+    Type type = Type::Null;
+    bool b = false;
+    double num = 0.0;
+    std::string str;
+    std::vector<JsonVal> arr;
+    std::map<std::string, JsonVal> obj;
+
+    const JsonVal &at(const std::string &key) const { return obj.at(key); }
+    bool has(const std::string &key) const { return obj.find(key) != obj.end(); }
+};
+
+class JsonParser {
+  public:
+    explicit JsonParser(const std::string &src) : s_(src) {}
+
+    bool parse(JsonVal &out) {
+        skipWs();
+        if (!parseValue(out)) {
+            return false;
+        }
+        skipWs();
+        return pos_ == s_.size();
+    }
+
+  private:
+    void skipWs() {
+        while (pos_ < s_.size() &&
+               (s_[pos_] == ' ' || s_[pos_] == '\t' || s_[pos_] == '\r' || s_[pos_] == '\n')) {
+            ++pos_;
+        }
+    }
+
+    bool parseValue(JsonVal &out) {
+        skipWs();
+        if (pos_ >= s_.size()) {
+            return false;
+        }
+        const char c = s_[pos_];
+        if (c == '{') {
+            return parseObject(out);
+        }
+        if (c == '[') {
+            return parseArray(out);
+        }
+        if (c == '"') {
+            out = JsonVal{};
+            out.type = JsonVal::Type::String;
+            return parseString(out.str);
+        }
+        if (s_.compare(pos_, 4, "true") == 0) {
+            pos_ += 4;
+            out = JsonVal{};
+            out.type = JsonVal::Type::Bool;
+            out.b = true;
+            return true;
+        }
+        if (s_.compare(pos_, 5, "false") == 0) {
+            pos_ += 5;
+            out = JsonVal{};
+            out.type = JsonVal::Type::Bool;
+            out.b = false;
+            return true;
+        }
+        if (s_.compare(pos_, 4, "null") == 0) {
+            pos_ += 4;
+            out = JsonVal{};
+            out.type = JsonVal::Type::Null;
+            return true;
+        }
+        return parseNumber(out);
+    }
+
+    bool parseString(std::string &out) {
+        if (pos_ >= s_.size() || s_[pos_] != '"') {
+            return false;
+        }
+        ++pos_;
+        out.clear();
+        while (pos_ < s_.size()) {
+            const char c = s_[pos_++];
+            if (c == '"') {
+                return true;
+            }
+            if (c == '\\') {
+                if (pos_ >= s_.size()) {
+                    return false;
+                }
+                const char esc = s_[pos_++];
+                switch (esc) {
+                case '"': out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/': out.push_back('/'); break;
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                default: out.push_back(esc); break;
+                }
+            } else {
+                out.push_back(c);
+            }
+        }
+        return false;
+    }
+
+    bool parseNumber(JsonVal &out) {
+        const char *start = s_.c_str() + pos_;
+        char *end = nullptr;
+        const double val = std::strtod(start, &end);
+        if (end == start || !std::isfinite(val)) {
+            return false;
+        }
+        pos_ = static_cast<std::size_t>(end - s_.c_str());
+        out = JsonVal{};
+        out.type = JsonVal::Type::Number;
+        out.num = val;
+        return true;
+    }
+
+    bool parseArray(JsonVal &out) {
+        ++pos_; // '['
+        out = JsonVal{};
+        out.type = JsonVal::Type::Array;
+        skipWs();
+        if (pos_ < s_.size() && s_[pos_] == ']') {
+            ++pos_;
+            return true;
+        }
+        while (pos_ < s_.size()) {
+            JsonVal elem;
+            if (!parseValue(elem)) {
+                return false;
+            }
+            out.arr.push_back(std::move(elem));
+            skipWs();
+            if (pos_ >= s_.size()) {
+                return false;
+            }
+            if (s_[pos_] == ']') {
+                ++pos_;
+                return true;
+            }
+            if (s_[pos_] != ',') {
+                return false;
+            }
+            ++pos_;
+        }
+        return false;
+    }
+
+    bool parseObject(JsonVal &out) {
+        ++pos_; // '{'
+        out = JsonVal{};
+        out.type = JsonVal::Type::Object;
+        skipWs();
+        if (pos_ < s_.size() && s_[pos_] == '}') {
+            ++pos_;
+            return true;
+        }
+        while (pos_ < s_.size()) {
+            skipWs();
+            std::string key;
+            if (!parseString(key)) {
+                return false;
+            }
+            skipWs();
+            if (pos_ >= s_.size() || s_[pos_] != ':') {
+                return false;
+            }
+            ++pos_;
+            JsonVal val;
+            if (!parseValue(val)) {
+                return false;
+            }
+            out.obj[std::move(key)] = std::move(val);
+            skipWs();
+            if (pos_ >= s_.size()) {
+                return false;
+            }
+            if (s_[pos_] == '}') {
+                ++pos_;
+                return true;
+            }
+            if (s_[pos_] != ',') {
+                return false;
+            }
+            ++pos_;
+        }
+        return false;
+    }
+
+    const std::string &s_;
+    std::size_t pos_ = 0;
+};
+
+bool readFileBytes(const std::string &path, std::vector<std::uint8_t> &out) {
+    std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+    if (!ifs.is_open()) {
+        return false;
+    }
+    const std::streamsize sz = ifs.tellg();
+    if (sz < 0) {
+        return false;
+    }
+    ifs.seekg(0, std::ios::beg);
+    out.resize(static_cast<std::size_t>(sz));
+    return sz == 0 || static_cast<bool>(ifs.read(reinterpret_cast<char *>(out.data()), sz));
+}
+
+bool readFileText(const std::string &path, std::string &out) {
+    std::ifstream ifs(path);
+    if (!ifs.is_open()) {
+        return false;
+    }
+    out.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+    return true;
+}
+
+bool loadFirstExistingBytes(const std::vector<std::string> &candidates, std::vector<std::uint8_t> &out) {
+    for (const auto &p : candidates) {
+        if (readFileBytes(p, out)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool loadGoldenFixture(JsonVal &out) {
+    const std::vector<std::string> paths = {
+        "../espressorl/tests/fixtures/esp32_neubay_golden_v1.json",
+        "../../espressorl/tests/fixtures/esp32_neubay_golden_v1.json",
+        "espressorl/tests/fixtures/esp32_neubay_golden_v1.json",
+    };
+    std::string text;
+    for (const auto &p : paths) {
+        if (readFileText(p, text)) {
+            JsonParser parser(text);
+            return parser.parse(out);
+        }
+    }
+    return false;
+}
+
+bool loadProductionBinaries(std::vector<std::uint8_t> &actorBin, std::vector<std::uint8_t> &h3Bin) {
+    const bool okA = loadFirstExistingBytes(
+        {"../espressorl/data/export/actor.bin", "../../espressorl/data/export/actor.bin",
+         "espressorl/data/export/actor.bin"},
+        actorBin);
+    const bool okH = loadFirstExistingBytes(
+        {"../espressorl/data/export/h3.bin", "../../espressorl/data/export/h3.bin", "espressorl/data/export/h3.bin"},
+        h3Bin);
+    return okA && okH;
+}
+
+RewardShotFeatures22 parseVec22(const JsonVal &arrVal) {
+    RewardShotFeatures22 out{};
+    TEST_ASSERT_EQUAL_UINT32(REWARD_FEATURE_DIM, static_cast<std::uint32_t>(arrVal.arr.size()));
+    for (std::size_t i = 0; i < REWARD_FEATURE_DIM; ++i) {
+        out[i] = static_cast<float>(arrVal.arr[i].num);
+    }
+    return out;
+}
+
+BeanPreferenceHistory parseHistory(const JsonVal &container) {
+    BeanPreferenceHistory hist;
+    if (container.has("history_pairs")) {
+        for (const auto &p : container.at("history_pairs").arr) {
+            HistoricalPreferencePair pair;
+            pair.winner = parseVec22(p.at("winner"));
+            pair.loser = parseVec22(p.at("loser"));
+            pair.confidence = static_cast<float>(p.at("confidence").num);
+            hist.comparisons.push_back(pair);
+        }
+    }
+    if (container.has("prior_shot_features")) {
+        for (const auto &f : container.at("prior_shot_features").arr) {
+            hist.priorShotFeatures.push_back(parseVec22(f));
+        }
+    }
+    return hist;
+}
+
+BrewStylePrior parseStylePrior(const JsonVal &sp) {
+    BrewStylePrior out;
+    out.minPressureBar = static_cast<float>(sp.at("min_pressure_bar").num);
+    out.maxPressureBar = static_cast<float>(sp.at("max_pressure_bar").num);
+    out.minFlowMlS = static_cast<float>(sp.at("min_flow_ml_s").num);
+    out.maxFlowMlS = static_cast<float>(sp.at("max_flow_ml_s").num);
+    out.defaultBrewRatio = static_cast<float>(sp.at("default_brew_ratio").num);
+    out.primaryPumpMode = static_cast<StylePumpMode>(static_cast<int>(sp.at("primary_pump_mode").num));
+    out.defaultTemperatureC = static_cast<float>(sp.at("default_temperature_c").num);
+    return out;
+}
+
+/// Wrap an unsigned ACT1/H3R1 binary buffer with FLAG_SIGNED + RFC 8032 Ed25519 signature.
+std::vector<std::uint8_t> signUnsignedBinary(const std::vector<std::uint8_t> &unsignedBin,
+                                             const std::uint8_t seed[ED25519_SEED_BYTES]) {
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(BIN_HEADER_SIZE, static_cast<std::uint32_t>(unsignedBin.size()));
+    std::vector<std::uint8_t> out = unsignedBin;
+    std::uint32_t flags = static_cast<std::uint32_t>(out[8]) | (static_cast<std::uint32_t>(out[9]) << 8u) |
+                          (static_cast<std::uint32_t>(out[10]) << 16u) |
+                          (static_cast<std::uint32_t>(out[11]) << 24u);
+    flags |= BIN_FLAG_SIGNED;
+    out[8] = static_cast<std::uint8_t>(flags & 0xFFu);
+    out[9] = static_cast<std::uint8_t>((flags >> 8u) & 0xFFu);
+    out[10] = static_cast<std::uint8_t>((flags >> 16u) & 0xFFu);
+    out[11] = static_cast<std::uint8_t>((flags >> 24u) & 0xFFu);
+
+    std::uint8_t sig[ED25519_SIGNATURE_BYTES]{};
+    TEST_ASSERT_TRUE(ed25519Sign(seed, out.data(), out.size(), sig));
+    out.insert(out.end(), sig, sig + ED25519_SIGNATURE_BYTES);
+    return out;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Test 1: 22D Feature Extraction Parity vs Python Golden Vector
+// ---------------------------------------------------------------------------
+
+void test_feature_extraction_22d_matches_python_golden() {
+    JsonVal fixture;
+    TEST_ASSERT_TRUE_MESSAGE(loadGoldenFixture(fixture), "failed to load esp32_neubay_golden_v1.json");
+    const auto &fe = fixture.at("feature_extraction_case");
+    const std::size_t n = fe.at("elapsed_s").arr.size();
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT32(2u, static_cast<std::uint32_t>(n));
+
+    std::vector<RewardTrajectorySample> samples(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        samples[i].elapsedS = static_cast<float>(fe.at("elapsed_s").arr[i].num);
+        samples[i].pressureBar = static_cast<float>(fe.at("pressure_bar").arr[i].num);
+        samples[i].pressureTargetBar = static_cast<float>(fe.at("pressure_target_bar").arr[i].num);
+        samples[i].beverageFlowGS = static_cast<float>(fe.at("beverage_flow_gs").arr[i].num);
+        samples[i].weightG = static_cast<float>(fe.at("weight_g").arr[i].num);
+        samples[i].temperatureC = static_cast<float>(fe.at("temperature_c").arr[i].num);
+        samples[i].valveOpen = (fe.at("valve_open").arr[i].num > 0.5);
+        samples[i].systemInfo = static_cast<std::uint8_t>(fe.at("system_info").arr[i].num);
+    }
+
+    RewardShotFeatures22 actual{};
+    TEST_ASSERT_TRUE(extractRewardFeatures22d(samples.data(), samples.size(), static_cast<float>(fe.at("dose_g").num),
+                                              actual, static_cast<float>(fe.at("roast_level_code").num)));
+
+    const auto &expArr = fe.at("expected_features_22d").arr;
+    TEST_ASSERT_EQUAL_UINT32(REWARD_FEATURE_DIM, static_cast<std::uint32_t>(expArr.size()));
+    double maxDiff = 0.0;
+    for (std::size_t i = 0; i < REWARD_FEATURE_DIM; ++i) {
+        const double diff = std::fabs(static_cast<double>(actual[i]) - expArr[i].num);
+        if (diff > maxDiff) {
+            maxDiff = diff;
+        }
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, expArr[i].num, static_cast<double>(actual[i]));
+    }
+    std::printf("  [Parity] 22D feature extractor max_abs_diff = %.3e\n", maxDiff);
+}
+
+// ---------------------------------------------------------------------------
+// Test 2: Production H3R1 Binary Load + Cold/Multi-Pair Warm Score Parity
+// ---------------------------------------------------------------------------
+
+void test_h3_production_binary_load_and_golden_scores() {
+    JsonVal fixture;
+    TEST_ASSERT_TRUE(loadGoldenFixture(fixture));
+    std::vector<std::uint8_t> actorBin, h3Bin;
+    TEST_ASSERT_TRUE_MESSAGE(loadProductionBinaries(actorBin, h3Bin), "failed to load data/export/actor.bin or h3.bin");
+
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(fixture.at("h3_bin_bytes").num),
+                             static_cast<std::uint32_t>(h3Bin.size()));
+
+    PreferenceH3Encoder h3;
+    TEST_ASSERT_TRUE(h3.loadFromBinary(h3Bin.data(), h3Bin.size()));
+    TEST_ASSERT_TRUE(h3.isLoaded());
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(fixture.at("h3_meta").at("hidden_dim").num),
+                             static_cast<std::uint32_t>(h3.hiddenDim()));
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(fixture.at("h3_meta").at("emb_dim").num),
+                             static_cast<std::uint32_t>(h3.embDim()));
+    TEST_ASSERT_EQUAL(fixture.at("h3_meta").at("use_local_override").b, h3.useLocalOverride());
+
+    double maxDiff = 0.0;
+    double warmSoupScore = 0.0;
+    double warmClassicScore = 0.0;
+    for (const auto &c : fixture.at("h3_cases").arr) {
+        const RewardShotFeatures22 feat = parseVec22(c.at("features"));
+        const BeanPreferenceHistory hist = parseHistory(c);
+        double score = 0.0;
+        TEST_ASSERT_TRUE(h3.score(feat, hist, score));
+        const double expected = c.at("expected_score").num;
+        const double diff = std::fabs(score - expected);
+        if (diff > maxDiff) {
+            maxDiff = diff;
+        }
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, expected, score);
+        if (c.at("name").str == "warm_soup_given_soup_history") {
+            warmSoupScore = score;
+        } else if (c.at("name").str == "warm_classic_given_soup_history") {
+            warmClassicScore = score;
+        }
+    }
+    TEST_ASSERT_TRUE(warmSoupScore > warmClassicScore);
+    std::printf("  [Parity] H3R1 scores max_abs_diff = %.3e (warm_soup=%.4f > warm_classic=%.4f)\n", maxDiff,
+                warmSoupScore, warmClassicScore);
+}
+
+// ---------------------------------------------------------------------------
+// Test 3: Production v6_deepsets ACT1 End-to-End Parity + DeepSets Permutation Invariance + Latency
+// ---------------------------------------------------------------------------
+
+void test_v6_deepsets_production_actor_full_pipeline_parity() {
+    JsonVal fixture;
+    TEST_ASSERT_TRUE(loadGoldenFixture(fixture));
+    std::vector<std::uint8_t> actorBin, h3Bin;
+    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, h3Bin));
+
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(fixture.at("actor_bin_bytes").num),
+                             static_cast<std::uint32_t>(actorBin.size()));
+
+    PreferenceH3Encoder h3;
+    TEST_ASSERT_TRUE(h3.loadFromBinary(h3Bin.data(), h3Bin.size()));
+
+    NeubayActorRuntime actor;
+    TEST_ASSERT_TRUE(actor.loadFromBinary(actorBin.data(), actorBin.size()));
+    TEST_ASSERT_TRUE(actor.isLoaded());
+
+    const auto &meta = fixture.at("actor_meta");
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(meta.at("obs_dim").num),
+                             static_cast<std::uint32_t>(actor.obsDim()));
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(meta.at("h3_emb_dim").num),
+                             static_cast<std::uint32_t>(actor.h3EmbDim()));
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(meta.at("rnn_hidden_dim").num),
+                             static_cast<std::uint32_t>(actor.rnnHiddenDim()));
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(meta.at("mlp_hidden_dim").num),
+                             static_cast<std::uint32_t>(actor.mlpHiddenDim()));
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(meta.at("action_dim").num),
+                             static_cast<std::uint32_t>(actor.actionDim()));
+    TEST_ASSERT_TRUE(actor.dualLimit());
+    TEST_ASSERT_TRUE(actor.skipBeanContext());
+    TEST_ASSERT_EQUAL(static_cast<int>(HistoryEncodingMode::DeepSetsAttention),
+                      static_cast<int>(actor.historyEncodingMode()));
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(meta.at("history_set_hidden_dim").num),
+                             static_cast<std::uint32_t>(actor.historySetHiddenDim()));
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(meta.at("history_set_out_dim").num),
+                             static_cast<std::uint32_t>(actor.historySetOutDim()));
+
+    NeubayActorWorkspace ws;
+    TEST_ASSERT_TRUE(actor.initWorkspace(ws));
+
+    double maxCtxDiff = 0.0;
+    double maxObsDiff = 0.0;
+    double maxActDiff = 0.0;
+    double maxCmdDiff = 0.0;
+
+    for (const auto &sc : fixture.at("actor_scenarios").arr) {
+        const BrewStylePrior sp = parseStylePrior(sc.at("style_prior"));
+        const BeanPreferenceHistory hist = parseHistory(sc);
+        const float dose = static_cast<float>(sc.at("dose_in_g").num);
+        const float yHint = static_cast<float>(sc.at("target_yield_hint_g").num);
+        const float roast = static_cast<float>(sc.at("roast_level_code").num);
+
+        std::vector<float> beanCtx;
+        TEST_ASSERT_TRUE(actor.buildRuntimeBeanContext(h3, hist, dose, yHint, roast, &sp, beanCtx));
+
+        const auto &expCtx = sc.at("bean_context_vector").arr;
+        TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(expCtx.size()),
+                                 static_cast<std::uint32_t>(beanCtx.size()));
+        for (std::size_t i = 0; i < beanCtx.size(); ++i) {
+            const double diff = std::fabs(static_cast<double>(beanCtx[i]) - expCtx[i].num);
+            if (diff > maxCtxDiff) {
+                maxCtxDiff = diff;
+            }
+            TEST_ASSERT_DOUBLE_WITHIN(1e-4, expCtx[i].num, static_cast<double>(beanCtx[i]));
+        }
+
+        // Verify exact DeepSets permutation invariance when >= 2 pairs exist!
+        if (hist.comparisons.size() >= 2u) {
+            BeanPreferenceHistory revHist = hist;
+            std::reverse(revHist.comparisons.begin(), revHist.comparisons.end());
+            std::vector<float> revCtx;
+            TEST_ASSERT_TRUE(actor.buildRuntimeBeanContext(h3, revHist, dose, yHint, roast, &sp, revCtx));
+            for (std::size_t i = 0; i < beanCtx.size(); ++i) {
+                TEST_ASSERT_DOUBLE_WITHIN(1e-5, static_cast<double>(beanCtx[i]), static_cast<double>(revCtx[i]));
+            }
+        }
+
+        ws.resetHidden();
+        for (const auto &tk : sc.at("ticks").arr) {
+            const auto &telJ = tk.at("telemetry");
+            LivePolicyTelemetry tel;
+            tel.pressureBar = static_cast<float>(telJ.at("pressure_bar").num);
+            tel.pumpFlowMlS = static_cast<float>(telJ.at("pump_flow_ml_s").num);
+            tel.beverageFlowGS = static_cast<float>(telJ.at("beverage_flow_g_s").num);
+            tel.weightG = static_cast<float>(telJ.at("weight_g").num);
+            tel.waterPumpedMl = static_cast<float>(telJ.at("water_pumped_ml").num);
+            tel.temperatureC = static_cast<float>(telJ.at("temperature_c").num);
+            tel.elapsedS = static_cast<float>(telJ.at("elapsed_s").num);
+            tel.prevPressureTargetBar = static_cast<float>(telJ.at("prev_pressure_target_bar").num);
+            tel.prevFlowTargetMlS = static_cast<float>(telJ.at("prev_flow_target_ml_s").num);
+            tel.prevYieldStopG = static_cast<float>(telJ.at("prev_yield_stop_g").num);
+            tel.targetYieldHintG = yHint;
+            tel.prevPumpMode = static_cast<PumpMode>(static_cast<int>(telJ.at("prev_pump_mode").num));
+
+            ControlCommand cmd{};
+            TEST_ASSERT_TRUE(actor.actSafe(tel, beanCtx.data(), beanCtx.size(), &sp, ws, cmd, 0.25f));
+
+            const auto &expObs = tk.at("obs").arr;
+            for (std::size_t i = 0; i < ws.obs.size(); ++i) {
+                const double d = std::fabs(static_cast<double>(ws.obs[i]) - expObs[i].num);
+                if (d > maxObsDiff) {
+                    maxObsDiff = d;
+                }
+                TEST_ASSERT_DOUBLE_WITHIN(1e-4, expObs[i].num, static_cast<double>(ws.obs[i]));
+            }
+
+            const auto &expRaw = tk.at("expected_raw_action").arr;
+            for (std::size_t a = 0; a < actor.actionDim(); ++a) {
+                const double d = std::fabs(static_cast<double>(ws.rawAction[a]) - expRaw[a].num);
+                if (d > maxActDiff) {
+                    maxActDiff = d;
+                }
+                TEST_ASSERT_DOUBLE_WITHIN(1e-4, expRaw[a].num, static_cast<double>(ws.rawAction[a]));
+            }
+
+            const auto &expCmd = tk.at("expected_command");
+            TEST_ASSERT_EQUAL_INT(static_cast<int>(expCmd.at("pump_target_mode").num),
+                                  static_cast<int>(cmd.pumpMode));
+            const double dp = std::fabs(static_cast<double>(cmd.pressureTargetBar) - expCmd.at("pressure_target_bar").num);
+            const double dq = std::fabs(static_cast<double>(cmd.flowTargetMlS) - expCmd.at("flow_target_ml_s").num);
+            const double dy = std::fabs(static_cast<double>(cmd.yieldStopG) - expCmd.at("yield_stop_g").num);
+            maxCmdDiff = std::max(maxCmdDiff, std::max(dp, std::max(dq, dy)));
+            TEST_ASSERT_DOUBLE_WITHIN(1e-4, expCmd.at("pressure_target_bar").num, static_cast<double>(cmd.pressureTargetBar));
+            TEST_ASSERT_DOUBLE_WITHIN(1e-4, expCmd.at("flow_target_ml_s").num, static_cast<double>(cmd.flowTargetMlS));
+            TEST_ASSERT_DOUBLE_WITHIN(1e-4, expCmd.at("yield_stop_g").num, static_cast<double>(cmd.yieldStopG));
+        }
+    }
+
+    // Native CPU latency benchmark over 200 sequential 4 Hz ticks (zero heap allocation per tick).
+    ws.resetHidden();
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 200; ++i) {
+        TEST_ASSERT_TRUE(actor.stepRaw(ws));
+    }
+    const auto t1 = std::chrono::steady_clock::now();
+    const double usPerTick =
+        std::chrono::duration<double, std::micro>(t1 - t0).count() / 200.0;
+    TEST_ASSERT_TRUE(usPerTick < 5000.0);
+    std::printf(
+        "  [Parity] v6_deepsets ACT1: ctx=%.3e obs=%.3e raw_act=%.3e cmd=%.3e | native_tick=%.1f us\n",
+        maxCtxDiff, maxObsDiff, maxActDiff, maxCmdDiff, usPerTick);
+}
+
+// ---------------------------------------------------------------------------
+// Test 4: Zero-Trust Binary Envelope, CRC32, Ed25519 Signature & Tamper Rejection
+// ---------------------------------------------------------------------------
+
+void test_zero_trust_binary_validation_and_ed25519_signing() {
+    std::vector<std::uint8_t> actorBin, h3Bin;
+    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, h3Bin));
+
+    std::uint8_t seed[ED25519_SEED_BYTES]{};
+    std::uint8_t wrongSeed[ED25519_SEED_BYTES]{};
+    for (std::size_t i = 0; i < ED25519_SEED_BYTES; ++i) {
+        seed[i] = static_cast<std::uint8_t>(0x11u + i);
+        wrongSeed[i] = static_cast<std::uint8_t>(0x99u - i);
+    }
+    std::uint8_t pubKey[ED25519_PUBLIC_KEY_BYTES]{};
+    std::uint8_t wrongPubKey[ED25519_PUBLIC_KEY_BYTES]{};
+    TEST_ASSERT_TRUE(ed25519DerivePublicKey(seed, pubKey));
+    TEST_ASSERT_TRUE(ed25519DerivePublicKey(wrongSeed, wrongPubKey));
+
+    const auto signedActor = signUnsignedBinary(actorBin, seed);
+    const auto signedH3 = signUnsignedBinary(h3Bin, seed);
+
+    NeubayActorRuntime actor;
+    PreferenceH3Encoder h3;
+
+    // 1. Valid Ed25519 signature succeeds.
+    TEST_ASSERT_TRUE(actor.loadFromBinary(signedActor.data(), signedActor.size(), pubKey, true));
+    TEST_ASSERT_TRUE(h3.loadFromBinary(signedH3.data(), signedH3.size(), pubKey, true));
+
+    // 2. Wrong public key rejected.
+    TEST_ASSERT_FALSE(actor.loadFromBinary(signedActor.data(), signedActor.size(), wrongPubKey, true));
+    TEST_ASSERT_FALSE(actor.isLoaded());
+    TEST_ASSERT_FALSE(h3.loadFromBinary(signedH3.data(), signedH3.size(), wrongPubKey, true));
+    TEST_ASSERT_FALSE(h3.isLoaded());
+
+    // 3. Unsigned rejected when signature is required.
+    TEST_ASSERT_FALSE(actor.loadFromBinary(actorBin.data(), actorBin.size(), pubKey, true));
+    TEST_ASSERT_FALSE(h3.loadFromBinary(h3Bin.data(), h3Bin.size(), pubKey, true));
+
+    // 4. 1-bit payload tamper rejected (CRC32 + Ed25519).
+    auto badPayload = signedActor;
+    badPayload[badPayload.size() / 2u] ^= 0x01u;
+    TEST_ASSERT_FALSE(actor.loadFromBinary(badPayload.data(), badPayload.size(), pubKey, true));
+
+    // 5. 1-bit signature tamper rejected.
+    auto badSig = signedActor;
+    badSig.back() ^= 0x80u;
+    TEST_ASSERT_FALSE(actor.loadFromBinary(badSig.data(), badSig.size(), pubKey, true));
+
+    // 6. Truncated and trailing-byte buffers rejected.
+    TEST_ASSERT_FALSE(actor.loadFromBinary(signedActor.data(), signedActor.size() - 8u, pubKey, true));
+    auto trailing = signedActor;
+    trailing.push_back(0x00u);
+    TEST_ASSERT_FALSE(actor.loadFromBinary(trailing.data(), trailing.size(), pubKey, true));
+
+    // 7. Wrong magic rejected (feeding H3 binary to Actor loader and vice versa).
+    TEST_ASSERT_FALSE(actor.loadFromBinary(h3Bin.data(), h3Bin.size()));
+    TEST_ASSERT_FALSE(h3.loadFromBinary(actorBin.data(), actorBin.size()));
+
+    // 8. Mutually exclusive history flags rejected.
+    auto badFlags = actorBin;
+    badFlags[8] |= static_cast<std::uint8_t>(ACTOR_FLAG_WINNER_SUMMARY); // collides with ACTOR_FLAG_DEEPSETS!
+    TEST_ASSERT_FALSE(actor.loadFromBinary(badFlags.data(), badFlags.size()));
+}
+
+// ---------------------------------------------------------------------------
+// Test 5: Safety Clamping, Style Corridors, Slew Limits & Non-Finite Rejection
+// ---------------------------------------------------------------------------
+
+void test_safety_clamping_slew_limits_and_nan_rejection() {
+    std::vector<std::uint8_t> actorBin, h3Bin;
+    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, h3Bin));
+
+    NeubayActorRuntime actor;
+    TEST_ASSERT_TRUE(actor.loadFromBinary(actorBin.data(), actorBin.size()));
+
+    const BrewStylePrior soup = BrewStylePrior::soup();
+    ControlCommand cmd{};
+    const float extremeHigh[4] = {10.0f, 10.0f, 10.0f, -10.0f}; // tries to force high pressure + pressure mode!
+    TEST_ASSERT_TRUE(actor.safetyConfig().decodeSafeDualAction(extremeHigh, 1.5f, 3.0f, 54.0f, &soup, cmd, 0.25f));
+    // Must obey SOUP Flow mode, pressure slew (+0.75 bar max from 1.5 -> 2.25 <= 3.5), flow slew (+1.0 mL/s -> 4.0).
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(PumpMode::FLOW), static_cast<int>(cmd.pumpMode));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 2.25f, cmd.pressureTargetBar);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 4.0f, cmd.flowTargetMlS);
+    TEST_ASSERT_TRUE(cmd.yieldStopG <= actor.safetyConfig().maxYieldStopG);
+
+    // Non-finite telemetry MUST be rejected cleanly without corrupting GRU hidden state.
+    NeubayActorWorkspace ws;
+    TEST_ASSERT_TRUE(actor.initWorkspace(ws));
+    std::vector<float> zeroCtx(actor.beanContextDim(), 0.0f);
+    LivePolicyTelemetry goodTel;
+    TEST_ASSERT_TRUE(actor.actSafe(goodTel, zeroCtx.data(), zeroCtx.size(), &soup, ws, cmd, 0.25f));
+    const std::vector<float> savedHidden = ws.hidden;
+
+    LivePolicyTelemetry nanTel = goodTel;
+    nanTel.pressureBar = std::numeric_limits<float>::quiet_NaN();
+    TEST_ASSERT_FALSE(actor.actSafe(nanTel, zeroCtx.data(), zeroCtx.size(), &soup, ws, cmd, 0.25f));
+    for (std::size_t i = 0; i < savedHidden.size(); ++i) {
+        TEST_ASSERT_EQUAL_FLOAT(savedHidden[i], ws.hidden[i]);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Test 6: Bundled Release Fallback & Zero-Trust LittleFS Override Resolution
+// ---------------------------------------------------------------------------
+
+void test_paired_loader_override_and_bundled_fallback() {
+    std::vector<std::uint8_t> actorBin, h3Bin;
+    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, h3Bin));
+
+    const NeubayModelSource emptySrc{nullptr, 0u};
+    const NeubayModelSource bundledActor{actorBin.data(), actorBin.size()};
+    const NeubayModelSource bundledH3{h3Bin.data(), h3Bin.size()};
+
+    NeubayActorRuntime actor;
+    PreferenceH3Encoder h3;
+    NeubayPairLoadResult res;
+
+    // 1. No LittleFS overrides -> loads cleanly from bundled firmware defaults.
+    TEST_ASSERT_TRUE(loadVerifiedNeubayPair(emptySrc, bundledActor, emptySrc, bundledH3, actor, h3, res));
+    TEST_ASSERT_TRUE(res.loaded);
+    TEST_ASSERT_FALSE(res.usedActorOverride);
+    TEST_ASSERT_FALSE(res.usedH3Override);
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(actorBin.size()),
+                             static_cast<std::uint32_t>(res.activeActorBytes));
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(h3Bin.size()),
+                             static_cast<std::uint32_t>(res.activeH3Bytes));
+
+    // 2. Valid LittleFS override takes precedence over bundled default.
+    TEST_ASSERT_TRUE(loadVerifiedNeubayPair(bundledActor, bundledActor, emptySrc, bundledH3, actor, h3, res));
+    TEST_ASSERT_TRUE(res.loaded);
+    TEST_ASSERT_TRUE(res.usedActorOverride);
+    TEST_ASSERT_FALSE(res.usedH3Override);
+
+    // 3. Corrupted LittleFS override is rejected and seamlessly falls back to bundled default.
+    std::vector<std::uint8_t> badActor = actorBin;
+    badActor[badActor.size() / 2] ^= 0x04u;
+    std::vector<std::uint8_t> badH3 = h3Bin;
+    badH3[badH3.size() / 2] ^= 0x08u;
+    const NeubayModelSource badActorSrc{badActor.data(), badActor.size()};
+    const NeubayModelSource badH3Src{badH3.data(), badH3.size()};
+
+    TEST_ASSERT_TRUE(loadVerifiedNeubayPair(badActorSrc, bundledActor, badH3Src, bundledH3, actor, h3, res));
+    TEST_ASSERT_TRUE(res.loaded);
+    TEST_ASSERT_FALSE(res.usedActorOverride);
+    TEST_ASSERT_FALSE(res.usedH3Override);
+
+    // 4. Both missing/corrupted -> fails cleanly (leaves runtimes unloaded for 3D static BO fallback).
+    TEST_ASSERT_FALSE(loadVerifiedNeubayPair(badActorSrc, emptySrc, badH3Src, emptySrc, actor, h3, res));
+    TEST_ASSERT_FALSE(res.loaded);
+    TEST_ASSERT_FALSE(actor.isLoaded());
+    TEST_ASSERT_FALSE(h3.isLoaded());
+}
+
+extern "C" {
+void setUp(void) {}
+void tearDown(void) {}
+}
+
+int main() {
+    UNITY_BEGIN();
+    RUN_TEST(test_feature_extraction_22d_matches_python_golden);
+    RUN_TEST(test_h3_production_binary_load_and_golden_scores);
+    RUN_TEST(test_v6_deepsets_production_actor_full_pipeline_parity);
+    RUN_TEST(test_zero_trust_binary_validation_and_ed25519_signing);
+    RUN_TEST(test_safety_clamping_slew_limits_and_nan_rejection);
+    RUN_TEST(test_paired_loader_override_and_bundled_fallback);
+    return UNITY_END();
+}
