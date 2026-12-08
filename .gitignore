@@ -12,6 +12,8 @@ src/version.h
 src/display/ui/default/lvgl/project.info
 # Generated web UI bundle embedded into firmware flash (scripts/embed_webui.py)
 src/display/webassets/
+# Generated NEUBAY RL model bundle embedded into N16R8 firmware flash (scripts/embed_rl_models.py)
+src/display/rlmodels/
 # Generated CA bundle (scripts/gen_ca_bundle.py from lib/OTA/certs/ca_roots.pem)
 lib/OTA/src/ca_bundle.c
 # Desktop simulator runtime data (settings/profiles/shots) and screenshots
