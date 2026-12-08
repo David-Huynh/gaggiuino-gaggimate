@@ -599,6 +599,12 @@ static bool rlParticipationEnabled(Controller *controller) {
                .acceptActionableRecommendations();
 }
 
+static bool rlTasteLearningEnabled(Controller *controller) {
+    return controller &&
+           AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), controller->getOptimizerTransport())
+               .acceptPreferenceFeedback();
+}
+
 // Read-only view of persisted state. It never authorizes applying a cached
 // recommendation; actionable recommendations still come through the transport.
 static void addRLRecipeState(JsonDocument &doc, Controller *controller) {
@@ -810,7 +816,7 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
     });
 
     pluginManager->on("rl:shot:complete", [this](Event const &event) {
-        if (!rlParticipationEnabled(controller)) {
+        if (!rlTasteLearningEnabled(controller)) {
             clearPendingPreferencePrompt();
             _queuedPreferencePrompts.clear();
             return;
@@ -1224,18 +1230,36 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
         broadcastJson(doc);
     });
     auto clearRLPromptsIfInactive = [this](Event const &) {
-        if (rlParticipationEnabled(controller)) {
+        const bool recActive = rlParticipationEnabled(controller);
+        const bool prefActive = rlTasteLearningEnabled(controller);
+        if (recActive && prefActive) {
             return;
         }
-        clearPendingPreferencePrompt();
-        clearPendingDoseConfirmation();
-        _queuedPreferencePrompts.clear();
-        _queuedDoseConfirmations.clear();
-        _pendRecJson = "";
-
-        JsonDocument doc;
-        doc["tp"] = "evt:rl:prompts-clear";
-        ws.textAll(doc.as<String>());
+        bool clearedAny = false;
+        if (!recActive) {
+            if (!_pendingDoseShotId.isEmpty() || !_queuedDoseConfirmations.empty() || !_pendRecJson.isEmpty()) {
+                clearedAny = true;
+            }
+            clearPendingDoseConfirmation();
+            _queuedDoseConfirmations.clear();
+            _pendRecJson = "";
+        }
+        if (!prefActive) {
+            if (!_pendingPreferenceShotId.isEmpty() || !_queuedPreferencePrompts.empty()) {
+                clearedAny = true;
+            }
+            clearPendingPreferencePrompt();
+            _queuedPreferencePrompts.clear();
+        }
+        if (!prefActive) {
+            JsonDocument doc;
+            doc["tp"] = "evt:rl:prompts-clear";
+            ws.textAll(doc.as<String>());
+        } else if (clearedAny) {
+            JsonDocument doc;
+            doc["tp"] = "evt:rl:recommendation-clear";
+            ws.textAll(doc.as<String>());
+        }
     };
     pluginManager->on("settings:changed", clearRLPromptsIfInactive);
     pluginManager->on("rl:settings:changed", clearRLPromptsIfInactive);
@@ -1969,11 +1993,13 @@ void WebUIPlugin::setupServer() {
                 // Replay pending RL prompts so a reloaded/reconnected client restores
                 // its reopen affordance (the WebUI dedupes/minimizes by id).
                 if (!rlParticipationEnabled(controller)) {
-                    clearPendingPreferencePrompt();
                     clearPendingDoseConfirmation();
-                    _queuedPreferencePrompts.clear();
                     _queuedDoseConfirmations.clear();
                     _pendRecJson = "";
+                }
+                if (!rlTasteLearningEnabled(controller)) {
+                    clearPendingPreferencePrompt();
+                    _queuedPreferencePrompts.clear();
                 }
                 if (!_pendingDoseShotId.isEmpty()) {
                     sendDoseConfirmationPrompt(client);
@@ -2344,7 +2370,7 @@ void WebUIPlugin::handleWebSocketData(AsyncWebSocket *server, AsyncWebSocketClie
                 pluginManager->trigger(event);
             }
         } else if (msgType == "req:rl:preference") {
-            if (rlParticipationEnabled(controller) && !_pendingPreferenceShotId.isEmpty()) {
+            if (rlTasteLearningEnabled(controller) && !_pendingPreferenceShotId.isEmpty()) {
                 const String installId = doc["install_id"].as<String>();
                 const String runId = doc["optimization_run_id"].as<String>();
                 const String newShotId = doc["new_shot_id"].as<String>();

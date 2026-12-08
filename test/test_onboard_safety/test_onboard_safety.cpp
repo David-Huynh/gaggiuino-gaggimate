@@ -252,26 +252,65 @@ static void test_router_onboard_and_offboard_isolation() {
     TEST_ASSERT_TRUE(offBoardRouter.acceptOptimizerStatus());
     TEST_ASSERT_TRUE(offBoardRouter.optimizationActive());
 
-    // 3. Dial-In OFF (paused or no bean selected) freezes outer CPBO (optimizationActive == false)
-    //    while keeping on-board provider available for Live Assist / shadow logging.
+    // 3. Live Assist (No Learning): Dial-In OFF, Live Assist ON, no bean selected ->
+    //    freezes CPBO and suppresses taste prompts (tasteLearningActive == false) while Live Assist stays available.
     cfg.providerMode = AutoTuning::ProviderMode::OnBoard;
     cfg.localOptimizationEnabled = false;
     cfg.optimizationPaused = true;
     cfg.beanContextSelected = false;
-    AutoTuning::Router assistOnlyRouter(cfg, &fakeTransport);
-    TEST_ASSERT_FALSE(assistOnlyRouter.optimizationActive());
-    TEST_ASSERT_FALSE(assistOnlyRouter.acceptActionableRecommendations());
+    cfg.liveAssistEnabled = true;
+    AutoTuning::Router liveNoLearningRouter(cfg, &fakeTransport);
+    TEST_ASSERT_FALSE(liveNoLearningRouter.optimizationActive());
+    TEST_ASSERT_FALSE(liveNoLearningRouter.acceptActionableRecommendations());
+    TEST_ASSERT_FALSE(liveNoLearningRouter.tasteLearningActive());
+    TEST_ASSERT_FALSE(liveNoLearningRouter.acceptPreferenceFeedback());
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-    TEST_ASSERT_TRUE(assistOnlyRouter.useOnBoardOptimizer());
+    TEST_ASSERT_TRUE(liveNoLearningRouter.useOnBoardOptimizer());
+    TEST_ASSERT_TRUE(liveNoLearningRouter.liveAssistOnlyActive());
 #else
-    TEST_ASSERT_FALSE(assistOnlyRouter.useOnBoardOptimizer());
+    TEST_ASSERT_FALSE(liveNoLearningRouter.useOnBoardOptimizer());
+    TEST_ASSERT_FALSE(liveNoLearningRouter.liveAssistOnlyActive());
+#endif
+
+    // 3b. Live Assist + Taste Learning: Dial-In OFF, Live Assist ON, bean selected ->
+    //     CPBO recommendations stay OFF (acceptActionableRecommendations == false),
+    //     while pairwise taste comparisons stay ON (acceptPreferenceFeedback == true) to update Actor H_bean!
+    cfg.beanContextSelected = true;
+    AutoTuning::Router liveTasteLearnRouter(cfg, &fakeTransport);
+    TEST_ASSERT_FALSE(liveTasteLearnRouter.optimizationActive());
+    TEST_ASSERT_FALSE(liveTasteLearnRouter.acceptActionableRecommendations());
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    TEST_ASSERT_TRUE(liveTasteLearnRouter.useOnBoardOptimizer());
+    TEST_ASSERT_TRUE(liveTasteLearnRouter.liveAssistOnlyActive());
+    TEST_ASSERT_TRUE(liveTasteLearnRouter.tasteLearningActive());
+    TEST_ASSERT_TRUE(liveTasteLearnRouter.acceptPreferenceFeedback());
+#else
+    TEST_ASSERT_FALSE(liveTasteLearnRouter.tasteLearningActive());
+    TEST_ASSERT_FALSE(liveTasteLearnRouter.acceptPreferenceFeedback());
+#endif
+
+    // 3c. Dial-In Only (CPBO-only): Dial-In ON, Live Assist OFF, bean selected ->
+    //     both optimizationActive and tasteLearningActive are ON, liveAssistOnlyActive is FALSE.
+    cfg.localOptimizationEnabled = true;
+    cfg.optimizationPaused = false;
+    cfg.liveAssistEnabled = false;
+    AutoTuning::Router dialInOnlyRouter(cfg, &fakeTransport);
+    TEST_ASSERT_FALSE(dialInOnlyRouter.liveAssistOnlyActive());
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    TEST_ASSERT_TRUE(dialInOnlyRouter.optimizationActive());
+    TEST_ASSERT_TRUE(dialInOnlyRouter.acceptActionableRecommendations());
+    TEST_ASSERT_TRUE(dialInOnlyRouter.tasteLearningActive());
+    TEST_ASSERT_TRUE(dialInOnlyRouter.acceptPreferenceFeedback());
 #endif
 
     // 4. Master Auto Tuning disabled turns off BOTH outer CPBO and on-board inner loop.
     cfg.autoTuningEnabled = false;
+    cfg.liveAssistEnabled = true;
     AutoTuning::Router disabledRouter(cfg, &fakeTransport);
     TEST_ASSERT_FALSE(disabledRouter.useOnBoardOptimizer());
     TEST_ASSERT_FALSE(disabledRouter.optimizationActive());
+    TEST_ASSERT_FALSE(disabledRouter.tasteLearningActive());
+    TEST_ASSERT_FALSE(disabledRouter.acceptPreferenceFeedback());
 
     // 5. OnBoardRuntimeTelemetry defaults: Live Assist OFF (shadowModeOnly=true), shadow logging ON.
     AutoTuning::OnBoardRuntimeTelemetry defaultTele;

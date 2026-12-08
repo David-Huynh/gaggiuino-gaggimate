@@ -40,6 +40,7 @@ struct OptimizerConfiguration {
     bool optimizationPaused = false;
     ProviderMode providerMode = ProviderMode::Disabled;
     bool beanContextSelected = false;
+    bool liveAssistEnabled = false;
 };
 
 bool validateRecipeDomain(RecipeDomain const &domain, std::string &reason);
@@ -67,11 +68,14 @@ class Router {
     bool enabled() const;
     bool providerAvailable() const;
     bool optimizationActive() const;
+    bool tasteLearningActive() const;
+    bool liveAssistOnlyActive() const;
     bool routeOffBoardTransport() const;
     bool useOnBoardOptimizer() const;
     bool acceptOffBoardStatus() const;
     bool acceptOptimizerStatus() const;
     bool acceptActionableRecommendations() const;
+    bool acceptPreferenceFeedback() const;
     bool acceptUserCommands() const;
     const char *providerStatus() const;
     const char *providerSummary() const;

@@ -935,7 +935,7 @@ bool LocalAutoTuningStorePlugin::prepareShotReprocess(const String &shotId) {
     const bool localDeliveryRequired = controller &&
         (controller->getSettings().isRLCommunityUploadEnabled() ||
          AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(),
-                           controller->getOptimizerTransport()).optimizationActive());
+                           controller->getOptimizerTransport()).tasteLearningActive());
     root["local_delivery_required"] = localDeliveryRequired;
     root["local_delivery_state"] = localDeliveryRequired ? "pending" : "not_required";
     root["local_next_retry_at"] = 0;

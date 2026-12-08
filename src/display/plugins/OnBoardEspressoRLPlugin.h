@@ -102,6 +102,7 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
         float shotTimeS = 0.0f;
         bool hasUsableDose = false;
         bool localOptimizationEnabled = true;
+        bool tasteLearningOnly = false;
         bool excludeFromOptimization = false;
         bool hydraulicOnly = false;
         std::vector<AutoTuning::ShotSample, PsramStlAllocator<AutoTuning::ShotSample>> samples;

@@ -409,6 +409,7 @@ struct OnBoardEspressoRLPlugin::Workspace {
     struct CpboPoint : EspressoRL::CpboObservedPoint {
         std::string shotId;
         AutoTuning::Timestamp timestamp = 0;
+        bool recipeConfirmedForCpbo = true;
     };
 
     OnBoardOpt::ControlMode controlMode = OnBoardOpt::ControlMode::NeubayRL2D;
@@ -575,10 +576,15 @@ void OnBoardEspressoRLPlugin::setup(Controller *ctrl, PluginManager *pm) {
             return;
         }
         if (pref->label == AutoTuning::PreferenceLabel::Abstain) {
-            WorkItem exploreWork;
-            exploreWork.kind = WorkKind::ProposeExploration;
-            exploreWork.explorationSourceShotId = pref->newShotId;
-            enqueueWork(std::move(exploreWork));
+            const bool cpboActive =
+                controller_ != nullptr &&
+                AutoTuning::Router(controller_->getSettings().getRLOptimizerConfiguration()).optimizationActive();
+            if (cpboActive) {
+                WorkItem exploreWork;
+                exploreWork.kind = WorkKind::ProposeExploration;
+                exploreWork.explorationSourceShotId = pref->newShotId;
+                enqueueWork(std::move(exploreWork));
+            }
             event.setInt("decision_persisted", 1);
             return;
         }
@@ -832,11 +838,20 @@ bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted cons
                             ? static_cast<std::uint8_t>(EspressoRL::PumpMode::FLOW)
                             : static_cast<std::uint8_t>(EspressoRL::PumpMode::PRESSURE);
 
+    std::string activeBeanId;
+    if (controller_ != nullptr) {
+        activeBeanId = controller_->getSettings().getRLBeanContextId().c_str();
+    }
+
     std::unique_lock<std::mutex> lock(workspaceMutex_, std::try_to_lock);
     if (lock.owns_lock() && workspace_->actor.isLoaded() && workspace_->h3.isLoaded()) {
         workspace_->activeStylePrior = stylePrior;
         workspace_->actorWs.resetHidden();
-        const EspressoRL::BeanPreferenceHistory hist = workspace_->buildBeanPreferenceHistory();
+        // Zero-trust bean scoping: when no bean is selected ("Live Assist — No Learning") or when the
+        // selected bean changed, pass empty preference history so prior-bean taste never leaks across bags.
+        const bool useBeanHistory = !activeBeanId.empty() && workspace_->activeBeanContextId == activeBeanId;
+        const EspressoRL::BeanPreferenceHistory hist =
+            useBeanHistory ? workspace_->buildBeanPreferenceHistory() : EspressoRL::BeanPreferenceHistory{};
         if (!workspace_->actor.buildRuntimeBeanContext(workspace_->h3, hist, liveDoseG_, liveTargetYieldG_, 0.0f,
                                                        &workspace_->activeStylePrior, workspace_->activeBeanContext)) {
             workspace_->activeBeanContext.clear();
@@ -1031,7 +1046,15 @@ AutoTuning::ShotSubmissionResult OnBoardEspressoRLPlugin::submitShot(AutoTuning:
     workShot->beverageOutG = shot.beverageOutG;
     workShot->shotTimeS = shot.shotTimeS;
     workShot->hasUsableDose = shot.hasUsableDose();
-    workShot->localOptimizationEnabled = shot.localOptimizationEnabled;
+    const bool cpboActive =
+        shot.localOptimizationEnabled ||
+        (controller_ != nullptr &&
+         AutoTuning::Router(controller_->getSettings().getRLOptimizerConfiguration()).optimizationActive());
+    const bool tasteOnlyActive =
+        !cpboActive && controller_ != nullptr &&
+        AutoTuning::Router(controller_->getSettings().getRLOptimizerConfiguration()).tasteLearningActive();
+    workShot->localOptimizationEnabled = cpboActive;
+    workShot->tasteLearningOnly = tasteOnlyActive;
     workShot->excludeFromOptimization = shot.excludeFromLocalOptimization || shot.utility;
     workShot->samples.assign(shot.samples.begin(), shot.samples.end());
 
@@ -1483,8 +1506,9 @@ bool OnBoardEspressoRLPlugin::proposeExplorationFallback(const std::string &sour
         if (!workspace_->hasBestPoint || workspace_->bestPointIndex >= workspace_->points.size()) {
             return false;
         }
-        snap->mode = modelsLoaded_.load(std::memory_order_acquire) ? workspace_->controlMode
-                                                                   : OnBoardOpt::ControlMode::StaticProfile3D;
+        const bool liveAssistReady =
+            modelsLoaded_.load(std::memory_order_acquire) && !shadowModeOnly_.load(std::memory_order_acquire);
+        snap->mode = liveAssistReady ? workspace_->controlMode : OnBoardOpt::ControlMode::StaticProfile3D;
         snap->anchorPt = workspace_->points[workspace_->bestPointIndex];
         snap->stylePrior = deriveStylePriorFromProfile(selProf, static_cast<float>(snap->anchorPt.doseG));
         snap->runId = workspace_->optimizationRunId;
@@ -2350,10 +2374,13 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
     auto prefReq = makePsramUnique<AutoTuning::PreferenceRequest>();
     bool hasPrefReq = false;
     std::unique_ptr<AutoTuning::Recommendation, PsramDeleter<AutoTuning::Recommendation>> initialProbeRec;
+    // When Live Assist is OFF (or models are unavailable), automatically use 3D [grind, dose, yield]
+    // static-profile CPBO so yield is never locked while the Actor isn't controlling the pump.
+    const bool liveAssistReady =
+        modelsLoaded_.load(std::memory_order_acquire) && !shadowModeOnly_.load(std::memory_order_acquire);
     const OnBoardOpt::ControlMode effectiveMode =
-        modelsLoaded_.load(std::memory_order_acquire)
-            ? OnBoardOpt::controlModeFromByte(controlMode_.load(std::memory_order_acquire))
-            : OnBoardOpt::ControlMode::StaticProfile3D;
+        liveAssistReady ? OnBoardOpt::controlModeFromByte(controlMode_.load(std::memory_order_acquire))
+                        : OnBoardOpt::ControlMode::StaticProfile3D;
 
     EspressoRL::BrewStylePrior activeStyle = EspressoRL::BrewStylePrior::openAdaptive();
     if (auto *pm = controller_->getProfileManager()) {
@@ -2392,11 +2419,12 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
         const AutoTuning::Timestamp prevLastShotAt = workspace_->lastShotAt;
-        if (shot.localOptimizationEnabled) {
+        const bool ingestEnabled = shot.localOptimizationEnabled || shot.tasteLearningOnly;
+        if (ingestEnabled) {
             if (workspace_->activeContextKey != shot.contextKey) {
                 workspace_->resetContext(shot.contextKey, shot.beanContextId, shot.grinderContextId, shot.profileId,
                                          shot.profileLabel, shot.rawProfileHash, shot.tasteGoal, effectiveMode);
-            } else if (workspace_->controlMode != effectiveMode) {
+            } else if (shot.localOptimizationEnabled && workspace_->controlMode != effectiveMode) {
                 workspace_->resetCpboRunOnly(effectiveMode);
             }
 
@@ -2410,17 +2438,25 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
         workspace_->lastShotHydraulicGrindSteps = shot.hydraulicGrindSteps;
         workspace_->lastShotDoseG = shot.doseG;
 
-        if (shot.localOptimizationEnabled && !shot.excludeFromOptimization && shot.hasUsableDose &&
-            workspace_->findPointByShotId(shot.shotId) < 0) {
+        const bool canIngestPoint =
+            !shot.excludeFromOptimization && workspace_->findPointByShotId(shot.shotId) < 0 &&
+            (shot.localOptimizationEnabled ? shot.hasUsableDose
+                                           : (shot.tasteLearningOnly && hasRewardFeat && shot.doseG > 1.0f));
+        if (canIngestPoint) {
             const AutoTuning::RecipeDomain domain = controller_->getSettings().getRLRecipeDomain();
             auto pt = makePsramUnique<Workspace::CpboPoint>();
+            const double safeTargetYield =
+                (std::isfinite(shot.targetYieldG) && shot.targetYieldG > 1.0)
+                    ? shot.targetYieldG
+                    : std::max(15.0, static_cast<double>(shot.beverageOutG > 1.0f ? shot.beverageOutG : 36.0f));
             const bool pointBuilt =
                 pt && EspressoRL::buildCpboObservedPoint(effectiveMode, toCoreDomain(domain), shot.relativeGrindSteps,
-                                                         shot.higherIsCoarser, shot.doseG, shot.targetYieldG,
+                                                         shot.higherIsCoarser, shot.doseG, safeTargetYield,
                                                          shot.beverageOutG, *pt);
             if (pointBuilt) {
                 pt->shotId = shot.shotId;
                 pt->timestamp = shot.timestamp;
+                pt->recipeConfirmedForCpbo = shot.localOptimizationEnabled && shot.hasUsableDose;
                 pt->hasObservedConductance = (obsConductance > 0.02 && obsConductance <= 10.0);
                 pt->observedConductance = pt->hasObservedConductance ? obsConductance : 0.0;
                 pt->hasRewardFeatures = hasRewardFeat;
@@ -2451,63 +2487,67 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
                     workspace_->hasBestPoint = true;
                     workspace_->trustRegion.center.assign(pt->normX.begin(), pt->normX.end());
 
-                    auto probeIn = makePsramUnique<EspressoRL::InitialCpboExplorationInput>();
-                    auto probeOut = makePsramUnique<EspressoRL::InitialCpboExplorationResult>();
-                    if (probeIn && probeOut) {
-                        probeIn->mode = effectiveMode;
-                        probeIn->domain = toCoreDomain(domain);
-                        probeIn->baselinePoint = static_cast<const EspressoRL::CpboObservedPoint &>(*pt);
-                        probeIn->higherIsCoarser = shot.higherIsCoarser;
-                        probeIn->stylePrior = &activeStyle;
+                    // Only emit a Shot-1 grind/dose exploration recommendation when Dial-In (CPBO) is ON.
+                    // In Live Assist + Taste Learning (Dial-In OFF), record Shot 1 cleanly with zero grind suggestions.
+                    if (shot.localOptimizationEnabled) {
+                        auto probeIn = makePsramUnique<EspressoRL::InitialCpboExplorationInput>();
+                        auto probeOut = makePsramUnique<EspressoRL::InitialCpboExplorationResult>();
+                        if (probeIn && probeOut) {
+                            probeIn->mode = effectiveMode;
+                            probeIn->domain = toCoreDomain(domain);
+                            probeIn->baselinePoint = static_cast<const EspressoRL::CpboObservedPoint &>(*pt);
+                            probeIn->higherIsCoarser = shot.higherIsCoarser;
+                            probeIn->stylePrior = &activeStyle;
 
-                        if (EspressoRL::proposeInitialCpboExploration(*probeIn, *probeOut) && probeOut->valid) {
-                            AutoTuning::RecommendationTargets targetCheck;
-                            targetCheck.nextDoseG = static_cast<float>(probeOut->nextDoseG);
-                            targetCheck.targetYieldG = static_cast<float>(probeOut->nextYieldG);
-                            targetCheck.targetRatio =
-                                static_cast<float>(probeOut->nextYieldG / std::max(probeOut->nextDoseG, 0.1));
-                            targetCheck.grindDeltaStepsFromCurrent =
-                                static_cast<float>(probeOut->nextGrindDeltaFromBaseline);
-                            std::string rejectReason;
-                            if (AutoTuning::validateRecommendationTargets(targetCheck, domain, rejectReason)) {
-                                const AutoTuning::Timestamp nowSec =
-                                    std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
-                                auto rec = makePsramUnique<AutoTuning::Recommendation>();
-                                if (rec) {
-                                    rec->recommendationId = makeRecommendationId();
-                                    rec->sourceShotId = shot.shotId;
-                                    rec->installId = "on_board_esp32s3";
-                                    rec->machineId = shot.machineId.empty() ? machineId() : shot.machineId;
-                                    rec->beanContextId = shot.beanContextId;
-                                    rec->grinderContextId = shot.grinderContextId;
-                                    rec->profileId = shot.profileId;
-                                    rec->rawProfileHash = shot.rawProfileHash;
-                                    rec->tasteGoal = shot.tasteGoal;
-                                    rec->createdAt = nowSec;
-                                    rec->updatedAt = nowSec;
-                                    rec->mode = AutoTuning::RecommendationMode::CpboBestIncumbent;
-                                    rec->status = AutoTuning::RecommendationStatus::Pending;
-                                    rec->reason = std::string("on_board_") + OnBoardOpt::controlModeKey(effectiveMode) +
-                                                  (probeOut->usedHydraulicPrior ? "_hydraulic_initial_probe"
-                                                                                : "_initial_probe");
-                                    rec->optimizationRunId = workspace_->optimizationRunId;
-                                    rec->comparisonAnchorShotId = shot.shotId;
-                                    rec->comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
-                                    rec->preferenceFeedbackRequired = true;
-                                    rec->grindDeltaStepsFromCurrent = targetCheck.grindDeltaStepsFromCurrent;
-                                    rec->projectedRelativeStepFromReference =
-                                        static_cast<float>(probeOut->nextGrindRel);
-                                    rec->nextDoseG = targetCheck.nextDoseG;
-                                    rec->targetYieldG = targetCheck.targetYieldG;
-                                    rec->targetRatio = targetCheck.targetRatio;
-                                    rec->confidence = static_cast<float>(probeOut->confidence);
-                                    populateRecommendationGrinderMetadata(controller_, *rec);
+                            if (EspressoRL::proposeInitialCpboExploration(*probeIn, *probeOut) && probeOut->valid) {
+                                AutoTuning::RecommendationTargets targetCheck;
+                                targetCheck.nextDoseG = static_cast<float>(probeOut->nextDoseG);
+                                targetCheck.targetYieldG = static_cast<float>(probeOut->nextYieldG);
+                                targetCheck.targetRatio =
+                                    static_cast<float>(probeOut->nextYieldG / std::max(probeOut->nextDoseG, 0.1));
+                                targetCheck.grindDeltaStepsFromCurrent =
+                                    static_cast<float>(probeOut->nextGrindDeltaFromBaseline);
+                                std::string rejectReason;
+                                if (AutoTuning::validateRecommendationTargets(targetCheck, domain, rejectReason)) {
+                                    const AutoTuning::Timestamp nowSec =
+                                        std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
+                                    auto rec = makePsramUnique<AutoTuning::Recommendation>();
+                                    if (rec) {
+                                        rec->recommendationId = makeRecommendationId();
+                                        rec->sourceShotId = shot.shotId;
+                                        rec->installId = "on_board_esp32s3";
+                                        rec->machineId = shot.machineId.empty() ? machineId() : shot.machineId;
+                                        rec->beanContextId = shot.beanContextId;
+                                        rec->grinderContextId = shot.grinderContextId;
+                                        rec->profileId = shot.profileId;
+                                        rec->rawProfileHash = shot.rawProfileHash;
+                                        rec->tasteGoal = shot.tasteGoal;
+                                        rec->createdAt = nowSec;
+                                        rec->updatedAt = nowSec;
+                                        rec->mode = AutoTuning::RecommendationMode::CpboBestIncumbent;
+                                        rec->status = AutoTuning::RecommendationStatus::Pending;
+                                        rec->reason = std::string("on_board_") + OnBoardOpt::controlModeKey(effectiveMode) +
+                                                      (probeOut->usedHydraulicPrior ? "_hydraulic_initial_probe"
+                                                                                    : "_initial_probe");
+                                        rec->optimizationRunId = workspace_->optimizationRunId;
+                                        rec->comparisonAnchorShotId = shot.shotId;
+                                        rec->comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
+                                        rec->preferenceFeedbackRequired = true;
+                                        rec->grindDeltaStepsFromCurrent = targetCheck.grindDeltaStepsFromCurrent;
+                                        rec->projectedRelativeStepFromReference =
+                                            static_cast<float>(probeOut->nextGrindRel);
+                                        rec->nextDoseG = targetCheck.nextDoseG;
+                                        rec->targetYieldG = targetCheck.targetYieldG;
+                                        rec->targetRatio = targetCheck.targetRatio;
+                                        rec->confidence = static_cast<float>(probeOut->confidence);
+                                        populateRecommendationGrinderMetadata(controller_, *rec);
 
-                                    workspace_->latestRecommendation = *rec;
-                                    workspace_->hasLatestRecommendation = true;
-                                    workspace_->lastRecommendationId = rec->recommendationId;
-                                    workspace_->lastRecommendationAt = nowSec;
-                                    initialProbeRec = std::move(rec);
+                                        workspace_->latestRecommendation = *rec;
+                                        workspace_->hasLatestRecommendation = true;
+                                        workspace_->lastRecommendationId = rec->recommendationId;
+                                        workspace_->lastRecommendationAt = nowSec;
+                                        initialProbeRec = std::move(rec);
+                                    }
                                 }
                             }
                         }
@@ -2627,8 +2667,9 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
             ESP_LOGW(LOG_TAG, "Skipping preference comparison: shot not found in active on-board run");
             return;
         }
-        snap->mode = modelsLoaded_.load(std::memory_order_acquire) ? workspace_->controlMode
-                                                                   : OnBoardOpt::ControlMode::StaticProfile3D;
+        const bool liveAssistReady =
+            modelsLoaded_.load(std::memory_order_acquire) && !shadowModeOnly_.load(std::memory_order_acquire);
+        snap->mode = liveAssistReady ? workspace_->controlMode : OnBoardOpt::ControlMode::StaticProfile3D;
         const EspressoRL::PreferenceLabel lbl = mapPreferenceLabel(feedback.label);
         if (workspace_->comparisons.size() >= MAX_CPBO_COMPARISONS) {
             workspace_->comparisons.erase(workspace_->comparisons.begin());
@@ -2699,10 +2740,41 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
         }
     }
 
+    // Live Assist + Taste Learning (Dial-In OFF): we have already recorded the comparison for the Actor's
+    // per-bean taste history (H_bean) and persisted V4 state; skip outer-loop CPBO & grind/dose suggestions!
+    const bool cpboActive =
+        AutoTuning::Router(controller_->getSettings().getRLOptimizerConfiguration()).optimizationActive();
+    if (!cpboActive) {
+        ESP_LOGI(LOG_TAG, "Recorded taste comparison for on-board Actor H_bean (%u pairs; Dial-In off, skipping CPBO)",
+                 static_cast<unsigned>(snap->compsCopy.size()));
+        publishStatusEvent();
+        return;
+    }
+
+    // Zero-trust recipe boundary: only include shots whose manual grind/dose were confirmed for CPBO.
     std::vector<EspressoRL::CpboObservedPoint> obsPoints;
+    std::vector<int> oldToNew(snap->pointsCopy.size(), -1);
     obsPoints.reserve(snap->pointsCopy.size());
-    for (const auto &pt : snap->pointsCopy) {
-        obsPoints.push_back(static_cast<const EspressoRL::CpboObservedPoint &>(pt));
+    for (std::size_t i = 0; i < snap->pointsCopy.size(); ++i) {
+        if (snap->pointsCopy[i].recipeConfirmedForCpbo) {
+            oldToNew[i] = static_cast<int>(obsPoints.size());
+            obsPoints.push_back(static_cast<const EspressoRL::CpboObservedPoint &>(snap->pointsCopy[i]));
+        }
+    }
+    std::vector<EspressoRL::ComparisonPair> cpboComps;
+    cpboComps.reserve(snap->compsCopy.size());
+    for (const auto &c : snap->compsCopy) {
+        if (c.newIdx < oldToNew.size() && c.anchorIdx < oldToNew.size() && oldToNew[c.newIdx] >= 0 &&
+            oldToNew[c.anchorIdx] >= 0 && oldToNew[c.newIdx] != oldToNew[c.anchorIdx]) {
+            cpboComps.push_back({static_cast<std::size_t>(oldToNew[c.newIdx]),
+                                 static_cast<std::size_t>(oldToNew[c.anchorIdx]), c.label});
+        }
+    }
+    const int mappedAnchor = (snap->anchorIdx < oldToNew.size()) ? oldToNew[snap->anchorIdx] : -1;
+    if (obsPoints.size() < 2u || cpboComps.empty() || mappedAnchor < 0) {
+        proposeExplorationFallback(snap->sourceShotId, "_initial_confirmed_probe", false);
+        publishStatusEvent();
+        return;
     }
 
     YieldContext yCtx;
@@ -2721,9 +2793,9 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
     stepIn->higherIsCoarser = snap->higherIsCoarser;
     stepIn->points = obsPoints.data();
     stepIn->pointCount = obsPoints.size();
-    stepIn->comparisons = snap->compsCopy.data();
-    stepIn->comparisonCount = snap->compsCopy.size();
-    stepIn->anchorIndex = snap->anchorIdx;
+    stepIn->comparisons = cpboComps.data();
+    stepIn->comparisonCount = cpboComps.size();
+    stepIn->anchorIndex = static_cast<std::size_t>(mappedAnchor);
     stepIn->trustRegion = snap->trState;
     stepIn->gpConfig.maxOuterIters = 35;
     stepIn->mesConfig.posteriorMaxFunctionSamples = 256;
@@ -2872,9 +2944,21 @@ void OnBoardEspressoRLPlugin::publishStatusEvent() {
         ev.setString("optimizer_profile_id", workspace_->activeProfileId.c_str());
         ev.setString("optimizer_profile_label", workspace_->activeProfileLabel.c_str());
         ev.setString("optimizer_configured_mode", OnBoardOpt::controlModeKey(workspace_->controlMode));
+        const AutoTuning::Router statusRouter =
+            (controller_ != nullptr)
+                ? AutoTuning::Router(controller_->getSettings().getRLOptimizerConfiguration())
+                : AutoTuning::Router(AutoTuning::OptimizerConfiguration{});
+        const bool cpboOn = statusRouter.optimizationActive();
+        const bool tasteLearnOnly = statusRouter.liveAssistOnlyActive() && statusRouter.tasteLearningActive();
+        const bool liveNoLearning = statusRouter.liveAssistOnlyActive() && !statusRouter.tasteLearningActive();
+
         ev.setString("optimizer_effective_mode",
-                     !modelsReady ? "on_board_static_bo_fallback"
-                                  : (shadow ? "on_board_neubay_shadow" : "on_board_neubay_live"));
+                     !modelsReady
+                         ? "on_board_static_bo_fallback"
+                         : (!shadow ? (cpboOn ? "on_board_neubay_live"
+                                              : (tasteLearnOnly ? "on_board_live_taste_learning"
+                                                                : "on_board_live_no_learning"))
+                                    : (cpboOn ? "on_board_dial_in_only_3d" : "on_board_neubay_shadow")));
         ev.setString("optimizer_fallback_reason",
                      !modelsReady ? "models_not_loaded"
                                   : (workspace_->lastCpboCancelled ? "aborted_for_brew" : ""));
@@ -2894,13 +2978,19 @@ void OnBoardEspressoRLPlugin::publishStatusEvent() {
         ev.setString("cpbo_last_transition_action", trustActionName(workspace_->trustRegion.lastAction));
         ev.setInt("local_shot_count", workspace_->localShotCount);
         ev.setString("runtime_health_status", "healthy");
-        ev.setString("runtime_health_summary",
-                     !modelsReady
-                         ? "On-board ESP32-S3 CPBO ready (install /rll/actor.bin + /rll/h3.bin for Live RL)"
-                         : (!shadow
-                                ? "On-board ESP32-S3 NEUBAY Live RL active"
-                                : (shadowLogging ? "On-board ESP32-S3 NEUBAY ready (Live RL off, shadow logging on)"
-                                                 : "On-board ESP32-S3 NEUBAY ready (Live RL off)")));
+        ev.setString(
+            "runtime_health_summary",
+            !modelsReady
+                ? "On-board Dial-In Only (3D static profile fallback)"
+                : (!shadow ? (cpboOn ? "Full Auto-Tuning active (2D Dial-In + Live Assist)"
+                                     : (tasteLearnOnly
+                                            ? "Live Assist + Taste Learning active (manual grind/dose)"
+                                            : (liveNoLearning
+                                                   ? "Live Assist (No Learning — select a bean to learn taste)"
+                                                   : "Live Assist active")))
+                           : (cpboOn ? "Dial-In Only active (3D grind/dose/yield; Live Assist off)"
+                                     : (shadowLogging ? "On-board ready (Live Assist off, shadow logging on)"
+                                                      : "On-board ready (Dial-In and Live Assist off)"))));
         ev.setString("runtime_health_storage_backend", persisted ? "littlefs_psram" : "esp32s3_psram");
         ev.setInt("runtime_health_storage_available", persisted ? 1 : 0);
         ev.setInt("onboard_present", 1);

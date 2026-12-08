@@ -1109,10 +1109,14 @@ export function AutoTuning() {
           <div className='space-y-3'>
             <p className='text-sm opacity-80'>
               {dialInOn
-                ? 'Active: asks post-shot taste comparisons and proposes next-shot recipe changes.'
-                : activeBean
-                  ? 'Off: current grind, dose, yield, and active profile warp stay static with no taste prompts.'
-                  : 'Select a bean below to enable between-shot Dial-In.'}
+                ? liveAssistOn
+                  ? 'Active (Full Auto-Tuning): asks post-shot taste comparisons and tunes grind and dose (2D) while Live Assist adapts pressure, flow, and yield.'
+                  : 'Active (Dial-In Only): asks post-shot taste comparisons and tunes grind, dose, and yield (3D) on your static profile.'
+                : liveAssistOn && activeBean
+                  ? 'Off (manual grind & dose): Live Assist still asks lightweight taste comparisons to learn your taste for this bean with no grind/dose suggestions.'
+                  : activeBean
+                    ? 'Off: grind, dose, and yield stay manual with no taste prompts.'
+                    : 'Select a bean below to enable Dial-In or per-bean taste learning.'}
             </p>
             <div className='flex flex-wrap items-center gap-2'>
               <button
@@ -1179,7 +1183,11 @@ export function AutoTuning() {
             <div className='space-y-2 text-sm opacity-80'>
               <p>
                 {liveAssistOn
-                  ? 'On: runs the on-board 4 Hz policy within safe pressure/flow envelopes (full-envelope on [RL] Adaptive Espresso, corridor-bounded on standard profiles, 500 ms deadman lease).'
+                  ? dialInOn
+                    ? 'On (Full Auto-Tuning): runs the 4 Hz policy within safe pressure/flow envelopes (full-envelope on [RL] Adaptive Espresso, corridor-bounded on standard profiles, 500 ms deadman lease).'
+                    : activeBean
+                      ? 'On (Taste Learning Only): runs the 4 Hz policy and personalizes to your bean from post-shot comparisons while you dial grind and dose manually.'
+                      : 'On (No Learning): runs the 4 Hz policy with zero post-shot prompts. Select a bean below to enable per-bean taste learning.'
                   : shadowLoggingOn
                     ? 'Off: pump follows your profile untouched. Shadow logging is on in the background (configurable in Advanced).'
                     : 'Off: pump follows your profile untouched (4 Hz controller idle).'}

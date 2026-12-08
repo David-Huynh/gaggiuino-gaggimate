@@ -312,6 +312,14 @@ bool Router::optimizationActive() const {
            configuration.beanContextSelected;
 }
 
+bool Router::liveAssistOnlyActive() const {
+    return useOnBoardOptimizer() && configuration.liveAssistEnabled && !optimizationActive();
+}
+
+bool Router::tasteLearningActive() const {
+    return optimizationActive() || (liveAssistOnlyActive() && configuration.beanContextSelected);
+}
+
 bool Router::routeOffBoardTransport() const { return enabled() && provider().usesOffBoardTransport(transport); }
 
 bool Router::useOnBoardOptimizer() const {
@@ -323,6 +331,8 @@ bool Router::acceptOffBoardStatus() const { return routeOffBoardTransport(); }
 bool Router::acceptOptimizerStatus() const { return routeOffBoardTransport() || useOnBoardOptimizer(); }
 
 bool Router::acceptActionableRecommendations() const { return optimizationActive(); }
+
+bool Router::acceptPreferenceFeedback() const { return tasteLearningActive(); }
 
 bool Router::acceptUserCommands() const { return enabled(); }
 

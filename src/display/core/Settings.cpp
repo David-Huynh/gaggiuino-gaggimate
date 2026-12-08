@@ -656,6 +656,11 @@ AutoTuning::OptimizerConfiguration Settings::getRLOptimizerConfiguration() const
     configuration.providerMode =
         AutoTuning::providerModeFromKey(getRLAutoTuningProviderMode().c_str()).value_or(AutoTuning::ProviderMode::Disabled);
     configuration.beanContextSelected = !getRLBeanContextId().isEmpty();
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    configuration.liveAssistEnabled = !isRLOnBoardShadowOnly();
+#else
+    configuration.liveAssistEnabled = false;
+#endif
     return configuration;
 }
 

@@ -130,7 +130,7 @@ void AutoTuningPreferencePlugin::setup(Controller *ctrl, PluginManager *pm) {
     });
 
     pm->on("rl:shot:complete", [this](Event const &event) {
-        if (!autoTuningEnabled() || event.getInt("preference_feedback_required") <= 0) {
+        if (!preferenceLearningEnabled() || event.getInt("preference_feedback_required") <= 0) {
             return;
         }
         const String shotId = event.getString("shot_id");
@@ -292,31 +292,35 @@ bool AutoTuningPreferencePlugin::activatePreferencePrompt(Event const &event) {
 }
 
 void AutoTuningPreferencePlugin::showNextPendingOverlay() {
-    if (!autoTuningEnabled() || overlayMode != AutoTuningOverlayMode::NONE) {
+    if ((!autoTuningEnabled() && !preferenceLearningEnabled()) || overlayMode != AutoTuningOverlayMode::NONE) {
         return;
     }
-    if (!pendingDoseShotId.isEmpty()) {
-        showDoseConfirmationOverlay();
-        return;
-    }
-    while (!pendingDosePrompts.empty()) {
-        Event event = pendingDosePrompts.front();
-        pendingDosePrompts.pop_front();
-        if (activateDosePrompt(event)) {
+    if (autoTuningEnabled()) {
+        if (!pendingDoseShotId.isEmpty()) {
             showDoseConfirmationOverlay();
             return;
         }
+        while (!pendingDosePrompts.empty()) {
+            Event event = pendingDosePrompts.front();
+            pendingDosePrompts.pop_front();
+            if (activateDosePrompt(event)) {
+                showDoseConfirmationOverlay();
+                return;
+            }
+        }
     }
-    if (!pendingShotId.isEmpty()) {
-        showPreferenceOverlay();
-        return;
-    }
-    while (!pendingPreferencePrompts.empty()) {
-        Event event = pendingPreferencePrompts.front();
-        pendingPreferencePrompts.pop_front();
-        if (activatePreferencePrompt(event)) {
+    if (preferenceLearningEnabled()) {
+        if (!pendingShotId.isEmpty()) {
             showPreferenceOverlay();
             return;
+        }
+        while (!pendingPreferencePrompts.empty()) {
+            Event event = pendingPreferencePrompts.front();
+            pendingPreferencePrompts.pop_front();
+            if (activatePreferencePrompt(event)) {
+                showPreferenceOverlay();
+                return;
+            }
         }
     }
     if (shouldPromptRecommendation()) {
@@ -351,6 +355,12 @@ bool AutoTuningPreferencePlugin::autoTuningEnabled() const {
     return controller &&
            AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), controller->getOptimizerTransport())
                .acceptActionableRecommendations();
+}
+
+bool AutoTuningPreferencePlugin::preferenceLearningEnabled() const {
+    return controller &&
+           AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), controller->getOptimizerTransport())
+               .acceptPreferenceFeedback();
 }
 
 bool AutoTuningPreferencePlugin::shouldPromptRecommendation() const {

@@ -32,6 +32,7 @@ class AutoTuningPreferencePlugin : public Plugin {
     bool activatePreferencePrompt(Event const &event);
     void showNextPendingOverlay();
     bool autoTuningEnabled() const;
+    bool preferenceLearningEnabled() const;
     bool shouldPromptRecommendation() const;
     void clearOverlay(bool clearShotContext);
 

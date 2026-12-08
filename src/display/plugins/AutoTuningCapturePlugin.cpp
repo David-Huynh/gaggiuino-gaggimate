@@ -114,8 +114,13 @@ void AutoTuningCapturePlugin::setup(Controller *ctrl, PluginManager *pm) {
         if (shouldCaptureShot() && event.getInt("utility") == 0) {
             resetShotCapture();
             shotOptimizerDeliveryRequired = optimizerDeliveryRequired();
+            shotCpboOptimizationActive =
+                controller &&
+                AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(),
+                                   controller->getOptimizerTransport())
+                    .optimizationActive();
             shotCommunityUploadRequired = controller->getSettings().isRLCommunityUploadEnabled();
-            if (shotOptimizerDeliveryRequired && hasRecommendation) {
+            if (shotCpboOptimizationActive && hasRecommendation) {
                 shotHasRecommendation = true;
                 shotRecommendation = latestRecommendation;
             }
@@ -210,6 +215,7 @@ void AutoTuningCapturePlugin::resetShotCapture() {
     shotMeasuredDoseAvailable = false;
     shotMeasuredDoseG = 0.0f;
     shotOptimizerDeliveryRequired = false;
+    shotCpboOptimizationActive = false;
     shotCommunityUploadRequired = false;
     shotHasRecommendation = false;
     shotRecommendation = AutoTuning::RecommendationReference{};
@@ -510,7 +516,7 @@ void AutoTuningCapturePlugin::publishShotProfile() {
     shot.shotId = shotId.c_str();
     shot.machineId = machineId().c_str();
     shot.timestamp = shotStartedAt;
-    shot.localOptimizationEnabled = shotOptimizerDeliveryRequired;
+    shot.localOptimizationEnabled = shotCpboOptimizationActive;
     // Enabling mid-shot cannot opt an earlier sample stream in, while disabling
     // remains an immediate consent veto before anything is queued.
     shot.communityUploadEnabled =
@@ -570,7 +576,7 @@ void AutoTuningCapturePlugin::publishShotProfile() {
     }
 
     const bool localDeliveryRequired = shotOptimizerDeliveryRequired;
-    const bool doseConfirmationRequired = localDeliveryRequired && brew.finished;
+    const bool doseConfirmationRequired = shotCpboOptimizationActive && brew.finished;
     AutoTuning::ShotCompletion completion;
     completion.shotId = shot.shotId;
     completion.recommendation = shotRecommendation;
@@ -681,7 +687,8 @@ bool AutoTuningCapturePlugin::optimizerDeliveryRequired() const {
     if (!controller)
         return false;
     Settings const &settings = controller->getSettings();
-    return AutoTuning::Router(settings.getRLOptimizerConfiguration(), controller->getOptimizerTransport()).optimizationActive();
+    return AutoTuning::Router(settings.getRLOptimizerConfiguration(), controller->getOptimizerTransport())
+        .tasteLearningActive();
 }
 
 String AutoTuningCapturePlugin::machineTopicId() const {

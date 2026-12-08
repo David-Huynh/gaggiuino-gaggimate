@@ -76,6 +76,7 @@ class AutoTuningCapturePlugin : public Plugin {
     AutoTuning::RecommendationReference latestRecommendation;
 
     bool shotOptimizerDeliveryRequired = false;
+    bool shotCpboOptimizationActive = false;
     bool shotCommunityUploadRequired = false;
     bool shotHasRecommendation = false;
     AutoTuning::RecommendationReference shotRecommendation;
