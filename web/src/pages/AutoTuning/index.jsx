@@ -38,11 +38,11 @@ const TASTE_GOAL_ATTRIBUTES = new Set(
   TASTE_TAG_GROUPS.flatMap(group => group.tags.map(tag => tag.value)),
 );
 const DEFAULT_RECIPE_DOMAIN = {
-  grindRadiusSteps: 10,
-  doseMinG: 6,
-  doseMaxG: 30,
-  targetOutputMinG: 5,
-  targetOutputMaxG: 250,
+  grindRadiusSteps: 25,
+  doseMinG: 16,
+  doseMaxG: 20,
+  targetOutputMinG: 15,
+  targetOutputMaxG: 95,
 };
 const RECIPE_DOMAIN_ENVELOPE = {
   grind_radius_steps: [0.1, 1000],
@@ -246,19 +246,6 @@ function formatNumber(value, digits = 1, suffix = '') {
 function signedNumber(value) {
   const number = optionalNumber(value);
   return number === undefined ? '-' : `${number >= 0 ? '+' : ''}${number.toFixed(1)}`;
-}
-
-function formatSplineWarp(knots) {
-  if (!Array.isArray(knots) || knots.length < 3) {
-    return '0.00 / 0.00 / 0.00 g/s';
-  }
-  return `${knots
-    .slice(0, 3)
-    .map(v => {
-      const n = Number(v || 0);
-      return `${n >= 0 ? '+' : ''}${n.toFixed(2)}`;
-    })
-    .join(' / ')} g/s`;
 }
 
 function recipeDomainForm(value = DEFAULT_RECIPE_DOMAIN) {
@@ -735,6 +722,76 @@ export function AutoTuning() {
   const [cpboComparisonDraft, setCpboComparisonDraft] = useState('best_incumbent');
   const [doseTargetDraft, setDoseTargetDraft] = useState('18');
   const [onBoardLive, setOnBoardLive] = useState(null);
+  const [rlModels, setRlModels] = useState(null);
+  const [rlModelBusy, setRlModelBusy] = useState(false);
+  const [rlModelNotice, setRlModelNotice] = useState(null);
+
+  const loadRlModels = useCallback(async () => {
+    try {
+      const response = await fetch('/api/rl/models');
+      if (!response.ok) return;
+      const data = await response.json();
+      setRlModels(data);
+    } catch {
+      // Ignore transient fetch errors while offline or during reconnect.
+    }
+  }, []);
+
+  const uploadRlModelFile = useCallback(
+    async (kind, file) => {
+      if (!file) return;
+      setRlModelBusy(true);
+      setRlModelNotice(null);
+      try {
+        const response = await fetch(`/api/rl/models?kind=${encodeURIComponent(kind)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: await file.arrayBuffer(),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || data.ok === false) {
+          throw new Error(data.error || `Upload failed (HTTP ${response.status}).`);
+        }
+        setRlModelNotice({
+          tone: 'success',
+          text: `Verified ${kind === 'actor' ? 'actor.bin' : 'h3.bin'} (${(Number(data.bytes || file.size) / 1024).toFixed(1)} KB); saving to LittleFS and reloading…`,
+        });
+        setTimeout(() => {
+          loadRlModels();
+          if (isConnected) apiService?.request({ tp: 'req:rl:status:refresh' }).catch(() => {});
+        }, 1200);
+      } catch (caught) {
+        setRlModelNotice({ tone: 'error', text: caught.message || 'Model upload failed.' });
+      } finally {
+        setRlModelBusy(false);
+      }
+    },
+    [apiService, isConnected, loadRlModels],
+  );
+
+  const revertRlModelOverrides = useCallback(async () => {
+    setRlModelBusy(true);
+    setRlModelNotice(null);
+    try {
+      const response = await fetch('/api/rl/models?kind=all', { method: 'DELETE' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.ok === false) {
+        throw new Error(data.error || 'Unable to revert model overrides.');
+      }
+      setRlModelNotice({
+        tone: 'success',
+        text: 'Cleared LittleFS overrides; reverting to bundled release models…',
+      });
+      setTimeout(() => {
+        loadRlModels();
+        if (isConnected) apiService?.request({ tp: 'req:rl:status:refresh' }).catch(() => {});
+      }, 800);
+    } catch (caught) {
+      setRlModelNotice({ tone: 'error', text: caught.message || 'Revert failed.' });
+    } finally {
+      setRlModelBusy(false);
+    }
+  }, [apiService, isConnected, loadRlModels]);
 
   const mergeLiveSettings = useCallback(update => {
     if (snapshotRef.current) Object.assign(snapshotRef.current.patch, update);
@@ -885,6 +942,12 @@ export function AutoTuning() {
       controller.abort();
     };
   }, [dialog, grinderCatalogSearchBaseUrl, grinderForm.name]);
+
+  useEffect(() => {
+    if (drawer === 'advanced' && settings?.rlProviderMode === 'on_board') {
+      loadRlModels();
+    }
+  }, [drawer, settings?.rlProviderMode, loadRlModels]);
 
   if (loading) {
     return (
@@ -1098,7 +1161,7 @@ export function AutoTuning() {
         {isOnBoardReady && (
           <Panel
             title='Live Assist'
-            subtitle='Real-time 4 Hz in-shot stabilization (GP-MPC)'
+            subtitle='Real-time 4 Hz closed-loop espresso policy'
             action={
               <label className='flex cursor-pointer items-center gap-2 text-sm font-medium'>
                 <span>{liveAssistOn ? 'On' : 'Off'}</span>
@@ -1116,7 +1179,7 @@ export function AutoTuning() {
             <div className='space-y-2 text-sm opacity-80'>
               <p>
                 {liveAssistOn
-                  ? 'On: dynamically adjusts pump pressure/flow at 4 Hz within ±2.5 bar / ±1.2 ml/s (500 ms deadman lease). Works even when Dial-In is off.'
+                  ? 'On: runs the on-board 4 Hz policy within safe pressure/flow envelopes (full-envelope on [RL] Adaptive Espresso, corridor-bounded on standard profiles, 500 ms deadman lease).'
                   : shadowLoggingOn
                     ? 'Off: pump follows your profile untouched. Shadow logging is on in the background (configurable in Advanced).'
                     : 'Off: pump follows your profile untouched (4 Hz controller idle).'}
@@ -1361,13 +1424,6 @@ export function AutoTuning() {
                   <StatCard label='Yield' value={formatNumber(recommendation.targetYieldG, 1, 'g')} />
                   <StatCard label='Ratio' value={formatNumber(recommendation.targetRatio, 2)} />
                 </div>
-                {settings.rlProviderMode === 'on_board' && settings.rlOnBoardHasPendingSpline && (
-                  <StatCard
-                    label='Proposed profile warp (early / mid / late)'
-                    value={formatSplineWarp(settings.rlOnBoardPendingSpline)}
-                    tone='primary'
-                  />
-                )}
               </div>
               <div className='flex min-w-0 flex-col justify-end gap-2 lg:w-56'>
                 <button
@@ -1403,7 +1459,7 @@ export function AutoTuning() {
       {isOnBoardReady && (
         <Panel
           title='On-Board Controller (ESP32-S3)'
-          subtitle='Dial-In search space, profile warp, and telemetry'
+          subtitle='Dial-In search space and 4 Hz actor telemetry'
         >
           <div className='space-y-4'>
             <div className='space-y-2'>
@@ -1416,11 +1472,14 @@ export function AutoTuning() {
                 aria-label='On-board Dial-In target'
               >
                 {[
-                  ['recipe_only', 'Grind / Dose / Yield'],
-                  ['spline_only', 'Profile Warping'],
-                  ['joint_6d', 'Both (6D)'],
+                  ['neubay_rl_2d', 'Adaptive RL (2D Grind / Dose)'],
+                  ['static_profile_3d', 'Static Profile (3D Grind / Dose / Yield)'],
                 ].map(([value, label]) => {
-                  const activeMode = settings.rlOnBoardControlMode || 'recipe_only';
+                  const rawMode = settings.rlOnBoardControlMode || 'neubay_rl_2d';
+                  const activeMode =
+                    rawMode === 'recipe_only' || rawMode === 'static_profile_3d'
+                      ? 'static_profile_3d'
+                      : 'neubay_rl_2d';
                   const selected = activeMode === value;
                   return (
                     <button
@@ -1437,7 +1496,7 @@ export function AutoTuning() {
                         if (
                           (settings.rlOnBoardCpboComparisons ?? 0) > 0 &&
                           !window.confirm(
-                            `Switch Dial-In target to ${label}? This starts a fresh CPBO run for the new search space while keeping your hydraulic world model.`,
+                            `Switch Dial-In target to ${label}? This starts a fresh CPBO run for the new search space while keeping your preference history.`,
                           )
                         ) {
                           return;
@@ -1450,49 +1509,19 @@ export function AutoTuning() {
                   );
                 })}
               </div>
-              {(settings.rlOnBoardControlMode === 'spline_only' ||
-                settings.rlOnBoardControlMode === 'joint_6d') &&
+              {(settings.rlOnBoardControlMode === 'neubay_rl_2d' ||
+                !settings.rlOnBoardControlMode) &&
                 !liveAssistOn && (
                   <div className='alert alert-warning py-2 text-xs'>
-                    Live Assist is off — turn on Live Assist above so the pump applies profile
-                    warping during extraction.
+                    Live Assist is off — turn on Live Assist above so the 4 Hz policy controls pump
+                    pressure, flow, and dynamic yield stop during extraction.
                   </div>
                 )}
             </div>
 
-            {(settings.rlOnBoardControlMode === 'spline_only' ||
-              settings.rlOnBoardControlMode === 'joint_6d' ||
-              (Array.isArray(settings.rlOnBoardActiveSpline) &&
-                settings.rlOnBoardActiveSpline.some(v => Math.abs(Number(v || 0)) > 0.001))) && (
-              <div className='bg-base-200/60 flex flex-col gap-2 rounded-md p-3 sm:flex-row sm:items-center sm:justify-between'>
-                <div className='min-w-0 space-y-0.5 text-sm'>
-                  <div className='text-base-content/60 text-xs tracking-wide uppercase'>
-                    Active profile warp (early / mid / late)
-                  </div>
-                  <div className='font-semibold'>
-                    {formatSplineWarp(settings.rlOnBoardActiveSpline)}
-                  </div>
-                  {settings.rlOnBoardHasPendingSpline && (
-                    <div className='text-xs opacity-75'>
-                      Next proposed: {formatSplineWarp(settings.rlOnBoardPendingSpline)} (click
-                      Apply above)
-                    </div>
-                  )}
-                </div>
-                <button
-                  type='button'
-                  className='btn btn-outline btn-xs shrink-0'
-                  disabled={busy}
-                  onClick={() => run('req:rl:onboard:mode', { reset_spline: true })}
-                >
-                  Reset Warp
-                </button>
-              </div>
-            )}
-
             <div className='grid grid-cols-2 gap-3 sm:grid-cols-4'>
               <StatCard
-                label='VFE samples'
+                label='Policy samples'
                 value={String(settings.rlOnBoardVfeSamples ?? 0)}
               />
               <StatCard
@@ -1500,12 +1529,12 @@ export function AutoTuning() {
                 value={`${settings.rlOnBoardCpboComparisons ?? 0} (${settings.rlOnBoardCpboPoints ?? 0} pts)`}
               />
               <StatCard
-                label='Last MPC / CPBO'
+                label='Last Actor / CPBO'
                 value={`${settings.rlOnBoardLastMpcUs ?? 0} µs / ${settings.rlOnBoardLastCpboMs ?? 0} ms`}
               />
               <StatCard
-                label='Persistence / Prior'
-                value={`${settings.rlOnBoardPersisted ? 'Saved' : 'Empty'} · ${settings.rlOnBoardPriorLoaded ? 'Prior On' : 'Local'}`}
+                label='Persistence / Policy'
+                value={`${settings.rlOnBoardPersisted ? 'Saved' : 'Empty'} · ${settings.rlOnBoardPriorLoaded ? 'Models Loaded' : '3D Fallback'}`}
                 tone={settings.rlOnBoardPersisted ? 'success' : 'neutral'}
               />
             </div>
@@ -1522,16 +1551,16 @@ export function AutoTuning() {
                 </div>
                 <div className='grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2'>
                   <InfoRow
-                    label='Pressure (base → MPC)'
+                    label='Pressure (base → policy)'
                     value={`${Number(onBoardLive.baseP || 0).toFixed(2)} → ${Number(onBoardLive.mpcP || 0).toFixed(2)} bar`}
                   />
                   <InfoRow
-                    label='Flow (base → MPC)'
+                    label='Flow (base → policy)'
                     value={`${Number(onBoardLive.baseQ || 0).toFixed(2)} → ${Number(onBoardLive.mpcQ || 0).toFixed(2)} ml/s`}
                   />
                   <InfoRow
-                    label='KF offset / latency'
-                    value={`${Number(onBoardLive.kfOffset || 0).toFixed(2)} / ${onBoardLive.mpcUs ?? 0} µs`}
+                    label='Yield stop / latency'
+                    value={`${Number(onBoardLive.kfOffset || 0).toFixed(1)} g / ${onBoardLive.mpcUs ?? 0} µs`}
                   />
                   <InfoRow
                     label='Lease (shad / app / rej / exp)'
@@ -1558,8 +1587,7 @@ export function AutoTuning() {
                   <div className='space-y-0.5'>
                     <div className='text-sm font-medium'>Shadow logging while Live Assist is off</div>
                     <div className='text-xs opacity-70'>
-                      Evaluates and logs 4 Hz GP-MPC predictions and updates the hydraulic model
-                      without changing pump setpoints.
+                      Evaluates and logs 4 Hz policy predictions without changing pump setpoints.
                     </div>
                   </div>
                   <input
@@ -1573,6 +1601,106 @@ export function AutoTuning() {
                     aria-label='Toggle shadow logging while Live Assist is off'
                   />
                 </label>
+              </section>
+            )}
+
+            {isOnBoardReady && (
+              <section className='space-y-3'>
+                <div className='flex items-center justify-between gap-2'>
+                  <h3 className='text-sm font-semibold tracking-wide uppercase'>
+                    On-board RL models
+                  </h3>
+                  {(rlModels?.actorOverride || rlModels?.h3Override) && (
+                    <button
+                      type='button'
+                      className='btn btn-outline btn-xs'
+                      disabled={rlModelBusy || busy}
+                      onClick={revertRlModelOverrides}
+                    >
+                      Revert to bundled
+                    </button>
+                  )}
+                </div>
+                <div className='bg-base-200/60 space-y-2 rounded-md p-3 text-xs'>
+                  <p className='opacity-80'>
+                    Release builds bundle verified models in flash automatically. Upload custom{' '}
+                    <code>actor.bin</code> or <code>h3.bin</code> overrides below to test new
+                    checkpoints over Wi-Fi without reflashing.
+                  </p>
+                  <div className='grid grid-cols-1 gap-2 sm:grid-cols-2'>
+                    <div className='bg-base-100/70 space-y-1.5 rounded p-2.5'>
+                      <div className='flex items-center justify-between gap-2'>
+                        <span className='font-semibold'>Policy Actor (actor.bin)</span>
+                        <span className='badge badge-xs'>
+                          {rlModels?.actorOverride
+                            ? 'Override'
+                            : rlModels?.modelsLoaded
+                              ? 'Bundled'
+                              : 'Missing'}
+                        </span>
+                      </div>
+                      <div className='opacity-70'>
+                        {rlModels?.actorBytes
+                          ? `${(Number(rlModels.actorBytes) / 1024).toFixed(1)} KB active`
+                          : 'No verified actor loaded'}
+                      </div>
+                      <label className='btn btn-outline btn-xs w-full'>
+                        {rlModelBusy ? 'Uploading…' : 'Upload actor.bin'}
+                        <input
+                          type='file'
+                          accept='.bin,application/octet-stream'
+                          className='hidden'
+                          disabled={rlModelBusy || busy}
+                          onChange={event => {
+                            const file = event.currentTarget.files?.[0];
+                            event.currentTarget.value = '';
+                            uploadRlModelFile('actor', file);
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <div className='bg-base-100/70 space-y-1.5 rounded p-2.5'>
+                      <div className='flex items-center justify-between gap-2'>
+                        <span className='font-semibold'>Preference Encoder (h3.bin)</span>
+                        <span className='badge badge-xs'>
+                          {rlModels?.h3Override
+                            ? 'Override'
+                            : rlModels?.modelsLoaded
+                              ? 'Bundled'
+                              : 'Missing'}
+                        </span>
+                      </div>
+                      <div className='opacity-70'>
+                        {rlModels?.h3Bytes
+                          ? `${(Number(rlModels.h3Bytes) / 1024).toFixed(1)} KB active`
+                          : 'No verified encoder loaded'}
+                      </div>
+                      <label className='btn btn-outline btn-xs w-full'>
+                        {rlModelBusy ? 'Uploading…' : 'Upload h3.bin'}
+                        <input
+                          type='file'
+                          accept='.bin,application/octet-stream'
+                          className='hidden'
+                          disabled={rlModelBusy || busy}
+                          onChange={event => {
+                            const file = event.currentTarget.files?.[0];
+                            event.currentTarget.value = '';
+                            uploadRlModelFile('h3', file);
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                  {rlModelNotice && (
+                    <div
+                      className={`alert py-2 text-xs ${
+                        rlModelNotice.tone === 'error' ? 'alert-error' : 'alert-success'
+                      }`}
+                    >
+                      {rlModelNotice.text}
+                    </div>
+                  )}
+                </div>
               </section>
             )}
 

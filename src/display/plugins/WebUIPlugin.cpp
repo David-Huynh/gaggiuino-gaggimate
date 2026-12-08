@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <display/core/AutoTuning.h>
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+#include <EspressoRLCore.h>
 #include <OnBoardOptimizationMode.h>
 #endif
 #include <display/core/Controller.h>
@@ -1942,6 +1943,11 @@ void WebUIPlugin::setupServer() {
         [this](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
             handleProfileImageBody(request, data, len, index, total);
         });
+    server.on(
+        "/api/rl/models", HTTP_ANY, [this](AsyncWebServerRequest *request) { handleRLModels(request); }, nullptr,
+        [this](AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
+            handleRLModelsBody(request, data, len, index, total);
+        });
     // The web UI is embedded in firmware flash and served from the memory-mapped blob (see serveWebAsset). It is no
     // longer in LittleFS, so OTA never touches the partition holding profiles/shots. The catch-all onNotFound handles
     // every path not claimed by an explicit server.on()/api route above. [GM-106]
@@ -3056,9 +3062,9 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
                 }
                 if (ok && hasControlMode) {
                     const String modeStr = request["control_mode"].as<String>();
-                    OnBoardOpt::ControlMode parsedMode = OnBoardOpt::ControlMode::RecipeOnly;
+                    OnBoardOpt::ControlMode parsedMode = OnBoardOpt::ControlMode::NeubayRL2D;
                     if (!OnBoardOpt::parseControlModeKey(modeStr.c_str(), parsedMode)) {
-                        response["error"] = F("control_mode must be recipe_only, spline_only, or joint_6d");
+                        response["error"] = F("control_mode must be neubay_rl_2d or static_profile_3d");
                         ok = false;
                     } else if (controller->isActive()) {
                         response["error"] = F("Stop brewing before changing on-board optimization mode");
@@ -3799,7 +3805,7 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
         } else {
             obTele.shadowModeOnly = settings.isRLOnBoardShadowOnly();
             obTele.shadowLoggingEnabled = settings.isRLOnBoardShadowLogging();
-            OnBoardOpt::ControlMode parsedMode = OnBoardOpt::ControlMode::RecipeOnly;
+            OnBoardOpt::ControlMode parsedMode = OnBoardOpt::ControlMode::NeubayRL2D;
             OnBoardOpt::parseControlModeKey(settings.getRLOnBoardControlMode().c_str(), parsedMode);
             obTele.controlMode = static_cast<std::uint8_t>(parsedMode);
             obTele.activeSplineDelta = {rlOnBoardSplineEarly, rlOnBoardSplineMid, rlOnBoardSplineLate};
@@ -4371,4 +4377,171 @@ void WebUIPlugin::handleCoreDumpDownload(AsyncWebServerRequest *request) {
     response->addHeader("Cache-Control", "no-cache");
 
     request->send(response);
+}
+
+void WebUIPlugin::handleRLModelsBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)
+    if (request->method() != HTTP_POST) {
+        return;
+    }
+    const String kind = request->arg("kind");
+    if (index == 0) {
+        rlModelUploadRequest = request;
+        rlModelUploadKind = kind;
+        rlModelUploadError = "";
+        rlModelUploadExpectedTotal = total;
+        rlModelUploadBuf.clear();
+
+        if (controller == nullptr || controller->getOnBoardOptimizer() == nullptr) {
+            rlModelUploadError = "On-board RL runtime is unavailable";
+        } else if (controller->isUpdating()) {
+            rlModelUploadError = "Firmware update in progress";
+        } else {
+            bool activeProcess = false;
+            {
+                std::unique_lock<std::recursive_mutex> processGuard(controller->getProcessLock());
+                activeProcess = (controller->getProcess() != nullptr);
+            }
+            if (activeProcess) {
+                rlModelUploadError = "Cannot upload RL models while a process is active";
+            } else if (kind != "actor" && kind != "h3") {
+                rlModelUploadError = "Query parameter kind must be 'actor' or 'h3'";
+            } else {
+                const size_t maxBytes =
+                    (kind == "actor") ? EspressoRL::MAX_ACTOR_BIN_BYTES : EspressoRL::MAX_H3_BIN_BYTES;
+                const uint32_t expectedMagic =
+                    (kind == "actor") ? EspressoRL::ACTOR_BIN_MAGIC : EspressoRL::H3_BIN_MAGIC;
+                if (total < EspressoRL::BIN_HEADER_SIZE || total > maxBytes) {
+                    rlModelUploadError = "Model binary size is out of allowed bounds";
+                } else if (len >= 4u) {
+                    uint32_t magic = 0u;
+                    std::memcpy(&magic, data, sizeof(magic));
+                    if (magic != expectedMagic) {
+                        rlModelUploadError = (kind == "actor") ? "Invalid actor.bin magic header (expected ACT1)"
+                                                               : "Invalid h3.bin magic header (expected H3R1)";
+                    }
+                }
+            }
+        }
+        if (rlModelUploadError.isEmpty()) {
+            rlModelUploadBuf.reserve(total);
+        }
+    }
+
+    if (request != rlModelUploadRequest || !rlModelUploadError.isEmpty()) {
+        return;
+    }
+    if (index != rlModelUploadBuf.size() || index + len > rlModelUploadExpectedTotal) {
+        rlModelUploadError = "Unexpected upload chunk offset or size";
+        rlModelUploadBuf.clear();
+        rlModelUploadBuf.shrink_to_fit();
+        return;
+    }
+    if (len > 0) {
+        rlModelUploadBuf.insert(rlModelUploadBuf.end(), data, data + len);
+    }
+#else
+    (void)request;
+    (void)data;
+    (void)len;
+    (void)index;
+    (void)total;
+#endif
+}
+
+void WebUIPlugin::handleRLModels(AsyncWebServerRequest *request) {
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)
+    auto *onBoard = (controller != nullptr) ? controller->getOnBoardOptimizer() : nullptr;
+    if (onBoard == nullptr) {
+        request->send(503, "application/json", "{\"available\":false,\"error\":\"On-board RL runtime unavailable\"}");
+        return;
+    }
+
+    if (request->method() == HTTP_GET) {
+        const AutoTuning::OnBoardRuntimeTelemetry tele = onBoard->runtimeTelemetry();
+        JsonDocument doc;
+        doc["available"] = true;
+        doc["modelsLoaded"] = tele.priorLoaded;
+        doc["bundledAvailable"] = tele.bundledModelsAvailable;
+        doc["actorOverride"] = tele.actorOverrideInstalled;
+        doc["h3Override"] = tele.h3OverrideInstalled;
+        doc["actorBytes"] = tele.activeActorBytes;
+        doc["h3Bytes"] = tele.activeH3Bytes;
+        doc["maxActorBytes"] = static_cast<uint32_t>(EspressoRL::MAX_ACTOR_BIN_BYTES);
+        doc["maxH3Bytes"] = static_cast<uint32_t>(EspressoRL::MAX_H3_BIN_BYTES);
+        String out;
+        serializeJson(doc, out);
+        request->send(200, "application/json", out);
+        return;
+    }
+
+    if (controller->isUpdating()) {
+        request->send(503, "application/json", "{\"ok\":false,\"error\":\"Firmware update in progress\"}");
+        return;
+    }
+
+    if (request->method() == HTTP_POST) {
+        const bool sameRequest = (request == rlModelUploadRequest);
+        rlModelUploadRequest = nullptr;
+        String err = sameRequest ? rlModelUploadError : String("Missing model binary payload");
+        const String kind = rlModelUploadKind;
+        std::vector<uint8_t, PsramStlAllocator<uint8_t>> payload = std::move(rlModelUploadBuf);
+        rlModelUploadBuf.clear();
+        rlModelUploadBuf.shrink_to_fit();
+        const size_t expectedTotal = rlModelUploadExpectedTotal;
+        rlModelUploadExpectedTotal = 0;
+
+        if (err.isEmpty() && (payload.empty() || payload.size() != expectedTotal)) {
+            err = "Incomplete model upload";
+        }
+        if (err.isEmpty()) {
+            std::string installErr;
+            if (!onBoard->installNeuralModelOverride(kind.c_str(), payload.data(), payload.size(), installErr)) {
+                err = installErr.empty() ? String("Model verification failed") : String(installErr.c_str());
+            }
+        }
+        if (!err.isEmpty()) {
+            JsonDocument doc;
+            doc["ok"] = false;
+            doc["error"] = err;
+            String out;
+            serializeJson(doc, out);
+            request->send(400, "application/json", out);
+            return;
+        }
+
+        JsonDocument doc;
+        doc["ok"] = true;
+        doc["kind"] = kind;
+        doc["bytes"] = static_cast<uint32_t>(payload.size());
+        String out;
+        serializeJson(doc, out);
+        request->send(200, "application/json", out);
+        return;
+    }
+
+    if (request->method() == HTTP_DELETE) {
+        const String kind = request->hasArg("kind") ? request->arg("kind") : String("all");
+        std::string clearErr;
+        if (!onBoard->clearNeuralModelOverride(kind.c_str(), clearErr)) {
+            JsonDocument doc;
+            doc["ok"] = false;
+            doc["error"] = clearErr.empty() ? "Unable to clear model override" : clearErr.c_str();
+            String out;
+            serializeJson(doc, out);
+            request->send(400, "application/json", out);
+            return;
+        }
+        request->send(200, "application/json", "{\"ok\":true}");
+        return;
+    }
+
+    request->send(405, "application/json", "{\"error\":\"Method not allowed\"}");
+#else
+    if (request->method() == HTTP_GET) {
+        request->send(200, "application/json", "{\"available\":false}");
+        return;
+    }
+    request->send(404, "application/json", "{\"available\":false,\"error\":\"Not supported on this board\"}");
+#endif
 }

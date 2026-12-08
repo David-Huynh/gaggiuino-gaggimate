@@ -17,6 +17,10 @@
 #include <display/core/Event.h>
 #include <display/core/Plugin.h>
 #include <display/util/PsramAllocator.h>
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)
+#include <display/util/PsramStlAllocator.h>
+#include <vector>
+#endif
 #if !defined(GAGGIMATE_SIM)
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -99,6 +103,10 @@ class WebUIPlugin : public Plugin {
     void handleProfileImage(AsyncWebServerRequest *request);
     void handleProfileImageBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total);
 
+    // On-board NEUBAY RL model status, optional LittleFS override upload, and revert-to-bundled
+    void handleRLModels(AsyncWebServerRequest *request);
+    void handleRLModelsBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total);
+
     GitHubOTA *ota = nullptr;
     AsyncWebServer server;
     AsyncWebSocket ws;
@@ -128,6 +136,13 @@ class WebUIPlugin : public Plugin {
     AsyncWebServerRequest *imageUploadRequest = nullptr;
     File imageUploadFile;
     String imageUploadError;
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)
+    AsyncWebServerRequest *rlModelUploadRequest = nullptr;
+    String rlModelUploadKind;
+    String rlModelUploadError;
+    size_t rlModelUploadExpectedTotal = 0;
+    std::vector<uint8_t, PsramStlAllocator<uint8_t>> rlModelUploadBuf;
+#endif
     float currentBluetoothWeight = 0.0f;
     float currentHardwareWeight = 0.0f;
     float currentEstimatedWeight = 0.0f;
