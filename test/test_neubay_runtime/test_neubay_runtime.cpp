@@ -576,8 +576,12 @@ void test_v6_deepsets_production_actor_full_pipeline_parity() {
     const double usPerTick =
         std::chrono::duration<double, std::micro>(t1 - t0).count() / 200.0;
     TEST_ASSERT_TRUE(usPerTick < 5000.0);
+    if (meta.has("quantize") && meta.at("quantize").str == "int8_per_channel") {
+        TEST_ASSERT_TRUE(actor.isQuantizedInt8());
+    }
     std::printf(
-        "  [Parity] v6_deepsets ACT1: ctx=%.3e obs=%.3e raw_act=%.3e cmd=%.3e | native_tick=%.1f us\n",
+        "  [Parity] v6_deepsets ACT1 (%s, %u B): ctx=%.3e obs=%.3e raw_act=%.3e cmd=%.3e | native_tick=%.1f us\n",
+        actor.isQuantizedInt8() ? "int8_pc" : "fp32", static_cast<unsigned>(actorBin.size()),
         maxCtxDiff, maxObsDiff, maxActDiff, maxCmdDiff, usPerTick);
 }
 
@@ -644,6 +648,67 @@ void test_zero_trust_binary_validation_and_ed25519_signing() {
     auto badFlags = actorBin;
     badFlags[8] |= static_cast<std::uint8_t>(ACTOR_FLAG_WINNER_SUMMARY); // collides with ACTOR_FLAG_DEEPSETS!
     TEST_ASSERT_FALSE(actor.loadFromBinary(badFlags.data(), badFlags.size()));
+
+    // 9. INT8 zero-trust checks (with recomputed valid CRC32): reject negative scale, NaN scale, and -128 byte.
+    auto patchCrc = [](std::vector<std::uint8_t> &buf) {
+        const std::uint32_t payloadLen = static_cast<std::uint32_t>(buf.size() - BIN_HEADER_SIZE);
+        const std::uint32_t crc = computeBinaryCrc32(buf.data() + BIN_HEADER_SIZE, payloadLen);
+        buf[16] = static_cast<std::uint8_t>(crc & 0xFFu);
+        buf[17] = static_cast<std::uint8_t>((crc >> 8u) & 0xFFu);
+        buf[18] = static_cast<std::uint8_t>((crc >> 16u) & 0xFFu);
+        buf[19] = static_cast<std::uint8_t>((crc >> 24u) & 0xFFu);
+    };
+    TEST_ASSERT_TRUE(actor.loadFromBinary(actorBin.data(), actorBin.size()));
+    if (actor.isQuantizedInt8()) {
+        // Negative row scale at enc_in_w scale[0] (payload offset 80 -> file offset 100).
+        auto negScale = actorBin;
+        const float badNeg = -0.05f;
+        std::memcpy(negScale.data() + BIN_HEADER_SIZE + 80u, &badNeg, sizeof(float));
+        patchCrc(negScale);
+        TEST_ASSERT_FALSE(actor.loadFromBinary(negScale.data(), negScale.size()));
+        TEST_ASSERT_FALSE(actor.isLoaded());
+
+        // NaN row scale rejected.
+        auto nanScale = actorBin;
+        const float badNan = std::numeric_limits<float>::quiet_NaN();
+        std::memcpy(nanScale.data() + BIN_HEADER_SIZE + 80u, &badNan, sizeof(float));
+        patchCrc(nanScale);
+        TEST_ASSERT_FALSE(actor.loadFromBinary(nanScale.data(), nanScale.size()));
+
+        // Asymmetric -128 (0x80) quantized weight byte rejected.
+        auto badByte = actorBin;
+        const std::size_t firstWeightOff = BIN_HEADER_SIZE + 80u + 128u * 4u;
+        badByte[firstWeightOff] = 0x80u;
+        patchCrc(badByte);
+        TEST_ASSERT_FALSE(actor.loadFromBinary(badByte.data(), badByte.size()));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Test 7: Target Yield Hint Resolution ([RL] Adaptive Espresso vs Standard Profiles)
+// ---------------------------------------------------------------------------
+
+void test_resolve_target_yield_hint_adaptive_vs_standard_profiles() {
+    const BrewStylePrior open = BrewStylePrior::openAdaptive();
+    const BrewStylePrior soup = BrewStylePrior::soup();
+    const BrewStylePrior rist = BrewStylePrior::ristretto();
+
+    // 1. [RL] Adaptive Espresso MUST ignore its mutated fallback volumetric target (e.g. 58 g from prior shot)
+    //    and return neutral 2.0 * dose (36 g for 18 g, 40 g for 20 g).
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 36.0f, resolveTargetYieldHintG(true, 58.0f, 18.0f, open));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 40.0f, resolveTargetYieldHintG(true, 22.0f, 20.0f, open));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 36.0f, resolveTargetYieldHintG(true, std::numeric_limits<float>::quiet_NaN(), 18.0f, open));
+
+    // 2. Standard profiles MUST honor their configured target yield (58 g Soup, 28 g Ristretto).
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 58.0f, resolveTargetYieldHintG(false, 58.0f, 18.0f, soup));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 28.0f, resolveTargetYieldHintG(false, 28.0f, 18.0f, rist));
+    // Clamp extreme standard-profile volumetric targets safely to [15, 85].
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 85.0f, resolveTargetYieldHintG(false, 120.0f, 18.0f, soup));
+    // Missing/too-low/NaN standard-profile target falls back to stylePrior.suggestedYieldG(dose).
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, soup.suggestedYieldG(18.0f), resolveTargetYieldHintG(false, 0.0f, 18.0f, soup));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, rist.suggestedYieldG(18.0f), resolveTargetYieldHintG(false, 5.0f, 18.0f, rist));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, soup.suggestedYieldG(17.0f),
+                             resolveTargetYieldHintG(false, std::numeric_limits<float>::quiet_NaN(), 17.0f, soup));
 }
 
 // ---------------------------------------------------------------------------
@@ -748,5 +813,6 @@ int main() {
     RUN_TEST(test_zero_trust_binary_validation_and_ed25519_signing);
     RUN_TEST(test_safety_clamping_slew_limits_and_nan_rejection);
     RUN_TEST(test_paired_loader_override_and_bundled_fallback);
+    RUN_TEST(test_resolve_target_yield_hint_adaptive_vs_standard_profiles);
     return UNITY_END();
 }

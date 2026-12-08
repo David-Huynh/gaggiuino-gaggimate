@@ -819,8 +819,11 @@ bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted cons
                 dose = 18.0f;
             }
             stylePrior = deriveStylePriorFromProfile(sel, dose);
-            const float vol = sel.getTotalVolume();
-            yieldHint = (std::isfinite(vol) && vol >= 10.0f) ? vol : stylePrior.suggestedYieldG(dose);
+            // On [RL] Adaptive Espresso, never feed back the EMA-updated fallback volumetric stop
+            // weight as yieldHint; always pass the neutral training nominal (2.0 * dose). Standard
+            // profiles keep their explicit target yield (e.g. 58 g Soup, 28 g Ristretto).
+            yieldHint = EspressoRL::resolveTargetYieldHintG(liveIsAdaptiveProfile_, sel.getTotalVolume(), dose,
+                                                            stylePrior);
         } else {
             if (dose <= 1.0f) {
                 dose = 18.0f;

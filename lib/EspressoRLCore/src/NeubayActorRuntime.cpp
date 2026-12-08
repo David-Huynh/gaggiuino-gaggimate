@@ -76,18 +76,6 @@ inline float leakyReluF32(float x, float slope = 0.01f) { return (x >= 0.0f) ? x
 
 inline double leakyReluF64(double x, double slope = 0.01) { return (x >= 0.0) ? x : (slope * x); }
 
-inline void linearForwardF32(const float *x, std::size_t inDim, const float *w, const float *b, float *y,
-                             std::size_t outDim) {
-    for (std::size_t o = 0; o < outDim; ++o) {
-        const float *row = w + o * inDim;
-        float acc = b[o];
-        for (std::size_t i = 0; i < inDim; ++i) {
-            acc += x[i] * row[i];
-        }
-        y[o] = acc;
-    }
-}
-
 inline void layerNormLeakyReluInPlaceF32(float *x, std::size_t dim, const float *lnW, const float *lnB) {
     float mean = 0.0f;
     for (std::size_t i = 0; i < dim; ++i) {
@@ -391,6 +379,17 @@ void NeubayActorWorkspace::resetHidden() {
     rawAction.fill(0.0f);
 }
 
+float resolveTargetYieldHintG(bool isAdaptiveProfile, float profileVolumetricTargetG, float doseG,
+                              const BrewStylePrior &stylePrior, float minYieldG, float maxYieldG) {
+    const float safeMin = std::isfinite(minYieldG) ? minYieldG : 15.0f;
+    const float safeMax = (std::isfinite(maxYieldG) && maxYieldG >= safeMin) ? maxYieldG : std::max(safeMin, 85.0f);
+    if (!isAdaptiveProfile && std::isfinite(profileVolumetricTargetG) && profileVolumetricTargetG >= 10.0f) {
+        return std::clamp(profileVolumetricTargetG, safeMin, safeMax);
+    }
+    const float safeDose = (std::isfinite(doseG) && doseG > 1.0f) ? doseG : 18.0f;
+    return stylePrior.suggestedYieldG(safeDose, safeMin, safeMax);
+}
+
 bool extractShotPhysicalSummary8d(const RewardShotFeatures22 &features,
                                   std::array<float, HISTORY_PHYS_SUMMARY_DIM> &outSummary) {
     for (float v : features) {
@@ -415,8 +414,117 @@ bool extractShotPhysicalSummary8d(const RewardShotFeatures22 &features,
 // NeubayActorRuntime
 // ---------------------------------------------------------------------------
 
+bool NeubayActorRuntime::readWeightMatrix(const std::uint8_t *buf, std::size_t size, std::size_t &offset,
+                                          WeightMatrix &dst, std::size_t rows, std::size_t cols, bool useInt8) {
+    dst.clear();
+    if (rows == 0u || cols == 0u || rows > (size / cols + 1u)) {
+        return false;
+    }
+    const std::size_t count = rows * cols;
+    if (!useInt8) {
+        if (!actorReadF32VecLE(buf, size, offset, dst.f32, count)) {
+            dst.clear();
+            return false;
+        }
+        dst.rows = rows;
+        dst.cols = cols;
+        dst.isInt8 = false;
+        return true;
+    }
+
+    if (!actorReadF32VecLE(buf, size, offset, dst.scales, rows)) {
+        dst.clear();
+        return false;
+    }
+    for (float s : dst.scales) {
+        if (!std::isfinite(s) || s < 0.0f || s > MAX_INT8_ROW_SCALE) {
+            dst.clear();
+            return false;
+        }
+    }
+    if (count > size - offset) {
+        dst.clear();
+        return false;
+    }
+    dst.i8.resize(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::int8_t q = static_cast<std::int8_t>(buf[offset + i]);
+        if (q < -127) {
+            dst.clear();
+            return false; // Reject asymmetric -128 under symmetric [-127, +127] zero-trust invariant.
+        }
+        dst.i8[i] = q;
+    }
+    offset += count;
+    dst.rows = rows;
+    dst.cols = cols;
+    dst.isInt8 = true;
+    return true;
+}
+
+void NeubayActorRuntime::linearForwardF32(const float *x, const WeightMatrix &w, const float *b, float *y) {
+    const std::size_t outDim = w.rows;
+    const std::size_t inDim = w.cols;
+    if (!w.isInt8) {
+        for (std::size_t o = 0; o < outDim; ++o) {
+            const float *row = w.f32.data() + o * inDim;
+            float acc = b[o];
+            for (std::size_t i = 0; i < inDim; ++i) {
+                acc += x[i] * row[i];
+            }
+            y[o] = acc;
+        }
+        return;
+    }
+    for (std::size_t o = 0; o < outDim; ++o) {
+        const std::int8_t *row = w.i8.data() + o * inDim;
+        float acc = 0.0f;
+        for (std::size_t i = 0; i < inDim; ++i) {
+            acc += x[i] * static_cast<float>(row[i]);
+        }
+        y[o] = b[o] + w.scales[o] * acc;
+    }
+}
+
+double NeubayActorRuntime::dotRowF64(const WeightMatrix &w, std::size_t rowIdx, const double *x) {
+    const std::size_t inDim = w.cols;
+    if (!w.isInt8) {
+        const float *row = w.f32.data() + rowIdx * inDim;
+        double acc = 0.0;
+        for (std::size_t i = 0; i < inDim; ++i) {
+            acc += x[i] * static_cast<double>(row[i]);
+        }
+        return acc;
+    }
+    const std::int8_t *row = w.i8.data() + rowIdx * inDim;
+    double acc = 0.0;
+    for (std::size_t i = 0; i < inDim; ++i) {
+        acc += x[i] * static_cast<double>(row[i]);
+    }
+    return static_cast<double>(w.scales[rowIdx]) * acc;
+}
+
+double NeubayActorRuntime::dotRowF64FromF32(const WeightMatrix &w, std::size_t rowIdx, const float *x) {
+    const std::size_t inDim = w.cols;
+    if (!w.isInt8) {
+        const float *row = w.f32.data() + rowIdx * inDim;
+        double acc = 0.0;
+        for (std::size_t i = 0; i < inDim; ++i) {
+            acc += static_cast<double>(x[i]) * static_cast<double>(row[i]);
+        }
+        return acc;
+    }
+    const std::int8_t *row = w.i8.data() + rowIdx * inDim;
+    double acc = 0.0;
+    for (std::size_t i = 0; i < inDim; ++i) {
+        acc += static_cast<double>(x[i]) * static_cast<double>(row[i]);
+    }
+    return static_cast<double>(w.scales[rowIdx]) * acc;
+}
+
 void NeubayActorRuntime::clear() {
     loaded_ = false;
+    quantizedInt8_ = false;
     obsDim_ = 0;
     h3EmbDim_ = 0;
     rnnHiddenDim_ = 0;
@@ -486,10 +594,12 @@ bool NeubayActorRuntime::loadFromBinary(const std::uint8_t *data, std::size_t si
         return false;
     }
     const std::uint32_t knownFlags = BIN_FLAG_SIGNED | ACTOR_FLAG_SKIP_BEAN_CONTEXT | ACTOR_FLAG_DUAL_LIMIT |
-                                     ACTOR_FLAG_WINNER_SUMMARY | ACTOR_FLAG_DEEPSETS | ACTOR_FLAG_DEEPSETS_H3_ONLY;
+                                     ACTOR_FLAG_WINNER_SUMMARY | ACTOR_FLAG_DEEPSETS | ACTOR_FLAG_DEEPSETS_H3_ONLY |
+                                     ACTOR_FLAG_INT8_PER_CHANNEL;
     if ((flags & ~knownFlags) != 0u) {
         return false;
     }
+    const bool useInt8 = (flags & ACTOR_FLAG_INT8_PER_CHANNEL) != 0u;
     const int histFlagCount = ((flags & ACTOR_FLAG_WINNER_SUMMARY) ? 1 : 0) +
                               ((flags & ACTOR_FLAG_DEEPSETS) ? 1 : 0) +
                               ((flags & ACTOR_FLAG_DEEPSETS_H3_ONLY) ? 1 : 0);
@@ -567,24 +677,24 @@ bool NeubayActorRuntime::loadFromBinary(const std::uint8_t *data, std::size_t si
     const std::size_t beanDim = static_cast<std::size_t>(obsD - liveD);
     const std::size_t fc1In = skipBean ? (static_cast<std::size_t>(rnnH) + beanDim) : static_cast<std::size_t>(rnnH);
 
-    // Read base 18 tensors in exact ACTOR_WEIGHT_ORDER.
-    if (!actorReadF32VecLE(payload, payloadBytes, off, encInW_, static_cast<std::size_t>(rnnH) * obsD) ||
+    // Read base 18 tensors in exact ACTOR_WEIGHT_ORDER (FP32 or per-channel INT8 2D matrices).
+    if (!readWeightMatrix(payload, payloadBytes, off, encInW_, rnnH, obsD, useInt8) ||
         !actorReadF32VecLE(payload, payloadBytes, off, encInB_, rnnH) ||
         !actorReadF32VecLE(payload, payloadBytes, off, encLnW_, rnnH) ||
         !actorReadF32VecLE(payload, payloadBytes, off, encLnB_, rnnH) ||
-        !actorReadF32VecLE(payload, payloadBytes, off, gruWIh_, 3u * static_cast<std::size_t>(rnnH) * rnnH) ||
+        !readWeightMatrix(payload, payloadBytes, off, gruWIh_, 3u * static_cast<std::size_t>(rnnH), rnnH, useInt8) ||
         !actorReadF32VecLE(payload, payloadBytes, off, gruBIh_, 3u * static_cast<std::size_t>(rnnH)) ||
-        !actorReadF32VecLE(payload, payloadBytes, off, gruWHh_, 3u * static_cast<std::size_t>(rnnH) * rnnH) ||
+        !readWeightMatrix(payload, payloadBytes, off, gruWHh_, 3u * static_cast<std::size_t>(rnnH), rnnH, useInt8) ||
         !actorReadF32VecLE(payload, payloadBytes, off, gruBHh_, 3u * static_cast<std::size_t>(rnnH)) ||
-        !actorReadF32VecLE(payload, payloadBytes, off, fc1W_, static_cast<std::size_t>(mlpH) * fc1In) ||
+        !readWeightMatrix(payload, payloadBytes, off, fc1W_, mlpH, fc1In, useInt8) ||
         !actorReadF32VecLE(payload, payloadBytes, off, fc1B_, mlpH) ||
         !actorReadF32VecLE(payload, payloadBytes, off, ln1W_, mlpH) ||
         !actorReadF32VecLE(payload, payloadBytes, off, ln1B_, mlpH) ||
-        !actorReadF32VecLE(payload, payloadBytes, off, fc2W_, static_cast<std::size_t>(mlpH) * mlpH) ||
+        !readWeightMatrix(payload, payloadBytes, off, fc2W_, mlpH, mlpH, useInt8) ||
         !actorReadF32VecLE(payload, payloadBytes, off, fc2B_, mlpH) ||
         !actorReadF32VecLE(payload, payloadBytes, off, ln2W_, mlpH) ||
         !actorReadF32VecLE(payload, payloadBytes, off, ln2B_, mlpH) ||
-        !actorReadF32VecLE(payload, payloadBytes, off, muW_, static_cast<std::size_t>(actD) * mlpH) ||
+        !readWeightMatrix(payload, payloadBytes, off, muW_, actD, mlpH, useInt8) ||
         !actorReadF32VecLE(payload, payloadBytes, off, muB_, actD)) {
         clear();
         return false;
@@ -611,15 +721,15 @@ bool NeubayActorRuntime::loadFromBinary(const std::uint8_t *data, std::size_t si
         pairD = expectedPairFeatureDim(embD, histMode);
 
         // Read 12 DeepSets tensors in exact ACTOR_HISTORY_SET_WEIGHT_ORDER.
-        if (!actorReadF32VecLE(payload, payloadBytes, off, histFc1W_, setH * pairD) ||
+        if (!readWeightMatrix(payload, payloadBytes, off, histFc1W_, setH, pairD, useInt8) ||
             !actorReadF32VecLE(payload, payloadBytes, off, histFc1B_, setH) ||
             !actorReadF32VecLE(payload, payloadBytes, off, histLn1W_, setH) ||
             !actorReadF32VecLE(payload, payloadBytes, off, histLn1B_, setH) ||
-            !actorReadF32VecLE(payload, payloadBytes, off, histValW_, setO * setH) ||
+            !readWeightMatrix(payload, payloadBytes, off, histValW_, setO, setH, useInt8) ||
             !actorReadF32VecLE(payload, payloadBytes, off, histValB_, setO) ||
-            !actorReadF32VecLE(payload, payloadBytes, off, histAttnW_, setH) ||
+            !readWeightMatrix(payload, payloadBytes, off, histAttnW_, 1u, setH, useInt8) ||
             !actorReadF32VecLE(payload, payloadBytes, off, histAttnB_, 1u) ||
-            !actorReadF32VecLE(payload, payloadBytes, off, histPoolW_, setO * (2u * setO)) ||
+            !readWeightMatrix(payload, payloadBytes, off, histPoolW_, setO, 2u * setO, useInt8) ||
             !actorReadF32VecLE(payload, payloadBytes, off, histPoolB_, setO) ||
             !actorReadF32VecLE(payload, payloadBytes, off, histPoolLnW_, setO) ||
             !actorReadF32VecLE(payload, payloadBytes, off, histPoolLnB_, setO)) {
@@ -655,6 +765,7 @@ bool NeubayActorRuntime::loadFromBinary(const std::uint8_t *data, std::size_t si
     worldModelEnsembleSize_ = wmEns;
     trainingSteps_ = trainSteps;
     safetyConfig_ = sCfg;
+    quantizedInt8_ = useInt8;
     loaded_ = true;
     return true;
 }
@@ -693,29 +804,17 @@ bool NeubayActorRuntime::encodeHistorySet(const std::vector<float> &pairFeatsFla
     for (std::size_t n = 0; n < pairCount; ++n) {
         const float *pf = pairFeatsFlat.data() + n * pIn;
         for (std::size_t j = 0; j < hs; ++j) {
-            const float *rowW = histFc1W_.data() + j * pIn;
-            double acc = static_cast<double>(histFc1B_[j]);
-            for (std::size_t k = 0; k < pIn; ++k) {
-                acc += static_cast<double>(pf[k]) * static_cast<double>(rowW[k]);
-            }
-            hRow[j] = acc;
+            hRow[j] = static_cast<double>(histFc1B_[j]) + dotRowF64FromF32(histFc1W_, j, pf);
         }
         layerNormLeakyReluInPlaceF64(hRow.data(), hs, histLn1W_.data(), histLn1B_.data());
 
         double *valOut = vals.data() + n * ds;
         for (std::size_t d = 0; d < ds; ++d) {
-            const float *rowW = histValW_.data() + d * hs;
-            double acc = static_cast<double>(histValB_[d]);
-            for (std::size_t j = 0; j < hs; ++j) {
-                acc += hRow[j] * static_cast<double>(rowW[j]);
-            }
-            valOut[d] = acc;
+            valOut[d] = static_cast<double>(histValB_[d]) + dotRowF64(histValW_, d, hRow.data());
         }
 
-        double logit = static_cast<double>(histAttnB_[0]) + static_cast<double>(pairLogConf[n]);
-        for (std::size_t j = 0; j < hs; ++j) {
-            logit += hRow[j] * static_cast<double>(histAttnW_[j]);
-        }
+        const double logit =
+            static_cast<double>(histAttnB_[0]) + static_cast<double>(pairLogConf[n]) + dotRowF64(histAttnW_, 0u, hRow.data());
         logits[n] = logit;
         if (logit > maxLogit) {
             maxLogit = logit;
@@ -747,12 +846,7 @@ bool NeubayActorRuntime::encodeHistorySet(const std::vector<float> &pairFeatsFla
 
     std::vector<double> outD(ds, 0.0);
     for (std::size_t d = 0; d < ds; ++d) {
-        const float *rowW = histPoolW_.data() + d * (2u * ds);
-        double acc = static_cast<double>(histPoolB_[d]);
-        for (std::size_t k = 0; k < 2u * ds; ++k) {
-            acc += pooled[k] * static_cast<double>(rowW[k]);
-        }
-        outD[d] = acc;
+        outD[d] = static_cast<double>(histPoolB_[d]) + dotRowF64(histPoolW_, d, pooled.data());
     }
     layerNormLeakyReluInPlaceF64(outD.data(), ds, histPoolLnW_.data(), histPoolLnB_.data());
 
@@ -1022,12 +1116,12 @@ bool NeubayActorRuntime::stepRaw(NeubayActorWorkspace &workspace) const {
     const std::size_t M = mlpHiddenDim_;
 
     // 1. Input encoder: Linear(obsDim -> H) + LayerNorm + LeakyReLU(0.01)
-    linearForwardF32(workspace.obs.data(), obsDim_, encInW_.data(), encInB_.data(), workspace.emb.data(), H);
+    linearForwardF32(workspace.obs.data(), encInW_, encInB_.data(), workspace.emb.data());
     layerNormLeakyReluInPlaceF32(workspace.emb.data(), H, encLnW_.data(), encLnB_.data());
 
     // 2. GRU cell: r, z, n gates matching PyTorch nn.GRUCell gate order [r, z, n]
-    linearForwardF32(workspace.emb.data(), H, gruWIh_.data(), gruBIh_.data(), workspace.gi.data(), 3u * H);
-    linearForwardF32(workspace.hidden.data(), H, gruWHh_.data(), gruBHh_.data(), workspace.gh.data(), 3u * H);
+    linearForwardF32(workspace.emb.data(), gruWIh_, gruBIh_.data(), workspace.gi.data());
+    linearForwardF32(workspace.hidden.data(), gruWHh_, gruBHh_.data(), workspace.gh.data());
 
     for (std::size_t i = 0; i < H; ++i) {
         const float r = sigmoidF32(workspace.gi[i] + workspace.gh[i]);
@@ -1048,14 +1142,14 @@ bool NeubayActorRuntime::stepRaw(NeubayActorWorkspace &workspace) const {
     }
 
     // 4. Two-layer LayerNorm + LeakyReLU MLP + Tanh output head
-    linearForwardF32(workspace.headIn.data(), fc1InDim_, fc1W_.data(), fc1B_.data(), workspace.u1.data(), M);
+    linearForwardF32(workspace.headIn.data(), fc1W_, fc1B_.data(), workspace.u1.data());
     layerNormLeakyReluInPlaceF32(workspace.u1.data(), M, ln1W_.data(), ln1B_.data());
 
-    linearForwardF32(workspace.u1.data(), M, fc2W_.data(), fc2B_.data(), workspace.u2.data(), M);
+    linearForwardF32(workspace.u1.data(), fc2W_, fc2B_.data(), workspace.u2.data());
     layerNormLeakyReluInPlaceF32(workspace.u2.data(), M, ln2W_.data(), ln2B_.data());
 
     std::array<float, DUAL_POLICY_ACTION_DIM> outAct{};
-    linearForwardF32(workspace.u2.data(), M, muW_.data(), muB_.data(), outAct.data(), actionDim_);
+    linearForwardF32(workspace.u2.data(), muW_, muB_.data(), outAct.data());
     for (std::size_t a = 0; a < actionDim_; ++a) {
         const float v = std::tanh(outAct[a]);
         if (!std::isfinite(v)) {

@@ -17,6 +17,8 @@ constexpr std::uint32_t ACTOR_FLAG_DUAL_LIMIT = 0x0004u;
 constexpr std::uint32_t ACTOR_FLAG_WINNER_SUMMARY = 0x0008u;
 constexpr std::uint32_t ACTOR_FLAG_DEEPSETS = 0x0010u;
 constexpr std::uint32_t ACTOR_FLAG_DEEPSETS_H3_ONLY = 0x0020u;
+constexpr std::uint32_t ACTOR_FLAG_INT8_PER_CHANNEL = 0x0040u;
+constexpr float MAX_INT8_ROW_SCALE = 1.0e6f;
 constexpr std::size_t MAX_ACTOR_BIN_BYTES = 2u * 1024u * 1024u;
 
 constexpr std::size_t POLICY_LIVE_OBS_DIM = 10u;
@@ -126,6 +128,16 @@ struct NeubayActorWorkspace {
     void resetHidden();
 };
 
+/// Resolve the canonical target yield hint for closed-loop Actor conditioning.
+/// On `[RL] Adaptive Espresso` (`isAdaptiveProfile == true`), NEVER feed back the profile's
+/// EMA-updated deadman fallback volumetric target (`profileVolumetricTargetG`) — always pass
+/// the neutral training nominal `stylePrior.suggestedYieldG(doseG)` (2.0 * dose for Open Adaptive)
+/// so previous shots or beans never drift the Actor's yield corridor.
+/// On standard profiles (`isAdaptiveProfile == false`), honor a valid profile target (>= 10 g)
+/// clamped to `[minYieldG, maxYieldG]`, falling back to `stylePrior.suggestedYieldG(doseG)`.
+float resolveTargetYieldHintG(bool isAdaptiveProfile, float profileVolumetricTargetG, float doseG,
+                              const BrewStylePrior &stylePrior, float minYieldG = 15.0f, float maxYieldG = 85.0f);
+
 /// Extract 8 normalized physical summary features from a 22D reward feature vector.
 bool extractShotPhysicalSummary8d(const RewardShotFeatures22 &features,
                                   std::array<float, HISTORY_PHYS_SUMMARY_DIM> &outSummary);
@@ -145,6 +157,7 @@ class NeubayActorRuntime {
     void clear();
 
     bool isLoaded() const { return loaded_; }
+    bool isQuantizedInt8() const { return quantizedInt8_; }
     std::size_t obsDim() const { return obsDim_; }
     std::size_t h3EmbDim() const { return h3EmbDim_; }
     std::size_t rnnHiddenDim() const { return rnnHiddenDim_; }
@@ -186,10 +199,37 @@ class NeubayActorRuntime {
                  float dtS = 0.25f) const;
 
   private:
+    /// Compact 2D weight matrix supporting both legacy FP32 and per-channel symmetric INT8 (`[-127, +127]`).
+    /// Only one storage representation is populated at runtime, keeping INT8 models at ~191 KiB RAM/PSRAM.
+    struct WeightMatrix {
+        std::size_t rows = 0;
+        std::size_t cols = 0;
+        bool isInt8 = false;
+        std::vector<float> f32;
+        std::vector<std::int8_t> i8;
+        std::vector<float> scales;
+
+        void clear() {
+            rows = 0;
+            cols = 0;
+            isInt8 = false;
+            f32.clear();
+            i8.clear();
+            scales.clear();
+        }
+    };
+
+    static bool readWeightMatrix(const std::uint8_t *buf, std::size_t size, std::size_t &offset, WeightMatrix &dst,
+                                 std::size_t rows, std::size_t cols, bool useInt8);
+    static void linearForwardF32(const float *x, const WeightMatrix &w, const float *b, float *y);
+    static double dotRowF64(const WeightMatrix &w, std::size_t rowIdx, const double *x);
+    static double dotRowF64FromF32(const WeightMatrix &w, std::size_t rowIdx, const float *x);
+
     bool encodeHistorySet(const std::vector<float> &pairFeatsFlat, const std::vector<float> &pairLogConf,
                           std::size_t pairCount, std::vector<float> &outSetEmb) const;
 
     bool loaded_ = false;
+    bool quantizedInt8_ = false;
     std::size_t obsDim_ = 0;
     std::size_t h3EmbDim_ = 0;
     std::size_t rnnHiddenDim_ = 0;
@@ -209,17 +249,20 @@ class NeubayActorRuntime {
     PolicySafetyConfig safetyConfig_{};
 
     // Core Recurrent Actor weights (exact ACTOR_WEIGHT_ORDER)
-    std::vector<float> encInW_, encInB_, encLnW_, encLnB_;
-    std::vector<float> gruWIh_, gruBIh_, gruWHh_, gruBHh_;
-    std::vector<float> fc1W_, fc1B_, ln1W_, ln1B_;
-    std::vector<float> fc2W_, fc2B_, ln2W_, ln2B_;
-    std::vector<float> muW_, muB_;
+    WeightMatrix encInW_;
+    std::vector<float> encInB_, encLnW_, encLnB_;
+    WeightMatrix gruWIh_, gruWHh_;
+    std::vector<float> gruBIh_, gruBHh_;
+    WeightMatrix fc1W_, fc2W_, muW_;
+    std::vector<float> fc1B_, ln1W_, ln1B_;
+    std::vector<float> fc2B_, ln2W_, ln2B_;
+    std::vector<float> muB_;
 
     // DeepSets + Attention History Encoder weights (exact ACTOR_HISTORY_SET_WEIGHT_ORDER)
-    std::vector<float> histFc1W_, histFc1B_, histLn1W_, histLn1B_;
-    std::vector<float> histValW_, histValB_;
-    std::vector<float> histAttnW_, histAttnB_;
-    std::vector<float> histPoolW_, histPoolB_, histPoolLnW_, histPoolLnB_;
+    WeightMatrix histFc1W_, histValW_, histAttnW_, histPoolW_;
+    std::vector<float> histFc1B_, histLn1W_, histLn1B_;
+    std::vector<float> histValB_, histAttnB_;
+    std::vector<float> histPoolB_, histPoolLnW_, histPoolLnB_;
 };
 
 struct NeubayModelSource {

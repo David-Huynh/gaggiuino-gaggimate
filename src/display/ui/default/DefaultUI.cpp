@@ -924,7 +924,7 @@ void DefaultUI::showAutoTuningSettings() {
     autoTuningTargetDropdown = lv_dropdown_create(body);
     lv_obj_set_pos(autoTuningTargetDropdown, 124, y);
     lv_obj_set_size(autoTuningTargetDropdown, bodyWidth - 132, 40);
-    lv_dropdown_set_options(autoTuningTargetDropdown, "Recipe\nProfile warp\nBoth (6D)");
+    lv_dropdown_set_options(autoTuningTargetDropdown, "Adaptive (2D)\nStatic (3D)");
     lv_obj_set_style_bg_color(autoTuningTargetDropdown, themeColor(1), 0);
     lv_obj_set_style_text_color(autoTuningTargetDropdown, themeColor(0), 0);
     lv_obj_set_style_border_color(autoTuningTargetDropdown, themeColor(0), 0);
@@ -1208,7 +1208,7 @@ void DefaultUI::confirmLiveAssistEnable() {
     createAutoTuningLabel(card, "Enable Live Assist?", 8, 8, width - 48, &lv_font_montserrat_20, themeColor(0));
     lv_obj_t *label = createAutoTuningLabel(
         card,
-        "Live Assist dynamically adjusts pump pressure/flow at 4 Hz within +/-2.5 bar and +/-1.2 ml/s "
+        "Live Assist adjusts pump pressure, flow, and yield at 4 Hz within safe envelopes "
         "with a 500 ms safety lease.",
         8, 56, width - 56, &lv_font_montserrat_16, themeColor(0));
     lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
@@ -1749,10 +1749,14 @@ void DefaultUI::updateAutoTuningSettingsModal() {
         if (onBoardReady) {
             status += String(" | Live Assist: ") + (liveAssistOn ? "On" : "Off");
         }
-#endif
+        if (!dialInOn && settings.getRLBeanContextId().isEmpty()) {
+            status += liveAssistOn ? "\nNo Learning (select bean to learn)" : "\nSelect a bean to enable Dial-In";
+        }
+#else
         if (!dialInOn && settings.getRLBeanContextId().isEmpty()) {
             status += "\nSelect a bean to enable Dial-In";
         }
+#endif
     }
     lv_label_set_text(autoTuningStatusLabel, status.c_str());
 
