@@ -20,20 +20,14 @@
 #include <string>
 #include <vector>
 
-namespace EspressoRL {
-class CombinedHydraulicPredictor;
-class CemGpMpcController;
-} // namespace EspressoRL
-
-/// On-board EspressoRL adapter for ESP32-S3 N16R8 (Core-1 PSRAM worker + 4 Hz Shadow/Live CEM GP-MPC).
-///
-/// Architectural guarantees:
-/// - Lives strictly in the firmware adapter layer; translates Gaggimate events into canonical
-///   lib/EspressoRLCore types.
-/// - Defaults to Shadow Mode (logs MPC proposals without actuating pump setpoints until explicitly armed).
-/// - All large model workspaces reside in 8 MB PSRAM via makePsramUnique (zero internal SRAM bloat).
-/// - Between-shot VFE Nyström refreshes and Gauss-Hermite VI CPBO fits run on Core 1 at low priority
-///   with a 20 ms cooperative YieldCallback that feeds TWDT and aborts within <25 ms if a brew starts.
+/// On-board EspressoRL adapter for ESP32-S3 N16R8:
+/// - Inner loop: 4 Hz closed-loop Recurrent NEUBAY RL Actor (`v6_deepsets`, `/rll/actor.bin`)
+///   conditioned on Distance-Gated H3 Preference History (`/rll/h3.bin`) and equipped BrewStylePrior.
+/// - Outer loop: 2D `[grind, dose]` Gauss-Hermite VI CPBO (with mandatory 3D static-profile BO fallback),
+///   safe per-shot trust-region step caps, and Shot-1 PiBO monotonic hydraulic prior.
+/// - Defaults to Shadow Mode (evaluates & logs 4 Hz RL proposals without actuating pump setpoints until armed).
+/// - All model weights and CPBO workspaces reside in 8 MB PSRAM via makePsramUnique (zero internal SRAM bloat).
+/// - Between-shot CPBO fits run on Core 1 at low priority with a 20 ms cooperative YieldCallback.
 class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimizerPort {
   public:
     OnBoardEspressoRLPlugin();
@@ -52,8 +46,11 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
     }
     std::uint8_t controlMode() const override { return controlMode_.load(std::memory_order_acquire); }
     bool setControlMode(std::uint8_t mode) override;
-    bool resetActiveSplineDelta() override;
+    bool resetActiveSplineDelta() override { return false; }
     bool reloadCommunityPrior() override;
+    bool installNeuralModelOverride(const char *kind, const std::uint8_t *bytes, std::size_t len,
+                                    std::string &errorOut) override;
+    bool clearNeuralModelOverride(const char *kind, std::string &errorOut) override;
     AutoTuning::OnBoardRuntimeTelemetry runtimeTelemetry() const override;
     AutoTuning::ShotSubmissionResult submitShot(AutoTuning::ShotRecord const &shot,
                                                 AutoTuning::ShotDeliveryAttempt const &attempt) override;
@@ -67,15 +64,21 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
 
     enum class WorkKind : uint8_t {
         LoadPersistedState,
-        ReloadPrior,
+        ReloadModels,
+        InstallModelOverride,
+        ClearModelOverride,
         IngestShot,
         ProcessPreference,
         ProposeExploration,
         SwitchControlMode,
-        ResetSpline,
         PersistState,
         ResetContext,
         RefreshStatus,
+    };
+
+    struct PendingModelOverride {
+        std::string kind; // "actor" or "h3"
+        std::vector<std::uint8_t, PsramStlAllocator<std::uint8_t>> bytes;
     };
 
     struct PendingShotWork {
@@ -97,7 +100,6 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
         float targetYieldG = 36.0f;
         float beverageOutG = 0.0f;
         float shotTimeS = 0.0f;
-        std::array<float, 3> realizedSplineDelta{0.0f, 0.0f, 0.0f};
         bool hasUsableDose = false;
         bool localOptimizationEnabled = true;
         bool excludeFromOptimization = false;
@@ -110,6 +112,8 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
         std::uint8_t targetControlMode = 0;
         std::unique_ptr<PendingShotWork, PsramDeleter<PendingShotWork>> shot;
         std::unique_ptr<AutoTuning::PreferenceFeedback, PsramDeleter<AutoTuning::PreferenceFeedback>> preference;
+        std::unique_ptr<PendingModelOverride, PsramDeleter<PendingModelOverride>> modelOverride;
+        std::string clearModelKind;
         std::string explorationSourceShotId;
     };
 
@@ -122,22 +126,24 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
     void maybeBackfillInitialRecommendation();
     void syncCachedTelemetryLocked();
     void handleSwitchControlMode(std::uint8_t mode);
-    void handleResetSpline();
     bool applyLatestRecommendation(const std::string &recommendationId);
     bool ignoreLatestRecommendation(const std::string &recommendationId);
     void handleStopBest(Event &event);
     void handleResumeExploration(Event &event);
     void loadPersistedState();
-    void loadCommunityPrior();
+    void loadNeuralModels();
+    void handleInstallModelOverride(PendingModelOverride const &overrideData);
+    void handleClearModelOverride(std::string const &kind);
     bool savePersistedState();
     void clearPersistedState();
+    void updateAdaptiveFallbackProfileIfApplicable(PendingShotWork const &shot);
     void publishLiveTelemetryEvent(const AutoTuning::OnBoardRuntimeTelemetry &t);
     void publishStatusEvent();
     void queueMainThreadEvent(Event event);
     void drainMainThreadEvents();
     bool enqueueWork(WorkItem item);
     bool isOnBoardSelected() const;
-    bool isLiveMpcEnabled() const {
+    bool isLiveRlEvaluationEnabled() const {
         return !shadowModeOnly_.load(std::memory_order_acquire) ||
                shadowLoggingEnabled_.load(std::memory_order_acquire);
     }
@@ -160,24 +166,29 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
     std::atomic<bool> workspaceReady_{false};
     std::atomic<bool> brewActive_{false};
     std::atomic<bool> otaActive_{false};
-    std::atomic<bool> shadowModeOnly_{true};       // Safe default: Live Assist OFF until explicitly enabled.
+    std::atomic<bool> shadowModeOnly_{true};       // Safe default: Live Assist OFF until explicitly armed.
     std::atomic<bool> shadowLoggingEnabled_{true}; // Default ON: quiet 4 Hz shadow evaluation/logging while Live Assist is OFF.
-    std::atomic<std::uint8_t> controlMode_{0};     // 0=recipe_only, 1=spline_only, 2=joint_6d
+    std::atomic<std::uint8_t> controlMode_{0};     // 0=neubay_rl_2d, 1=static_profile_3d
     std::atomic<bool> persistenceAvailable_{false};
     std::atomic<bool> persistedStateLoaded_{false};
-    std::atomic<bool> priorLoaded_{false};
+    std::atomic<bool> modelsLoaded_{false}; // True only when both Actor and H3 pass zero-trust verification.
+    std::atomic<bool> actorOverrideInstalled_{false};
+    std::atomic<bool> h3OverrideInstalled_{false};
+    std::atomic<std::uint32_t> activeActorBytes_{0};
+    std::atomic<std::uint32_t> activeH3Bytes_{0};
 
-    // Active live-shot parameters captured at brew start & realized live actuation tracking.
-    float liveGrindSteps_ = 0.0f; // Canonical sign: positive = finer / higher resistance
+    // Active live-shot state captured at brew start.
     float liveDoseG_ = 18.0f;
     float liveTargetYieldG_ = 36.0f;
+    float livePrevPressureTargetBar_ = 1.0f;
+    float livePrevFlowTargetMlS_ = 4.0f;
+    float livePrevYieldStopG_ = 36.0f;
+    std::uint8_t livePrevPumpMode_ = 1u; // 1=PRESSURE, 2=FLOW
+    bool liveValveLatchStarted_ = false;
+    bool liveIsAdaptiveProfile_ = false;
     std::uint32_t liveSampleCount_ = 0;
     float maxLiveWeightG_ = 0.0f;
     std::string currentLiveShotId_;
-    std::array<float, 3> shotAppliedSplineDelta_{0.0f, 0.0f, 0.0f};
-    bool shotHadLiveActuation_ = false;
-    std::string lastLiveShotId_;
-    std::array<float, 3> lastLiveRealizedSpline_{0.0f, 0.0f, 0.0f};
     std::uint32_t lastStatusPublishMs_ = 0;
 };
 

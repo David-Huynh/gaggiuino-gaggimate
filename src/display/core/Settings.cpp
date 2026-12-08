@@ -547,10 +547,10 @@ void Settings::setRLOnBoardShadowOnly(const bool shadowOnly) { rlOnBoardShadowOn
 void Settings::setRLOnBoardShadowLogging(const bool enabled) { rlOnBoardShadowLogging.set(enabled); }
 
 void Settings::setRLOnBoardControlMode(const String &controlMode) {
-    if (controlMode == "spline_only" || controlMode == "joint_6d") {
-        rlOnBoardControlMode.set(controlMode);
+    if (controlMode == "static_profile_3d" || controlMode == "recipe_only") {
+        rlOnBoardControlMode.set("static_profile_3d");
     } else {
-        rlOnBoardControlMode.set("recipe_only");
+        rlOnBoardControlMode.set("neubay_rl_2d");
     }
 }
 

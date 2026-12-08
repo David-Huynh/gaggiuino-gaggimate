@@ -31,7 +31,7 @@ namespace {
 constexpr const char *LOG_TAG = "CommunityUpload";
 constexpr const char *PENDING_INSTALL_ID = "__pending_install__";
 constexpr const char *PRIOR_DIR = "/rll";
-constexpr const char *PRIOR_ARTIFACT_PATH = "/rll/prior.bin";
+constexpr const char *PRIOR_ARTIFACT_PATH = "/rll/h3.bin";
 constexpr std::uint32_t CLOUD_SYNC_STACK_BYTES = 8192u;
 constexpr std::uint32_t IDLE_POLL_INTERVAL_MS = 5000u;
 constexpr std::uint32_t STATUS_REFRESH_INTERVAL_MS = 20000u;
@@ -786,7 +786,7 @@ bool CommunityUploadPlugin::finalizePayloadForInstall(const String &installId, c
 }
 
 bool CommunityUploadPlugin::writePriorAtomically(const std::uint8_t *bytes, std::size_t len) const {
-    if (bytes == nullptr || len < EspressoRL::ETP1_HEADER_SIZE || len > EspressoRL::ETP1_MAX_BYTES) {
+    if (bytes == nullptr || len < EspressoRL::BIN_HEADER_SIZE || len > EspressoRL::MAX_H3_BIN_BYTES) {
         return false;
     }
     auto flashLease = StorageCoordinator::instance().acquireFlash();
@@ -951,7 +951,7 @@ void CommunityUploadPlugin::runDirectSyncPass() {
         }
     }
 
-    // 3. Daily read-only signed ETP1 community prior sync while idle.
+    // 3. Daily read-only signed H3R1 preference encoder sync while idle.
     const String priorUrl = settings.getEffectiveRLPriorUrl();
     nowSec = EpochTime::now();
     const std::int64_t lastPrior = lastPriorCheckEpoch_.load(std::memory_order_acquire);
@@ -970,7 +970,7 @@ void CommunityUploadPlugin::runDirectSyncPass() {
                 if (auto *onBoard = controller->getOnBoardOptimizer()) {
                     onBoard->reloadCommunityPrior();
                 }
-                ESP_LOGI(LOG_TAG, "Updated verified community ETP1 prior (%u B)",
+                ESP_LOGI(LOG_TAG, "Updated verified community H3R1 encoder (%u B)",
                          static_cast<unsigned>(prior.bytes.size()));
             } else {
                 nextPriorRetryEpoch_.store(nowSec + PRIOR_ERROR_RETRY_S, std::memory_order_release);

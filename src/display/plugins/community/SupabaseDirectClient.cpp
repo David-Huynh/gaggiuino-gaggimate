@@ -110,12 +110,12 @@ bool powYieldHook(void *ctx) {
     return true;
 }
 
-bool verifyDownloadedEtp1(const std::uint8_t *data, std::size_t len, String &detailOut) {
-    if (data == nullptr || len < EspressoRL::ETP1_HEADER_SIZE || len > EspressoRL::ETP1_MAX_BYTES) {
-        detailOut = "prior size out of bounds";
+bool verifyDownloadedH3(const std::uint8_t *data, std::size_t len, String &detailOut) {
+    if (data == nullptr || len < EspressoRL::BIN_HEADER_SIZE || len > EspressoRL::MAX_H3_BIN_BYTES) {
+        detailOut = "H3R1 artifact size out of bounds";
         return false;
     }
-    auto decoded = makePsramUnique<EspressoRL::TrajectoryTastePrior>();
+    auto decoded = makePsramUnique<EspressoRL::PreferenceH3Encoder>();
     if (!decoded) {
         detailOut = "out of psram";
         return false;
@@ -127,13 +127,13 @@ bool verifyDownloadedEtp1(const std::uint8_t *data, std::size_t len, String &det
         detailOut = "invalid compiled prior pubkey";
         return false;
     }
-    if (!EspressoRL::decodeEtp1(data, len, *decoded, pinnedPubKey, true) || !decoded->approved) {
-        detailOut = "prior failed Ed25519 signature/CRC/approval verification";
+    if (!decoded->loadFromBinary(data, len, pinnedPubKey, true)) {
+        detailOut = "H3R1 artifact failed Ed25519 signature/CRC/schema verification";
         return false;
     }
 #else
-    if (!EspressoRL::decodeEtp1(data, len, *decoded, nullptr, false) || !decoded->approved) {
-        detailOut = "prior failed ETP1 CRC/schema/approval verification";
+    if (!decoded->loadFromBinary(data, len, nullptr, false)) {
+        detailOut = "H3R1 artifact failed CRC/schema verification";
         return false;
     }
 #endif
@@ -424,7 +424,7 @@ PriorFetchResult fetchCommunityPrior(const String &priorUrl, const String &curre
         result.detail = "Out of memory";
         return result;
     }
-    capture->maxBodyBytes = EspressoRL::ETP1_MAX_BYTES;
+    capture->maxBodyBytes = EspressoRL::MAX_H3_BIN_BYTES;
 
     arduino_esp_crt_bundle_set(gm_ca_bundle);
     esp_http_client_config_t cfg = {};
@@ -476,7 +476,7 @@ PriorFetchResult fetchCommunityPrior(const String &priorUrl, const String &curre
     result.etag = capture->etag;
     if (err != ESP_OK) {
         result.outcome = capture->bodyTruncated ? PriorFetchOutcome::InvalidArtifact : PriorFetchOutcome::TransientError;
-        result.detail = capture->bodyTruncated ? "Prior artifact exceeds 4 KiB ETP1 limit"
+        result.detail = capture->bodyTruncated ? "Prior artifact exceeds H3R1 size limit"
                                                : (String("Prior fetch failed: ") + esp_err_to_name(err));
         return result;
     }
@@ -495,7 +495,7 @@ PriorFetchResult fetchCommunityPrior(const String &priorUrl, const String &curre
     }
 
     String verifyErr;
-    if (!verifyDownloadedEtp1(capture->body.data(), capture->body.size(), verifyErr)) {
+    if (!verifyDownloadedH3(capture->body.data(), capture->body.size(), verifyErr)) {
         result.outcome = PriorFetchOutcome::InvalidArtifact;
         result.detail = verifyErr;
         return result;

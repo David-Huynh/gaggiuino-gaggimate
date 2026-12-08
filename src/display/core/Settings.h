@@ -779,7 +779,7 @@ class Settings {
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     Property<bool> rlOnBoardShadowOnly{registry, "rl_ob_shad", true};
     Property<bool> rlOnBoardShadowLogging{registry, "rl_ob_slog", true};
-    Property<String> rlOnBoardControlMode{registry, "rl_ob_mode", "recipe_only"};
+    Property<String> rlOnBoardControlMode{registry, "rl_ob_mode", "neubay_rl_2d"};
     Property<String> rlUploadEd25519Seed{registry, "rl_up_edsk", ""};
     Property<String> rlUploadEd25519Pub{registry, "rl_up_edpk", ""};
     Property<String> rlPriorUrl{registry, "rl_prior_url", ""};

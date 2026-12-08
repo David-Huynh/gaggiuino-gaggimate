@@ -1264,8 +1264,7 @@ void DefaultUI::setAutoTuningTargetFromIndex(const uint16_t index) {
         return;
     }
     const OnBoardOpt::ControlMode target =
-        index == 1 ? OnBoardOpt::ControlMode::SplineOnly
-                   : (index == 2 ? OnBoardOpt::ControlMode::Joint6D : OnBoardOpt::ControlMode::RecipeOnly);
+        index == 1 ? OnBoardOpt::ControlMode::StaticProfile3D : OnBoardOpt::ControlMode::NeubayRL2D;
     if (onBoard->setControlMode(static_cast<std::uint8_t>(target))) {
         controller->getSettings().setRLOnBoardControlMode(OnBoardOpt::controlModeKey(target));
         controller->getSettings().save(true);
@@ -1716,7 +1715,7 @@ void DefaultUI::updateAutoTuningSettingsModal() {
     setAutoTuningSwitchState(autoTuningLiveAssistSwitch, liveAssistOn, onBoardReady && !controller->isActive());
     if (autoTuningTargetDropdown != nullptr) {
         const String obMode = settings.getRLOnBoardControlMode();
-        const uint16_t targetIdx = obMode == "spline_only" ? 1 : (obMode == "joint_6d" ? 2 : 0);
+        const uint16_t targetIdx = (obMode == "static_profile_3d" || obMode == "recipe_only") ? 1 : 0;
         lv_dropdown_set_selected(autoTuningTargetDropdown, targetIdx);
         if (onBoardReady && !controller->isActive()) {
             lv_obj_clear_state(autoTuningTargetDropdown, LV_STATE_DISABLED);
