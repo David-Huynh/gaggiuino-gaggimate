@@ -1,10 +1,10 @@
 #ifndef ESPRESSORL_CORE_ONBOARD_CPBO_PIPELINE_H
 #define ESPRESSORL_CORE_ONBOARD_CPBO_PIPELINE_H
 
+#include "CpboHydraulicPrior.h"
 #include "EmbeddedCpbo.h"
-#include "HydraulicWorldModel.h"
 #include "OnBoardOptimizationMode.h"
-#include "TrajectoryPrior.h"
+#include "PreferenceH3Encoder.h"
 
 #include <array>
 #include <cstddef>
@@ -27,64 +27,44 @@ double quantizeStep(double val, double minVal, double maxVal, double resolution)
 /// Deterministic FNV-1a 64-bit optimization run identifier from an active context key.
 std::string makeDeterministicRunId(const std::string &contextKey);
 
-/// Machine-agnostic hydraulic tick observation for between-shot residual extraction.
-struct HydraulicShotSample {
-    float pressureBar = 0.0f;
-    float pumpFlowMlS = 0.0f;
-    float measuredFlowGS = 0.0f;
-    float rawFlowGS = 0.0f;
-    float weightG = 0.0f;
-    float waterPumpedMl = 0.0f;
-    float targetPressureBar = 0.0f;
-    float targetFlowMlS = 0.0f;
-    bool valveOpen = false;
-    std::uint8_t systemInfo = 0;
-};
-
-/// Extract active extraction ticks and clamped log-conductance residuals (obsEll - mPhys)
-/// relative to the hydraulic physics prior, filtering extended-recording and cup-removal ticks.
-/// Caller provides buffers of length >= count so embedded callers can allocate in PSRAM.
-/// Returns the number of extracted active residual samples written to outFeatures/outResiduals.
-std::size_t extractHydraulicShotResiduals(const HydraulicShotSample *samples, std::size_t count,
-                                          float hydraulicGrindSteps, float doseG,
-                                          const HydraulicPhysicsConfig &physCfg, float *outQPump, float *outQBev,
-                                          std::uint8_t *outActiveMask, FeatureVec4 *outFeatures, float *outResiduals);
-
 /// Canonical numeric bounds & step resolutions for CPBO recipe normalization and quantization.
 struct CpboRecipeDomain {
-    double grindRadiusSteps = 10.0;
-    double doseMinG = 14.0;
-    double doseMaxG = 22.0;
-    double targetOutputMinG = 20.0;
-    double targetOutputMaxG = 60.0;
+    double grindRadiusSteps = 25.0;
+    double doseMinG = 16.0;
+    double doseMaxG = 20.0;
+    double targetOutputMinG = 15.0;
+    double targetOutputMaxG = 95.0;
     double grindResolutionSteps = 0.5;
     double doseResolutionG = 0.1;
     double yieldResolutionG = 0.5;
+
+    static CpboRecipeDomain forBasket(double basketSizeG = 18.0, double doseMarginG = 2.0,
+                                      double grindRadius = 25.0);
 };
 
 /// Normalized point stored in an active on-board CPBO run.
 struct CpboObservedPoint {
-    double grindSteps = 0.0;
+    double grindSteps = 0.0; // relative grind steps in grinder's native numeric direction
     double doseG = 18.0;
     double targetYieldG = 36.0;
     double beverageOutG = 0.0;
-    std::array<float, OnBoardOpt::SPLINE_KNOT_COUNT> splineDelta{0.0f, 0.0f, 0.0f};
-    std::uint8_t normDim = 3;
-    std::array<double, 6> normX{0.5, 0.5, 0.5, 0.5, 0.5, 0.5};
+    std::array<double, 3> normX{0.5, 0.5, 0.5}; // [fineness_norm, dose_norm, yield_norm]
     std::array<double, PHYSICS_PROXY_DIM> phi0{};
-    bool hasTrajectoryFeatures = false;
-    TrajectoryFeatureVec trajFeatures{};
+    bool hasObservedConductance = false;
+    double observedConductance = 0.0; // Darcy G = Q / sqrt(max(P, 0.25))
+    bool hasRewardFeatures = false;
+    RewardShotFeatures22 rewardFeatures{};
 };
 
-/// Normalize a realized shot's recipe and optional 3-knot B-spline warp into a CpboObservedPoint.
+/// Normalize a realized shot's recipe into a CpboObservedPoint (`higherIsCoarser` sets canonical fineness sign).
 bool buildCpboObservedPoint(OnBoardOpt::ControlMode mode, const CpboRecipeDomain &domain, double relativeGrindSteps,
-                            double doseG, double targetYieldG, double beverageOutG,
-                            const std::array<float, OnBoardOpt::SPLINE_KNOT_COUNT> &realizedSplineDelta,
+                            bool higherIsCoarser, double doseG, double targetYieldG, double beverageOutG,
                             CpboObservedPoint &outPoint);
 
 struct CpboStepInput {
-    OnBoardOpt::ControlMode mode = OnBoardOpt::ControlMode::RecipeOnly;
+    OnBoardOpt::ControlMode mode = OnBoardOpt::ControlMode::NeubayRL2D;
     CpboRecipeDomain domain{};
+    bool higherIsCoarser = false;
     const CpboObservedPoint *points = nullptr;
     std::size_t pointCount = 0;
     const ComparisonPair *comparisons = nullptr;
@@ -93,27 +73,23 @@ struct CpboStepInput {
     Level1TrustRegionState trustRegion{};
     PreferenceGPConfig gpConfig{};
     TrustRegionConfig trustRegionConfig{};
+    PerShotStepCapConfig stepCapConfig{};
     MESConfig mesConfig{};
     std::uint64_t mesSeed = 17ULL;
 
-    // Optional approved community trajectory prior + hydraulic predictor for candidate rollouts.
-    const TrajectoryTastePrior *communityPrior = nullptr;
-    const CombinedHydraulicPredictor *hydraulicPredictor = nullptr;
-    std::uint64_t tasteGoalHash = 0ULL;
-    float basePeakPressureBar = 8.5f;
-    float baseTailPressureBar = 5.5f;
-    float baseTemperatureC = 93.0f;
+    // Optional style prior for early Shot-1..3 monotonic Darcy hydraulic prior (PiBO weighting).
+    const BrewStylePrior *stylePrior = nullptr;
+    HydraulicPriorConfig hydraulicPriorConfig{};
 };
 
 struct CpboStepResult {
     bool valid = false;
     bool cancelled = false;
+    bool usedHydraulicPrior = false;
     double nextGrindRel = 0.0;
     double nextDoseG = 18.0;
     double nextYieldG = 36.0;
     double nextGrindDeltaFromAnchor = 0.0;
-    bool hasSplineDelta = false;
-    std::array<float, OnBoardOpt::SPLINE_KNOT_COUNT> nextSplineDelta{0.0f, 0.0f, 0.0f};
     double confidence = 0.0;
     double acquisitionValue = 0.0;
     EmbeddedPreferenceGPModel model{};
@@ -121,45 +97,41 @@ struct CpboStepResult {
 
 /// Pure-STL end-to-end on-board CPBO optimization step:
 ///   1. Zero-trust input/domain validation.
-///   2. Fits EmbeddedRobustScaler over observed points + 3x3x3 domain/spline scaffold.
-///   3. Evaluates optional TrajectoryTastePrior over training points and candidate hydraulic rollouts.
-///   4. Fits 20-pt Gauss-Hermite VI Preference GP and computes lengthscale-shaped trust region bounds.
-///   5. Generates deterministic 3D/6D trust-region candidates and evaluates CPBO-MES acquisition.
-///   6. Quantizes and validates the winning physical recipe and/or 3-knot B-spline warp.
+///   2. Fits EmbeddedRobustScaler over observed points + 3x3x3 domain scaffold.
+///   3. Fits 20-pt Gauss-Hermite VI Preference GP and computes lengthscale-shaped trust region bounds.
+///   4. Applies safe per-shot physical step caps (+/- 4 steps uncalibrated, +/- 8 once calibrated).
+///   5. Locks yield to anchor in NeubayRL2D (2D [grind, dose]), or allows 3D [grind, dose, yield] in StaticProfile3D.
+///   6. Evaluates CPBO-MES with optional decaying PiBO monotonic hydraulic prior weights.
+///   7. Quantizes and validates the winning physical recipe.
 bool runOnBoardCpboStep(const CpboStepInput &in, CpboStepResult &out, YieldCallback onYield = nullptr,
                         void *yieldCtx = nullptr);
 
 struct InitialCpboExplorationInput {
-    OnBoardOpt::ControlMode mode = OnBoardOpt::ControlMode::RecipeOnly;
+    OnBoardOpt::ControlMode mode = OnBoardOpt::ControlMode::NeubayRL2D;
     CpboRecipeDomain domain{};
     CpboObservedPoint baselinePoint{};
     bool higherIsCoarser = false;
+    PerShotStepCapConfig stepCapConfig{};
 
-    // Optional approved community trajectory prior + hydraulic predictor for prior-guided Shot #2 selection.
-    const TrajectoryTastePrior *communityPrior = nullptr;
-    const CombinedHydraulicPredictor *hydraulicPredictor = nullptr;
-    std::uint64_t tasteGoalHash = 0ULL;
-    float basePeakPressureBar = 8.5f;
-    float baseTailPressureBar = 5.5f;
-    float baseTemperatureC = 93.0f;
+    // Optional style prior for Shot-1 Darcy hydraulic direction guidance.
+    const BrewStylePrior *stylePrior = nullptr;
+    HydraulicPriorConfig hydraulicPriorConfig{};
 };
 
 struct InitialCpboExplorationResult {
     bool valid = false;
-    bool usedCommunityPrior = false;
+    bool usedHydraulicPrior = false;
     double nextGrindRel = 0.0;
     double nextDoseG = 18.0;
     double nextYieldG = 36.0;
     double nextGrindDeltaFromBaseline = 0.0;
-    bool hasSplineDelta = false;
-    std::array<float, OnBoardOpt::SPLINE_KNOT_COUNT> nextSplineDelta{0.0f, 0.0f, 0.0f};
     double confidence = 0.5;
 };
 
-/// Propose a domain-clamped, safety-validated Shot #2 exploration recommendation after Shot #1
-/// across all 3 control modes (RecipeOnly, SplineOnly, Joint6D). Uses an approved ETP1 community
-/// prior + hydraulic predictor rollout when loaded, or falls back to a deterministic gentle probe
-/// (±1.0 grind step / ±2.0 g yield / initial spline warp).
+/// Propose a domain-clamped, step-capped Shot #2 exploration recommendation after Shot #1.
+/// Uses the Shot-1 MonotonicConductanceModel when an informative BrewStylePrior + observed conductance exist
+/// (moving safely up to +/- maxGrindStepPerShot in the physically correct direction), or falls back to a
+/// deterministic gentle probe (+/- 1.0 grind step) when style is Open Adaptive / conductance unavailable.
 bool proposeInitialCpboExploration(const InitialCpboExplorationInput &in, InitialCpboExplorationResult &out);
 
 } // namespace EspressoRL

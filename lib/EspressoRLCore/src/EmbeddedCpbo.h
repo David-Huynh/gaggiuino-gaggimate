@@ -222,11 +222,13 @@ bool conditionalJndProbsBivariateTruncated(double meanX, double meanA, double co
                                            bool &outUsedGibbs);
 
 /// Pure float64 CPBO-MES using O(K^2) centering + Gumbel max bins + conditional Gauss-Legendre quadrature.
+/// Optional `priorLogWeights [candidateCount]` applies PiBO prior-weighted acquisition without distorting MES entropy.
 bool evaluateEmbeddedCpboMes(const double *posteriorMean, const double *posteriorCov, std::size_t pointCount,
                              const std::size_t *candidateIndices, std::size_t candidateCount,
                              const std::size_t *maximumIndices, std::size_t maximumCount, std::size_t anchorIndex,
                              double gamma, double sigmaPref, const MESConfig &cfg, std::uint64_t seed,
-                             EmbeddedMESResult &outResult, YieldCallback onYield = nullptr, void *yieldCtx = nullptr);
+                             EmbeddedMESResult &outResult, YieldCallback onYield = nullptr, void *yieldCtx = nullptr,
+                             const double *priorLogWeights = nullptr);
 
 } // namespace EspressoRL
 

@@ -1948,7 +1948,8 @@ bool evaluateEmbeddedCpboMes(const double *posteriorMean, const double *posterio
                              const std::size_t *candidateIndices, std::size_t candidateCount,
                              const std::size_t *maximumIndices, std::size_t maximumCount, std::size_t anchorIndex,
                              double gamma, double sigmaPref, const MESConfig &cfg, std::uint64_t seed,
-                             EmbeddedMESResult &outResult, YieldCallback onYield, void *yieldCtx) {
+                             EmbeddedMESResult &outResult, YieldCallback onYield, void *yieldCtx,
+                             const double *priorLogWeights) {
     outResult = EmbeddedMESResult{};
 
     if (posteriorMean == nullptr || posteriorCov == nullptr || pointCount == 0 || candidateIndices == nullptr ||
@@ -2221,6 +2222,30 @@ bool evaluateEmbeddedCpboMes(const double *posteriorMean, const double *posterio
         if (rawIg > bestAcq) {
             bestAcq = rawIg;
             bestLocal = localI;
+        }
+    }
+
+    if (priorLogWeights != nullptr) {
+        double maxLogW = -std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0; i < candidateCount; ++i) {
+            if (!std::isfinite(priorLogWeights[i])) {
+                return false;
+            }
+            if (priorLogWeights[i] > maxLogW) {
+                maxLogW = priorLogWeights[i];
+            }
+        }
+        const bool hasPositiveMes = (bestAcq > 0.0);
+        bestAcq = -std::numeric_limits<double>::infinity();
+        bestLocal = 0;
+        for (std::size_t i = 0; i < candidateCount; ++i) {
+            const double weight = std::exp(priorLogWeights[i] - maxLogW);
+            const double weighted = hasPositiveMes ? (std::max(0.0, outResult.allAcquisitionValues[i]) * weight) : weight;
+            outResult.allAcquisitionValues[i] = weighted;
+            if (weighted > bestAcq) {
+                bestAcq = weighted;
+                bestLocal = i;
+            }
         }
     }
 
