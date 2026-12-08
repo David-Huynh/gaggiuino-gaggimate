@@ -7,15 +7,17 @@
 #include <display/core/utils.h>
 #include <display/models/profile.h>
 
-// System profiles are seeded when missing, stay editable, live under utility and cannot be deleted.
+// System profiles are seeded when missing, stay editable, and cannot be deleted.
 constexpr const char *BACKFLUSH_PROFILE_ID = "flush";
 constexpr const char *DESCALING_PROFILE_ID = "descale";
+constexpr const char *ADAPTIVE_RL_PROFILE_ID = "espressorl_adaptive";
 
 constexpr size_t MAX_FAVORITED_PROFILES = 10; // the web UI enforces the same limit
 
 class ProfileManager {
   public:
     static bool isSystemProfile(const String &uuid);
+    static bool isAdaptiveRLProfile(const String &uuid);
 
     ProfileManager(fs::FS *fs, String dir, Settings &settings, PluginManager *plugin_manager);
 

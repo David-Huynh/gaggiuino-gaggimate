@@ -58,8 +58,14 @@ bool ProfileManager::ensureDirectory() const {
 
 bool ProfileManager::isSystemProfile(const String &uuid) { return uuid == BACKFLUSH_PROFILE_ID || uuid == DESCALING_PROFILE_ID; }
 
+bool ProfileManager::isAdaptiveRLProfile(const String &uuid) { return uuid == ADAPTIVE_RL_PROFILE_ID; }
+
 void ProfileManager::ensureSystemProfiles() {
-    Profile seeds[] = {makeBackflushProfile(BACKFLUSH_PROFILE_ID), makeDescalingProfile(DESCALING_PROFILE_ID)};
+    Profile seeds[] = {
+        makeBackflushProfile(BACKFLUSH_PROFILE_ID),
+        makeDescalingProfile(DESCALING_PROFILE_ID),
+        makeAdaptiveEspressoProfile(ADAPTIVE_RL_PROFILE_ID),
+    };
     for (Profile &seed : seeds) {
         if (profileExists(seed.id))
             continue;
@@ -239,7 +245,7 @@ bool ProfileManager::saveProfile(Profile &profile) {
 }
 
 bool ProfileManager::deleteProfile(const String &uuid) {
-    if (isSystemProfile(uuid)) {
+    if (isSystemProfile(uuid) || isAdaptiveRLProfile(uuid)) {
         ESP_LOGW("ProfileManager", "Refusing to delete system profile %s", uuid.c_str());
         return false;
     }

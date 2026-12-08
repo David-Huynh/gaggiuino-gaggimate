@@ -240,6 +240,8 @@ class BrewProcess : public Process {
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     const LiveBrewLeaseDiagnostics &getLiveLeaseDiagnostics() const { return liveLease.diagnostics(); }
 
+    bool isAdaptiveRLProfile() const { return profile.id == "espressorl_adaptive"; }
+
     bool applyLeasedLiveTarget(const LiveBrewLeaseCommand &cmd, uint32_t nowMs, bool forceShadowMode = false) {
         if (!isActive() || !isAdvancedPump()) {
             return false;
@@ -247,7 +249,14 @@ class BrewProcess : public Process {
         const LiveLeasePumpMode baseMode = (currentPhase.pumpAdvanced.target == PumpTarget::PUMP_TARGET_PRESSURE)
                                                ? LiveLeasePumpMode::PRESSURE
                                                : LiveLeasePumpMode::FLOW;
-        return liveLease.submit(cmd, baseMode, getBasePumpPressure(), getBasePumpFlow(), nowMs, forceShadowMode);
+        const bool allowFullEnvelope = isAdaptiveRLProfile();
+        const bool ok = liveLease.submit(cmd, baseMode, getBasePumpPressure(), getBasePumpFlow(), nowMs,
+                                         forceShadowMode, allowFullEnvelope);
+        if (ok && liveLease.isFullEnvelopeActive() && cmd.hasYieldStopTarget && std::isfinite(cmd.yieldStopTargetG) &&
+            target == ProcessTarget::VOLUMETRIC) {
+            setVolumetricStopTarget(liveLease.clampFullEnvelopeYieldStopG(cmd.yieldStopTargetG));
+        }
+        return ok;
     }
 
     void clearLiveControlLease() { liveLease.clear(); }
@@ -277,7 +286,10 @@ class BrewProcess : public Process {
                 currentPhase = nextPhase;
                 currentPhaseStarted = millis();
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-                liveLease.clear();
+                // Keep full-envelope RL lease seamless across preview phase boundaries on [RL] Adaptive Espresso.
+                if (!(isAdaptiveRLProfile() && liveLease.isFullEnvelopeActive())) {
+                    liveLease.clear();
+                }
 #endif
                 computeEffectiveTargetsForCurrentPhase();
             } else {

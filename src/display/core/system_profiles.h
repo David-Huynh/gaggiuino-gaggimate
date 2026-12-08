@@ -52,4 +52,51 @@ inline Profile makeDescalingProfile(const char *id) {
     return profile;
 }
 
+inline Phase adaptiveAdvancedPhase(const char *name, PhaseType type, float duration, PumpTarget pumpTarget,
+                                   float pressureBar, float flowMlS, TransitionType transType, float transDurS,
+                                   float stopWeightG = 0.0f) {
+    Phase phase{};
+    phase.name = name;
+    phase.phase = type;
+    phase.valve = 1;
+    phase.duration = duration;
+    phase.pumpIsSimple = false;
+    phase.pumpAdvanced.target = pumpTarget;
+    phase.pumpAdvanced.pressure = pressureBar;
+    phase.pumpAdvanced.flow = flowMlS;
+    phase.transition.type = transType;
+    phase.transition.duration = transDurS;
+    phase.transition.adaptive = true;
+    if (stopWeightG > 0.0f) {
+        phase.targets.push_back(Target{TargetType::TARGET_TYPE_VOLUMETRIC, TargetOperator::GTE, stopWeightG});
+    }
+    return phase;
+}
+
+// Dedicated EspressoRL adaptive profile: utility=false so it brews as a real espresso profile.
+// Its immutable id ("espressorl_adaptive") never changes when post-shot preview/fallback curves refresh.
+inline Profile makeAdaptiveEspressoProfile(const char *id) {
+    Profile profile{};
+    profile.id = id;
+    profile.label = "[RL] Adaptive Espresso";
+    profile.description = "Predicted / Fallback Curve - Live RL adapts in real time";
+    profile.type = "pro";
+    profile.utility = false;
+    profile.temperature = 93;
+    profile.dose = 18.0f;
+    profile.phases.push_back(adaptiveAdvancedPhase("Pre-Wet", PhaseType::PHASE_TYPE_PREINFUSION, 5.0f,
+                                                   PumpTarget::PUMP_TARGET_PRESSURE, 2.5f, 4.0f,
+                                                   TransitionType::EASE_IN_OUT, 2.0f));
+    profile.phases.push_back(adaptiveAdvancedPhase("Ramp", PhaseType::PHASE_TYPE_BREW, 5.0f,
+                                                   PumpTarget::PUMP_TARGET_PRESSURE, 6.5f, 5.0f,
+                                                   TransitionType::LINEAR, 4.0f));
+    profile.phases.push_back(adaptiveAdvancedPhase("Extract", PhaseType::PHASE_TYPE_BREW, 25.0f,
+                                                   PumpTarget::PUMP_TARGET_PRESSURE, 5.0f, 5.0f,
+                                                   TransitionType::LINEAR, 25.0f, 36.0f));
+    profile.phases.push_back(adaptiveAdvancedPhase("Tail", PhaseType::PHASE_TYPE_BREW, 25.0f,
+                                                   PumpTarget::PUMP_TARGET_PRESSURE, 4.0f, 5.0f,
+                                                   TransitionType::LINEAR, 20.0f, 36.0f));
+    return profile;
+}
+
 #endif // SYSTEM_PROFILES_H

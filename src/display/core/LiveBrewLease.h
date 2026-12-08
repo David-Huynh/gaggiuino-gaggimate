@@ -20,6 +20,12 @@ struct LiveBrewLeaseConfig {
     float maxPressureBar = LIVE_BREW_MAX_PRESSURE_BAR;
     float minFlowMlS = LIVE_BREW_MIN_FLOW_ML_S;
     float maxFlowMlS = LIVE_BREW_MAX_FLOW_ML_S;
+    float fullEnvelopeMinPressureBar = 0.5f;
+    float fullEnvelopeMaxPressureBar = 10.5f;
+    float fullEnvelopeMinFlowMlS = 0.4f;
+    float fullEnvelopeMaxFlowMlS = 8.0f;
+    float fullEnvelopeMinYieldStopG = 15.0f;
+    float fullEnvelopeMaxYieldStopG = 85.0f;
     float maxBasePressureDeltaBar = 2.5f;
     float maxBaseFlowDeltaMlS = 1.2f;
     float maxPressureSlewBarS = 3.0f;
@@ -31,7 +37,10 @@ struct LiveBrewLeaseCommand {
     float pressureTargetBar = 0.0f;
     float flowTargetMlS = 0.0f;
     uint32_t leaseDurationMs = 500;
-    bool shadowOnly = true; // Safe default: Shadow Mode logs without actuating.
+    bool shadowOnly = true;         // Safe default: Shadow Mode logs without actuating.
+    bool fullEnvelopeMode = false;  // Only permitted on [RL] Adaptive Espresso when caller passes allowFullEnvelope=true.
+    bool hasYieldStopTarget = false;
+    float yieldStopTargetG = 0.0f;
 };
 
 struct LiveBrewLeaseDiagnostics {
@@ -45,6 +54,7 @@ struct LiveBrewLeaseDiagnostics {
     float lastClampedTarget = 0.0f;
     LiveLeasePumpMode lastMode = LiveLeasePumpMode::SIMPLE;
     bool lastWasShadow = true;
+    bool lastWasFullEnvelope = false;
     bool currentlyActive = false;
 };
 
@@ -52,18 +62,22 @@ struct LiveBrewLeaseDiagnostics {
 ///
 /// Guarantees:
 /// 1. Base profile phase definitions are never mutated.
-/// 2. Proposed overrides are strictly validated for finiteness, mode match, hard bounds,
-///    base-profile corridor (+/-delta), and slew-rate limit.
-/// 3. Shadow Mode evaluates, clamps, and records telemetry while always keeping actuation off.
-/// 4. Wrap-safe deadman lease (default 500 ms) automatically reverts to the untouched base
-///    profile if updates stop arriving or when the phase transitions.
+/// 2. Standard profiles strictly enforce mode match, base-profile corridor (+/-2.5 bar / +/-1.2 mL/s),
+///    hard hardware bounds, and slew-rate limits.
+/// 3. Full-envelope mode (ONLY when explicitly authorized for `[RL] Adaptive Espresso`) allows dual-limit
+///    pressure/flow switching within `[0.5, 10.5]` bar and `[0.4, 8.0]` mL/s with full slew protection.
+/// 4. Shadow Mode evaluates, clamps, and records telemetry while always keeping actuation off.
+/// 5. Wrap-safe deadman lease (default 500 ms) automatically reverts to the untouched base/fallback
+///    profile if RL updates stop arriving.
 class LiveBrewLease {
   public:
     explicit LiveBrewLease(const LiveBrewLeaseConfig &cfg = LiveBrewLeaseConfig{}) : cfg_(cfg) {}
 
     void clear() {
         active_ = false;
+        leasedFullEnvelope_ = false;
         hasPrevTarget_ = false;
+        hasPrevDual_ = false;
         diag_.currentlyActive = false;
     }
 
@@ -73,16 +87,85 @@ class LiveBrewLease {
     }
 
     bool submit(const LiveBrewLeaseCommand &cmd, LiveLeasePumpMode baseMode, float basePressureBar, float baseFlowMlS,
-                uint32_t nowMs, bool forceShadowMode = false) {
+                uint32_t nowMs, bool forceShadowMode = false, bool allowFullEnvelope = false) {
         ++diag_.evaluatedCount;
 
-        if (baseMode == LiveLeasePumpMode::SIMPLE || cmd.mode != baseMode || cmd.leaseDurationMs == 0) {
+        if (cmd.leaseDurationMs == 0 || cmd.mode == LiveLeasePumpMode::SIMPLE ||
+            !std::isfinite(basePressureBar) || !std::isfinite(baseFlowMlS)) {
+            ++diag_.rejectedCount;
+            if (!std::isfinite(basePressureBar) || !std::isfinite(baseFlowMlS)) {
+                clear();
+            }
+            return false;
+        }
+
+        const bool useFullEnvelope = cmd.fullEnvelopeMode && allowFullEnvelope;
+        if (cmd.fullEnvelopeMode && !allowFullEnvelope) {
             ++diag_.rejectedCount;
             return false;
         }
-        if (!std::isfinite(basePressureBar) || !std::isfinite(baseFlowMlS)) {
+
+        if (useFullEnvelope) {
+            if (!std::isfinite(cmd.pressureTargetBar) || !std::isfinite(cmd.flowTargetMlS)) {
+                ++diag_.rejectedCount;
+                return false;
+            }
+            const float minP = std::max(cfg_.minPressureBar, cfg_.fullEnvelopeMinPressureBar);
+            const float maxP = std::min(cfg_.maxPressureBar, cfg_.fullEnvelopeMaxPressureBar);
+            const float minQ = std::max(cfg_.minFlowMlS, cfg_.fullEnvelopeMinFlowMlS);
+            const float maxQ = std::min(cfg_.maxFlowMlS, cfg_.fullEnvelopeMaxFlowMlS);
+
+            float dtS = 0.25f;
+            float prevP = std::clamp(basePressureBar, minP, maxP);
+            float prevQ = std::clamp(baseFlowMlS > 0.0f ? baseFlowMlS : 4.0f, minQ, maxQ);
+            if (hasPrevDual_) {
+                const uint32_t elapsedMs = static_cast<uint32_t>(nowMs - lastUpdateMs_);
+                dtS = std::clamp(static_cast<float>(elapsedMs) / 1000.0f, 0.05f, 1.0f);
+                prevP = prevDualPressure_;
+                prevQ = prevDualFlow_;
+            }
+            const float maxDp = cfg_.maxPressureSlewBarS * dtS;
+            const float maxDq = cfg_.maxFlowSlewMlS2 * dtS;
+            const float clampedP = std::clamp(std::clamp(cmd.pressureTargetBar, prevP - maxDp, prevP + maxDp), minP, maxP);
+            const float clampedQ = std::clamp(std::clamp(cmd.flowTargetMlS, prevQ - maxDq, prevQ + maxDq), minQ, maxQ);
+
+            const bool isPressure = (cmd.mode == LiveLeasePumpMode::PRESSURE);
+            diag_.lastMode = cmd.mode;
+            diag_.lastBaseTarget = isPressure ? basePressureBar : baseFlowMlS;
+            diag_.lastProposedTarget = isPressure ? cmd.pressureTargetBar : cmd.flowTargetMlS;
+            diag_.lastClampedTarget = isPressure ? clampedP : clampedQ;
+            diag_.lastWasFullEnvelope = true;
+
+            const bool shadow = forceShadowMode || cmd.shadowOnly;
+            diag_.lastWasShadow = shadow;
+            if (shadow) {
+                active_ = false;
+                leasedFullEnvelope_ = false;
+                diag_.currentlyActive = false;
+                ++diag_.shadowCount;
+                return true;
+            }
+
+            const uint32_t maxAllowedLease = std::min(cfg_.maxLeaseMs, cfg_.hardLeaseCapMs);
+            activeLeaseMs_ = std::min(cmd.leaseDurationMs, std::max<uint32_t>(maxAllowedLease, 50u));
+            issuedAtMs_ = nowMs;
+            lastUpdateMs_ = nowMs;
+            leasedMode_ = cmd.mode;
+            leasedPressureBar_ = clampedP;
+            leasedFlowMlS_ = clampedQ;
+            prevDualPressure_ = clampedP;
+            prevDualFlow_ = clampedQ;
+            hasPrevDual_ = true;
+            leasedFullEnvelope_ = true;
+            active_ = true;
+            diag_.currentlyActive = true;
+            ++diag_.appliedCount;
+            return true;
+        }
+
+        // Standard corridor-bounded profile mode.
+        if (baseMode == LiveLeasePumpMode::SIMPLE || cmd.mode != baseMode) {
             ++diag_.rejectedCount;
-            clear();
             return false;
         }
 
@@ -103,7 +186,6 @@ class LiveBrewLease {
         const float hi = std::min(maxAbs, baseClamped + maxDelta);
         float target = std::clamp(proposed, lo, hi);
 
-        // Apply slew limit relative to last issued target (or base target on first tick).
         float dtS = 0.25f;
         float prevVal = baseClamped;
         if (hasPrevTarget_ && prevMode_ == baseMode) {
@@ -119,11 +201,13 @@ class LiveBrewLease {
         diag_.lastBaseTarget = baseClamped;
         diag_.lastProposedTarget = proposed;
         diag_.lastClampedTarget = target;
+        diag_.lastWasFullEnvelope = false;
 
         const bool shadow = forceShadowMode || cmd.shadowOnly;
         diag_.lastWasShadow = shadow;
         if (shadow) {
             active_ = false;
+            leasedFullEnvelope_ = false;
             diag_.currentlyActive = false;
             ++diag_.shadowCount;
             return true;
@@ -139,6 +223,7 @@ class LiveBrewLease {
         prevTarget_ = target;
         prevMode_ = baseMode;
         hasPrevTarget_ = true;
+        leasedFullEnvelope_ = false;
         active_ = true;
         diag_.currentlyActive = true;
         ++diag_.appliedCount;
@@ -146,7 +231,7 @@ class LiveBrewLease {
     }
 
     /// Resolve effective control target at nowMs. Returns true if an active lease overrode
-    /// the base profile, or false if the untouched base profile is being used.
+    /// the base profile, or false if the untouched base/fallback profile is being used.
     bool resolve(uint32_t nowMs, LiveLeasePumpMode baseMode, float basePressureBar, float baseFlowMlS,
                  LiveLeasePumpMode &outMode, float &outPressureBar, float &outFlowMlS) {
         outMode = baseMode;
@@ -159,7 +244,22 @@ class LiveBrewLease {
         }
 
         const uint32_t elapsedMs = static_cast<uint32_t>(nowMs - issuedAtMs_);
-        if (elapsedMs > activeLeaseMs_ || baseMode != leasedMode_ || baseMode == LiveLeasePumpMode::SIMPLE) {
+        if (elapsedMs > activeLeaseMs_) {
+            active_ = false;
+            leasedFullEnvelope_ = false;
+            diag_.currentlyActive = false;
+            ++diag_.expiredCount;
+            return false;
+        }
+
+        if (leasedFullEnvelope_) {
+            outMode = leasedMode_;
+            outPressureBar = leasedPressureBar_;
+            outFlowMlS = leasedFlowMlS_;
+            return true;
+        }
+
+        if (baseMode != leasedMode_ || baseMode == LiveLeasePumpMode::SIMPLE) {
             active_ = false;
             diag_.currentlyActive = false;
             ++diag_.expiredCount;
@@ -182,13 +282,21 @@ class LiveBrewLease {
         return true;
     }
 
+    float clampFullEnvelopeYieldStopG(float proposedG) const {
+        const float minY = std::max(LIVE_BREW_MIN_YIELD_STOP_G, cfg_.fullEnvelopeMinYieldStopG);
+        const float maxY = std::min(LIVE_BREW_MAX_YIELD_STOP_G, cfg_.fullEnvelopeMaxYieldStopG);
+        return std::clamp(std::isfinite(proposedG) ? proposedG : 36.0f, minY, maxY);
+    }
+
     bool isActive() const { return active_; }
+    bool isFullEnvelopeActive() const { return active_ && leasedFullEnvelope_; }
     const LiveBrewLeaseDiagnostics &diagnostics() const { return diag_; }
     const LiveBrewLeaseConfig &config() const { return cfg_; }
 
   private:
     LiveBrewLeaseConfig cfg_{};
     bool active_ = false;
+    bool leasedFullEnvelope_ = false;
     uint32_t issuedAtMs_ = 0;
     uint32_t activeLeaseMs_ = 0;
     uint32_t lastUpdateMs_ = 0;
@@ -198,6 +306,9 @@ class LiveBrewLease {
     bool hasPrevTarget_ = false;
     LiveLeasePumpMode prevMode_ = LiveLeasePumpMode::SIMPLE;
     float prevTarget_ = 0.0f;
+    bool hasPrevDual_ = false;
+    float prevDualPressure_ = 0.0f;
+    float prevDualFlow_ = 4.0f;
     LiveBrewLeaseDiagnostics diag_{};
 };
 

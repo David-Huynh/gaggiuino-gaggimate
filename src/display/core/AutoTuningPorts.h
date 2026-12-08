@@ -64,10 +64,15 @@ struct OnBoardRuntimeTelemetry {
     bool ready = false;
     bool shadowModeOnly = true;
     bool shadowLoggingEnabled = true;
-    std::uint8_t controlMode = 0; // 0=recipe_only, 1=spline_only, 2=joint_6d
+    std::uint8_t controlMode = 0; // 0=neubay_rl_2d, 1=static_profile_3d
     bool persistedStateLoaded = false;
     bool persistenceAvailable = false;
     bool priorLoaded = false;
+    bool bundledModelsAvailable = false;
+    bool actorOverrideInstalled = false;
+    bool h3OverrideInstalled = false;
+    std::uint32_t activeActorBytes = 0;
+    std::uint32_t activeH3Bytes = 0;
     float priorConfidence = 0.0f;
     std::array<float, 3> activeSplineDelta{0.0f, 0.0f, 0.0f};
     bool hasPendingSplineDelta = false;
@@ -104,6 +109,19 @@ class OnBoardOptimizerPort {
     virtual bool setControlMode(std::uint8_t) { return false; }
     virtual bool resetActiveSplineDelta() { return false; }
     virtual bool reloadCommunityPrior() { return false; }
+    virtual bool installNeuralModelOverride(const char *kind, const std::uint8_t *bytes, std::size_t len,
+                                            std::string &errorOut) {
+        (void)kind;
+        (void)bytes;
+        (void)len;
+        errorOut = "on_board_model_override_unsupported";
+        return false;
+    }
+    virtual bool clearNeuralModelOverride(const char *kind, std::string &errorOut) {
+        (void)kind;
+        errorOut = "on_board_model_override_unsupported";
+        return false;
+    }
     virtual OnBoardRuntimeTelemetry runtimeTelemetry() const { return OnBoardRuntimeTelemetry{}; }
     virtual ShotSubmissionResult submitShot(ShotRecord const &shot, ShotDeliveryAttempt const &attempt) = 0;
     virtual bool submitHydraulicShot(ShotRecord const &) { return false; }
