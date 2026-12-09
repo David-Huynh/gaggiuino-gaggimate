@@ -1584,7 +1584,6 @@ LiveBrewTargetApplyStatus Controller::applyLiveBrewTargetUpdate(const LiveBrewTa
     return LiveBrewTargetApplyStatus::APPLIED;
 }
 
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
 LiveBrewTargetApplyStatus Controller::applyLeasedLiveBrewTarget(const LiveBrewLeaseCommand &cmd, bool forceShadowMode) {
     std::lock_guard<std::recursive_mutex> guard(processMutex);
     Process *proc = currentProcess;
@@ -1595,7 +1594,6 @@ LiveBrewTargetApplyStatus Controller::applyLeasedLiveBrewTarget(const LiveBrewLe
     brewProcess->applyLeasedLiveTarget(cmd, millis(), forceShadowMode);
     return LiveBrewTargetApplyStatus::APPLIED;
 }
-#endif
 
 void Controller::updateControl(bool urgent) {
     // Never drive a controller whose protocol version we don't match -- the

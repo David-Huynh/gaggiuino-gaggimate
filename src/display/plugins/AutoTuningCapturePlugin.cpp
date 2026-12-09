@@ -3,11 +3,13 @@
 
 #include <WiFi.h>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <display/core/AutoTuning.h>
 #include <display/core/Controller.h>
 #include <display/core/EpochTime.h>
 #include <display/core/PluginManager.h>
+#include <display/core/ProfileManager.h>
 #include <display/core/process/BrewProcess.h>
 #include <display/core/process/GrindProcess.h>
 #include <display/models/shot_log_format.h>
@@ -48,6 +50,149 @@ static const char *pumpTargetName(bool pumpIsSimple, PumpTarget pumpTarget) {
 }
 
 static const char *shotEndStateName(bool finished, bool manual) { return finished ? (manual ? "manual_finished" : "finished") : "interrupted"; }
+
+static std::string toLowerCopy(const String &src) {
+    std::string out(src.c_str());
+    for (char &ch : out) {
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return out;
+}
+
+static void populateLiveShotStartContext(Controller *controller, AutoTuning::LiveShotStarted &event) {
+    if (!controller) {
+        return;
+    }
+    const Settings &settings = controller->getSettings();
+    const AutoTuning::Router router(settings.getRLOptimizerConfiguration(), controller->getOptimizerTransport());
+    event.beanContextId = settings.getRLBeanContextId().c_str();
+    event.liveAssistEnabled = !settings.isRLOnBoardShadowOnly();
+    event.dialInActive = router.optimizationActive();
+    event.tasteLearningEnabled = settings.isRLOnBoardTasteLearning();
+
+    float dose = static_cast<float>(settings.getTargetGrindVolume());
+    if (!std::isfinite(dose) || dose <= 1.0f) {
+        dose = 0.0f;
+    }
+
+    if (ProfileManager *pm = controller->getProfileManager()) {
+        const Profile &sel = pm->getSelectedProfile();
+        event.profileId = sel.id.c_str();
+        event.isAdaptiveProfile = (sel.id == ADAPTIVE_RL_PROFILE_ID);
+        if (dose <= 1.0f && std::isfinite(sel.dose) && sel.dose > 1.0f) {
+            dose = sel.dose;
+        }
+        if (dose <= 1.0f) {
+            dose = 18.0f;
+        }
+        dose = std::clamp(dose, 6.0f, 30.0f);
+        event.doseG = dose;
+
+        if (!event.isAdaptiveProfile && !sel.utility && !sel.phases.empty()) {
+            const std::string text = toLowerCopy(sel.label) + " " + toLowerCopy(sel.description);
+            const bool hintsLowPressureSoup = (text.find("soup") != std::string::npos) ||
+                                              (text.find("sprover") != std::string::npos) ||
+                                              (text.find("under 1 bar") != std::string::npos) ||
+                                              (text.find("less than 1 bar") != std::string::npos) ||
+                                              (text.find("< 1 bar") != std::string::npos);
+
+            std::size_t flowPhases = 0;
+            std::size_t pressPhases = 0;
+            float maxExplicitP = 0.0f;
+            float maxExplicitQ = 0.0f;
+            bool hasUnconstrainedP = false;
+            bool hasUnconstrainedQ = false;
+
+            for (const Phase &ph : sel.phases) {
+                if (ph.valve <= 0) {
+                    continue;
+                }
+                if (ph.pumpIsSimple) {
+                    ++pressPhases;
+                    maxExplicitP = std::max(maxExplicitP, 9.0f);
+                    hasUnconstrainedQ = true;
+                    continue;
+                }
+                if (ph.pumpAdvanced.target == PumpTarget::PUMP_TARGET_FLOW) {
+                    ++flowPhases;
+                    if (ph.pumpAdvanced.flow > 0.0f) {
+                        maxExplicitQ = std::max(maxExplicitQ, ph.pumpAdvanced.flow);
+                    } else {
+                        hasUnconstrainedQ = true;
+                    }
+                    if (ph.pumpAdvanced.pressure > 0.0f) {
+                        maxExplicitP = std::max(maxExplicitP, ph.pumpAdvanced.pressure);
+                    } else {
+                        hasUnconstrainedP = true;
+                    }
+                } else {
+                    ++pressPhases;
+                    if (ph.pumpAdvanced.pressure > 0.0f) {
+                        maxExplicitP = std::max(maxExplicitP, ph.pumpAdvanced.pressure);
+                    } else {
+                        hasUnconstrainedP = true;
+                    }
+                    if (ph.pumpAdvanced.flow > 0.0f) {
+                        maxExplicitQ = std::max(maxExplicitQ, ph.pumpAdvanced.flow);
+                    } else {
+                        hasUnconstrainedQ = true;
+                    }
+                }
+            }
+
+            std::uint8_t primaryMode = 0; // Adaptive
+            if (flowPhases > 0 && pressPhases == 0) {
+                primaryMode = 2; // Flow
+            } else if (pressPhases > 0 && flowPhases == 0) {
+                primaryMode = 1; // Pressure
+            }
+
+            float maxP = maxExplicitP;
+            if (primaryMode == 2 && hasUnconstrainedP) {
+                maxP = std::max(maxP, hintsLowPressureSoup ? 3.5f : 10.5f);
+            } else if (maxP <= 0.5f) {
+                maxP = hintsLowPressureSoup ? 3.5f : 9.5f;
+            }
+            maxP = std::clamp(maxP + (hintsLowPressureSoup ? 0.0f : 0.75f), 1.5f, 10.5f);
+            if (hintsLowPressureSoup) {
+                maxP = std::min(maxP, 3.5f);
+            }
+
+            float maxQ = maxExplicitQ;
+            if (hasUnconstrainedQ || maxQ <= 0.4f) {
+                maxQ = std::max(maxQ, (primaryMode == 2) ? 8.0f : 6.0f);
+            }
+            maxQ = std::clamp(maxQ + 0.5f, 1.2f, 8.0f);
+
+            const float minP = (maxP <= 4.0f) ? 0.5f : 1.0f;
+            event.styleMinPressureBar = minP;
+            event.styleMaxPressureBar = std::max(minP + 0.5f, maxP);
+            event.styleMaxFlowMlS = maxQ;
+            event.stylePrimaryMode = primaryMode;
+
+            const float totalVol = sel.getTotalVolume();
+            if (std::isfinite(totalVol) && totalVol >= 10.0f) {
+                event.targetYieldG = std::clamp(totalVol, 15.0f, 85.0f);
+            } else {
+                event.targetYieldG = std::clamp(2.0f * dose, 15.0f, 85.0f);
+            }
+        } else {
+            // [RL] Adaptive Espresso: open envelope and neutral nominal yield hint (2.0 * dose).
+            event.styleMinPressureBar = 0.5f;
+            event.styleMaxPressureBar = 10.5f;
+            event.styleMaxFlowMlS = 8.0f;
+            event.stylePrimaryMode = 0;
+            event.targetYieldG = std::clamp(2.0f * dose, 15.0f, 85.0f);
+        }
+    } else {
+        if (dose <= 1.0f) {
+            dose = 18.0f;
+        }
+        dose = std::clamp(dose, 6.0f, 30.0f);
+        event.doseG = dose;
+        event.targetYieldG = std::clamp(2.0f * dose, 15.0f, 85.0f);
+    }
+}
 
 struct BrewProcessSnapshot {
     bool available = false;
@@ -306,7 +451,16 @@ void AutoTuningCapturePlugin::publishLiveShotStarted() {
         }
     }
 #endif
-    liveShotActive = shotOptimizerDeliveryRequired && liveShotStartedAtMs >= EpochTime::MIN_VALID * 1000;
+    bool offBoardLiveTelemetryRequired = false;
+    if (controller) {
+        const Settings &settings = controller->getSettings();
+        const AutoTuning::Router router(settings.getRLOptimizerConfiguration(), controller->getOptimizerTransport());
+        offBoardLiveTelemetryRequired =
+            router.routeOffBoardTransport() &&
+            (!settings.isRLOnBoardShadowOnly() || settings.isRLOnBoardShadowLogging());
+    }
+    liveShotActive = (shotOptimizerDeliveryRequired || offBoardLiveTelemetryRequired) &&
+                     liveShotStartedAtMs >= EpochTime::MIN_VALID * 1000;
     if (!liveShotActive || !controller)
         return;
 
@@ -321,6 +475,7 @@ void AutoTuningCapturePlugin::publishLiveShotStarted() {
     event.sampleIntervalMs = SHOT_SAMPLE_INTERVAL_MS;
     event.weightSource = weightSourceName();
     event.flowSource = flowSourceName();
+    populateLiveShotStartContext(controller, event);
     liveShotActive = transport->publishLiveShotStarted(event);
 }
 

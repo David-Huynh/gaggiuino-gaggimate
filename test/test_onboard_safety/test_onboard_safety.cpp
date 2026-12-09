@@ -205,6 +205,15 @@ static void test_live_lease_full_envelope_adaptive_mode_and_deadman_fallback() {
     TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(LiveLeasePumpMode::PRESSURE), static_cast<uint8_t>(outMode));
     TEST_ASSERT_FLOAT_WITHIN(1e-4f, 6.0f, outP);
     TEST_ASSERT_FLOAT_WITHIN(1e-4f, 2.5f, outQ);
+
+    // 8. 750 ms off-board LAN MQTT lease duration stays alive at 700 ms and expires cleanly at 751 ms.
+    cmd.pressureTargetBar = 6.5f;
+    cmd.flowTargetMlS = 3.0f;
+    cmd.leaseDurationMs = 750u;
+    TEST_ASSERT_TRUE(lease.submit(cmd, LiveLeasePumpMode::PRESSURE, 6.0f, 2.5f, 10000u, false, true));
+    TEST_ASSERT_TRUE(lease.resolve(10700u, LiveLeasePumpMode::PRESSURE, 6.0f, 2.5f, outMode, outP, outQ));
+    TEST_ASSERT_FALSE(lease.resolve(10751u, LiveLeasePumpMode::PRESSURE, 6.0f, 2.5f, outMode, outP, outQ));
+    TEST_ASSERT_FALSE(lease.isActive());
 }
 
 // ---------------------------------------------------------------------------
@@ -317,7 +326,52 @@ static void test_router_onboard_and_offboard_isolation() {
     TEST_ASSERT_TRUE(dialInOnlyRouter.acceptPreferenceFeedback());
 #endif
 
-    // 4. Master Auto Tuning disabled turns off BOTH outer CPBO and on-board inner loop.
+    // 3e. Off-board Live Assist parity (works regardless of GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL —
+    //     unlocking 4 Hz Live Assist + Stage 2 Learn Taste for display-headless & 8 MB boards!).
+    cfg.providerMode = AutoTuning::ProviderMode::OffBoard;
+    cfg.autoTuningEnabled = true;
+    cfg.localOptimizationEnabled = false;
+    cfg.optimizationPaused = true;
+    cfg.beanContextSelected = false;
+    cfg.liveAssistEnabled = true;
+    cfg.tasteLearningEnabled = false;
+    AutoTuning::Router offBoardLiveNoBean(cfg, &fakeTransport);
+    TEST_ASSERT_TRUE(offBoardLiveNoBean.routeOffBoardTransport());
+    TEST_ASSERT_TRUE(offBoardLiveNoBean.liveAssistOnlyActive());
+    TEST_ASSERT_FALSE(offBoardLiveNoBean.optimizationActive());
+    TEST_ASSERT_FALSE(offBoardLiveNoBean.acceptActionableRecommendations());
+    TEST_ASSERT_FALSE(offBoardLiveNoBean.tasteLearningActive());
+    TEST_ASSERT_FALSE(offBoardLiveNoBean.acceptPreferenceFeedback());
+
+    // Off-board Manual Dial-In (bean selected, Learn Taste OFF -> zero prompts, zero CPBO).
+    cfg.beanContextSelected = true;
+    cfg.tasteLearningEnabled = false;
+    AutoTuning::Router offBoardManualNoLearn(cfg, &fakeTransport);
+    TEST_ASSERT_TRUE(offBoardManualNoLearn.liveAssistOnlyActive());
+    TEST_ASSERT_FALSE(offBoardManualNoLearn.tasteLearningActive());
+    TEST_ASSERT_FALSE(offBoardManualNoLearn.acceptPreferenceFeedback());
+
+    // Off-board Stage 2 (Dial-In OFF, Live Assist ON, Learn Taste ON, bean selected -> taste prompts ON, CPBO OFF).
+    cfg.tasteLearningEnabled = true;
+    AutoTuning::Router offBoardStage2(cfg, &fakeTransport);
+    TEST_ASSERT_TRUE(offBoardStage2.routeOffBoardTransport());
+    TEST_ASSERT_TRUE(offBoardStage2.liveAssistOnlyActive());
+    TEST_ASSERT_FALSE(offBoardStage2.optimizationActive());
+    TEST_ASSERT_FALSE(offBoardStage2.acceptActionableRecommendations());
+    TEST_ASSERT_TRUE(offBoardStage2.tasteLearningActive());
+    TEST_ASSERT_TRUE(offBoardStage2.acceptPreferenceFeedback());
+
+    // Off-board unconfigured transport disables off-board Live Assist cleanly.
+    FakeTransport unconfiguredTransport;
+    unconfiguredTransport.cfg = false;
+    unconfiguredTransport.conn = false;
+    AutoTuning::Router offBoardUnconfigured(cfg, &unconfiguredTransport);
+    TEST_ASSERT_FALSE(offBoardUnconfigured.routeOffBoardTransport());
+    TEST_ASSERT_FALSE(offBoardUnconfigured.liveAssistOnlyActive());
+    TEST_ASSERT_FALSE(offBoardUnconfigured.tasteLearningActive());
+
+    // 4. Master Auto Tuning disabled turns off BOTH outer CPBO and on-board/off-board inner loop.
+    cfg.providerMode = AutoTuning::ProviderMode::OnBoard;
     cfg.autoTuningEnabled = false;
     cfg.liveAssistEnabled = true;
     AutoTuning::Router disabledRouter(cfg, &fakeTransport);

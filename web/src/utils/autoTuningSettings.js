@@ -26,6 +26,7 @@ const AUTO_TUNING_RUNTIME_FIELDS = [
   'rlCPBOEffectiveProfileName',
   'rlCPBOEffectiveComparisonMode',
   'rlLocalShotCount',
+  'rlOffBoardLiveAssistReady',
   'rlOnBoardShadowOnly',
   'rlOnBoardShadowLogging',
   'rlOnBoardTasteLearning',

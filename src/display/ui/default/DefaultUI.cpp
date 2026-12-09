@@ -448,6 +448,17 @@ void DefaultUI::init() {
     pluginManager->on("controller:grind:start", triggerRender);
     pluginManager->on("controller:process:end", triggerRender);
     pluginManager->on("controller:process:start", triggerRender);
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    pluginManager->on("rl:status:received", [this](Event const &event) {
+        if (event.getInt("onboard_present") > 0) {
+            rlOffBoardLiveAssistReady = false;
+        } else {
+            rlOffBoardLiveAssistReady =
+                event.getInt("addon_online") > 0 && event.getInt("offboard_live_assist_ready") > 0;
+        }
+        rerender = true;
+    });
+#endif
     pluginManager->on("boiler:steamHeater:activate", triggerRender);
     pluginManager->on("boiler:steamHeater:deactivate", triggerRender);
     pluginManager->on("controller:mode:change", [this](Event const &event) {
@@ -1144,8 +1155,14 @@ void DefaultUI::setAutoTuningLiveAssist(const bool enabled) {
     if (controller == nullptr) {
         return;
     }
-    AutoTuning::OnBoardOptimizerPort *onBoard = controller->getOnBoardOptimizer();
-    if (onBoard == nullptr || !onBoard->ready()) {
+    const Settings &settings = controller->getSettings();
+    const AutoTuning::Router router(settings.getRLOptimizerConfiguration(), controller->getOptimizerTransport());
+    AutoTuning::OnBoardOptimizerPort *onBoard =
+        router.useOnBoardOptimizer() ? controller->getOnBoardOptimizer() : nullptr;
+    const bool onBoardReady = onBoard != nullptr && onBoard->ready();
+    const bool offBoardReady = router.routeOffBoardTransport() && rlOffBoardLiveAssistReady;
+    const bool liveAssistReady = onBoardReady || offBoardReady;
+    if (enabled && !liveAssistReady) {
         updateAutoTuningSettingsModal();
         return;
     }
@@ -1161,7 +1178,9 @@ void DefaultUI::setAutoTuningLiveAssist(const bool enabled) {
     }
     autoTuningControlError = "";
     controller->getSettings().setRLOnBoardShadowOnly(true);
-    onBoard->setShadowModeOnly(true);
+    if (onBoardReady) {
+        onBoard->setShadowModeOnly(true);
+    }
     controller->getSettings().save(true);
     if (pluginManager) {
         pluginManager->trigger("rl:settings:changed");
@@ -1217,13 +1236,20 @@ void DefaultUI::finishLiveAssistConfirmation(const bool confirmed) {
         autoTuningLiveAssistConfirmation = nullptr;
     }
     if (confirmed && controller != nullptr) {
-        AutoTuning::OnBoardOptimizerPort *onBoard = controller->getOnBoardOptimizer();
+        const Settings &settings = controller->getSettings();
+        const AutoTuning::Router router(settings.getRLOptimizerConfiguration(), controller->getOptimizerTransport());
+        AutoTuning::OnBoardOptimizerPort *onBoard =
+            router.useOnBoardOptimizer() ? controller->getOnBoardOptimizer() : nullptr;
+        const bool onBoardReady = onBoard != nullptr && onBoard->ready();
+        const bool offBoardReady = router.routeOffBoardTransport() && rlOffBoardLiveAssistReady;
         if (controller->isActive()) {
             autoTuningControlError = "Stop brewing before enabling Live Assist";
-        } else if (onBoard != nullptr && onBoard->ready()) {
+        } else if (onBoardReady || offBoardReady) {
             autoTuningControlError = "";
             controller->getSettings().setRLOnBoardShadowOnly(false);
-            onBoard->setShadowModeOnly(false);
+            if (onBoardReady) {
+                onBoard->setShadowModeOnly(false);
+            }
             controller->getSettings().save(true);
             if (pluginManager) {
                 pluginManager->trigger("rl:settings:changed");
@@ -1669,10 +1695,12 @@ void DefaultUI::updateAutoTuningSettingsModal() {
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     const bool onBoardReady = router.useOnBoardOptimizer() && controller->getOnBoardOptimizer() != nullptr &&
                               controller->getOnBoardOptimizer()->ready();
-    const bool liveAssistOn = onBoardReady && !settings.isRLOnBoardShadowOnly();
-    setAutoTuningSwitchState(autoTuningLiveAssistSwitch, liveAssistOn, onBoardReady && !controller->isActive());
+    const bool offBoardLiveReady = router.routeOffBoardTransport() && rlOffBoardLiveAssistReady;
+    const bool liveAssistReady = onBoardReady || offBoardLiveReady;
+    const bool liveAssistOn = liveAssistReady && !settings.isRLOnBoardShadowOnly();
+    setAutoTuningSwitchState(autoTuningLiveAssistSwitch, liveAssistOn, liveAssistReady && !controller->isActive());
     if (recipeDomainShadowLogSwitch != nullptr) {
-        setAutoTuningSwitchState(recipeDomainShadowLogSwitch, settings.isRLOnBoardShadowLogging(), onBoardReady);
+        setAutoTuningSwitchState(recipeDomainShadowLogSwitch, settings.isRLOnBoardShadowLogging(), liveAssistReady);
     }
 #endif
     setAutoTuningSwitchState(autoTuningCommunitySwitch, settings.isRLCommunityUploadEnabled(), true);
@@ -1694,7 +1722,7 @@ void DefaultUI::updateAutoTuningSettingsModal() {
     if (providerEnabled) {
         status += String("\nDial-In: ") + (dialInOn ? "On" : "Off");
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-        if (onBoardReady) {
+        if (liveAssistReady) {
             status += String(" | Live Assist: ") + (liveAssistOn ? "On" : "Off");
         }
         if (!dialInOn && settings.getRLBeanContextId().isEmpty()) {

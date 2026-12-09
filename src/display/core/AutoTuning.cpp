@@ -313,7 +313,8 @@ bool Router::optimizationActive() const {
 }
 
 bool Router::liveAssistOnlyActive() const {
-    return useOnBoardOptimizer() && configuration.liveAssistEnabled && !optimizationActive();
+    return (useOnBoardOptimizer() || routeOffBoardTransport()) && configuration.liveAssistEnabled &&
+           !optimizationActive();
 }
 
 bool Router::tasteLearningActive() const {

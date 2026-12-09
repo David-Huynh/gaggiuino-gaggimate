@@ -287,6 +287,7 @@ class DefaultUI {
     lv_obj_t *autoTuningLiveAssistSwitch = nullptr;
     lv_obj_t *autoTuningLiveAssistConfirmation = nullptr;
     lv_obj_t *recipeDomainShadowLogSwitch = nullptr;
+    bool rlOffBoardLiveAssistReady = false;
 #endif
     lv_obj_t *autoTuningCommunitySwitch = nullptr;
     lv_obj_t *autoTuningDoseTarget = nullptr;

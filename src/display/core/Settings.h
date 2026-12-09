@@ -427,10 +427,10 @@ class Settings {
 #endif
     }
     String getRLAutoTuningProviderMode() const { return rlAutoTuningProviderMode.get(); }
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     bool isRLOnBoardShadowOnly() const { return rlOnBoardShadowOnly.get(); }
     bool isRLOnBoardShadowLogging() const { return rlOnBoardShadowLogging.get(); }
     bool isRLOnBoardTasteLearning() const { return rlOnBoardTasteLearning.get(); }
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     String getEffectiveRLUploadBaseUrl() const;
     String getRLUploadEd25519Seed() const { return rlUploadEd25519Seed.get(); }
     String getRLUploadEd25519Pub() const { return rlUploadEd25519Pub.get(); }
@@ -570,10 +570,10 @@ class Settings {
     void setRLUploadCredentials(const String &installId, const String &tokenId, const String &secret);
     void clearRLUploadCredentials();
     void setRLAutoTuningProviderMode(const String &providerMode);
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     void setRLOnBoardShadowOnly(bool shadowOnly);
     void setRLOnBoardShadowLogging(bool enabled);
     void setRLOnBoardTasteLearning(bool enabled);
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     void setRLOnBoardUploadCredentials(const String &installId, const String &tokenId, const String &ed25519SeedHex,
                                        const String &ed25519PubHex);
     void setRLPriorUrl(const String &url);
@@ -776,10 +776,10 @@ class Settings {
     Property<String> rlUploadTokenId{registry, "rl_up_tid", ""};
     Property<String> rlUploadSecret{registry, "rl_up_sec", ""};
     Property<String> rlAutoTuningProviderMode{registry, "rl_provider", "disabled"};
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     Property<bool> rlOnBoardShadowOnly{registry, "rl_ob_shad", true};
     Property<bool> rlOnBoardShadowLogging{registry, "rl_ob_slog", true};
     Property<bool> rlOnBoardTasteLearning{registry, "rl_ob_tlearn", false};
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     Property<String> rlUploadEd25519Seed{registry, "rl_up_edsk", ""};
     Property<String> rlUploadEd25519Pub{registry, "rl_up_edpk", ""};
     Property<String> rlPriorUrl{registry, "rl_prior_url", ""};

@@ -14,8 +14,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <display/core/EpochTime.h>
+#include <display/core/LiveBrewLease.h>
 #include <display/core/ProfileManager.h>
 #include <display/core/StorageCoordinator.h>
+#include <display/core/process/BrewProcess.h>
 #include <display/models/profile.h>
 #include <display/util/AtomicFile.h>
 #include <display/util/LittleFSUtil.h>
@@ -359,12 +361,14 @@ void MQTTPlugin::refreshAutoTuningSubscriptions(ConnectionConfiguration const &c
         const bool status = client.subscribe(prefix + "/rl/status", 1);
         const bool acknowledgement = client.subscribe(prefix + "/rl/shot/ack", 1);
         const bool lifecycle = client.subscribe(prefix + "/rl/lifecycle/ack", 1);
-        autoTuningSubscribed = recommendation && status && acknowledgement && lifecycle;
+        const bool liveCommand = client.subscribe(prefix + "/rl/live/command", 0);
+        autoTuningSubscribed = recommendation && status && acknowledgement && lifecycle && liveCommand;
     } else if (!configuration.autoTuning && autoTuningSubscribed) {
         client.unsubscribe(prefix + "/rl/recommendation");
         client.unsubscribe(prefix + "/rl/status");
         client.unsubscribe(prefix + "/rl/shot/ack");
         client.unsubscribe(prefix + "/rl/lifecycle/ack");
+        client.unsubscribe(prefix + "/rl/live/command");
         autoTuningSubscribed = false;
     }
 }
@@ -819,6 +823,26 @@ bool MQTTPlugin::publishLiveEvent() {
         doc["sample_interval_ms"] = event.started.sampleIntervalMs;
         doc["weight_source"] = event.started.weightSource;
         doc["flow_source"] = event.started.flowSource;
+        if (!event.started.beanContextId.empty()) {
+            doc["bean_context_id"] = event.started.beanContextId;
+        }
+        if (!event.started.profileId.empty()) {
+            doc["profile_id"] = event.started.profileId;
+        }
+        if (event.started.doseG > 0.0f) {
+            doc["dose_g"] = event.started.doseG;
+        }
+        if (event.started.targetYieldG > 0.0f) {
+            doc["target_yield_g"] = event.started.targetYieldG;
+        }
+        doc["is_adaptive_profile"] = event.started.isAdaptiveProfile;
+        doc["style_min_pressure_bar"] = event.started.styleMinPressureBar;
+        doc["style_max_pressure_bar"] = event.started.styleMaxPressureBar;
+        doc["style_max_flow_ml_s"] = event.started.styleMaxFlowMlS;
+        doc["style_primary_mode"] = event.started.stylePrimaryMode;
+        doc["live_assist_enabled"] = event.started.liveAssistEnabled;
+        doc["dial_in_active"] = event.started.dialInActive;
+        doc["taste_learning_enabled"] = event.started.tasteLearningEnabled;
         break;
     case LiveEventKind::Sample: {
         doc["event_type"] = "live_shot_sample";
@@ -838,6 +862,9 @@ bool MQTTPlugin::publishLiveEvent() {
         sample["temperature_target_c"] = event.sample.sample.targetTemperature;
         sample["pump_target_mode"] = static_cast<uint8_t>(event.sample.sample.pumpTargetMode);
         sample["valve_open"] = event.sample.sample.valveOpen;
+        if (event.sample.sample.waterPumped.has_value() && std::isfinite(*event.sample.sample.waterPumped)) {
+            sample["water_pumped_ml"] = *event.sample.sample.waterPumped;
+        }
         break;
     }
     case LiveEventKind::Ended:
@@ -1019,6 +1046,9 @@ void MQTTPlugin::publishOptimizerSettings() {
         doc["profile_id"] = profile.id;
         doc["profile_label"] = profile.label;
     }
+    doc["live_assist_enabled"] = !settings.isRLOnBoardShadowOnly();
+    doc["taste_learning_enabled"] = settings.isRLOnBoardTasteLearning();
+    doc["local_optimization_enabled"] = localOptimizationEnabled();
     doc["source"] = "gaggimate_mqtt";
 
     String json;
@@ -1041,6 +1071,10 @@ bool MQTTPlugin::publishOptimizerControl(Event const &event) {
     doc["request_id"] = requestId;
     doc["optimization_run_id"] = runId;
     doc["action"] = action;
+    const String controlBeanId = event.getString("bean_context_id");
+    if (!controlBeanId.isEmpty()) {
+        doc["bean_context_id"] = controlBeanId;
+    }
     doc["machine_id"] = machineId();
     doc["timestamp"] = EpochTime::now();
     doc["source"] = "gaggimate_mqtt";
@@ -1084,6 +1118,8 @@ void MQTTPlugin::drainInbound() {
             handleStatus(message.payload);
         } else if (message.topic.endsWith("/rl/shot/ack")) {
             handleShotDeliveryAck(message.payload);
+        } else if (message.topic.endsWith("/rl/live/command")) {
+            handleLiveControlCommand(message.payload);
         } else if (message.topic.endsWith("/rl/lifecycle/ack")) {
             JsonDocument receipt;
             String rejectedRestore;
@@ -1217,6 +1253,9 @@ void MQTTPlugin::handleRecommendation(const String &payload) {
         auto &settings = controller->getSettings();
         settings.setRLOptimizationPaused(true);
         settings.setRLRestoreBestStatus(restored ? "restored" : "failed");
+        if (restored && !settings.isRLOnBoardShadowOnly() && !settings.getRLBeanContextId().isEmpty()) {
+            settings.setRLOnBoardTasteLearning(true);
+        }
         settings.save(true);
         pluginManager->trigger("rl:restore:state");
         // Drop unfinished prompts without asserting a taste comparison.
@@ -1264,6 +1303,118 @@ void MQTTPlugin::handleShotDeliveryAck(const String &payload) {
     pluginManager->trigger(event);
 }
 
+void MQTTPlugin::handleLiveControlCommand(const String &payload) {
+    if (!controller || !isAutoTuningEnabled() || payload.isEmpty()) {
+        return;
+    }
+    JsonDocument doc;
+    if (deserializeJson(doc, payload) || !doc.is<JsonObject>()) {
+        return;
+    }
+    if ((doc["schema_version"] | 0) != 1 || mqttJsonString(doc["event_type"]) != "live_control_command" ||
+        mqttJsonString(doc["machine_id"]) != machineId()) {
+        return;
+    }
+    const String shotId = mqttJsonString(doc["shot_id"]);
+    if (shotId.isEmpty()) {
+        return;
+    }
+    if (!mqttJsonNumber(doc["sequence"])) {
+        return;
+    }
+    const long seqLong = doc["sequence"].as<long>();
+    if (seqLong < 0 || seqLong > 65535) {
+        return;
+    }
+    const uint16_t seq = static_cast<uint16_t>(seqLong);
+    {
+        std::lock_guard<std::mutex> guard(queueMutex);
+        if (activeLiveShotId_.isEmpty() || shotId != activeLiveShotId_) {
+            return;
+        }
+        if (hasLastLiveCommandSeq_ && seq <= lastLiveCommandSeq_) {
+            return;
+        }
+    }
+    if (!mqttJsonNumber(doc["pump_mode"]) || !mqttJsonNumber(doc["pressure_target_bar"]) ||
+        !mqttJsonNumber(doc["flow_target_ml_s"]) || !mqttJsonNumber(doc["yield_stop_g"])) {
+        return;
+    }
+    const int pumpModeRaw = doc["pump_mode"].as<int>();
+    if (pumpModeRaw != 1 && pumpModeRaw != 2) {
+        return;
+    }
+    const float pressureTarget = doc["pressure_target_bar"].as<float>();
+    const float flowTarget = doc["flow_target_ml_s"].as<float>();
+    const float yieldStop = doc["yield_stop_g"].as<float>();
+    if (!std::isfinite(pressureTarget) || pressureTarget < 0.5f || pressureTarget > 10.5f ||
+        !std::isfinite(flowTarget) || flowTarget < 0.4f || flowTarget > 8.0f || !std::isfinite(yieldStop) ||
+        yieldStop < 10.0f || yieldStop > 120.0f) {
+        return;
+    }
+    const int rawLeaseMs = doc["lease_duration_ms"] | 750;
+    const uint32_t leaseMs = static_cast<uint32_t>(std::clamp(rawLeaseMs, 250, 1000));
+    const bool fullEnvelope = doc["full_envelope_mode"] | false;
+    const bool cmdShadowMode = doc["shadow_mode"] | true;
+    const int actorInferenceUs = std::max(0, doc["actor_inference_us"] | 0);
+    const bool forceShadow = controller->getSettings().isRLOnBoardShadowOnly() || cmdShadowMode;
+
+    LiveBrewLeaseCommand leaseCmd;
+    leaseCmd.mode = (pumpModeRaw == 2) ? LiveLeasePumpMode::FLOW : LiveLeasePumpMode::PRESSURE;
+    leaseCmd.pressureTargetBar = pressureTarget;
+    leaseCmd.flowTargetMlS = flowTarget;
+    leaseCmd.hasYieldStopTarget = true;
+    leaseCmd.yieldStopTargetG = yieldStop;
+    leaseCmd.leaseDurationMs = leaseMs;
+    leaseCmd.shadowOnly = forceShadow;
+    leaseCmd.fullEnvelopeMode = fullEnvelope;
+
+    const LiveBrewTargetApplyStatus applyStatus = controller->applyLeasedLiveBrewTarget(leaseCmd, forceShadow);
+    const bool accepted = (applyStatus == LiveBrewTargetApplyStatus::APPLIED);
+    uint32_t tickCount = 0;
+    {
+        std::lock_guard<std::mutex> guard(queueMutex);
+        lastLiveCommandSeq_ = seq;
+        hasLastLiveCommandSeq_ = true;
+        tickCount = ++liveCommandTickCount_;
+    }
+
+    if (pluginManager && (tickCount == 1 || (tickCount % 4) == 0)) {
+        float baseP = pressureTarget;
+        float baseQ = flowTarget;
+        LiveBrewLeaseDiagnostics diag;
+        bool leaseActive = false;
+        {
+            std::lock_guard<std::recursive_mutex> processGuard(controller->getProcessLock());
+            Process *process = controller->getProcess();
+            if (process && process->getType() == MODE_BREW) {
+                auto *brew = static_cast<BrewProcess *>(process);
+                baseP = brew->currentPhase.pumpAdvanced.pressure;
+                baseQ = brew->currentPhase.pumpAdvanced.flow;
+                diag = brew->getLiveLeaseDiagnostics();
+                leaseActive = diag.currentlyActive;
+            }
+        }
+        Event liveEv;
+        liveEv.id = "rl:onboard:live";
+        liveEv.setInt("shadow_only", forceShadow ? 1 : 0);
+        liveEv.setInt("active", (accepted && leaseActive && !forceShadow) ? 1 : 0);
+        liveEv.setInt("mode", pumpModeRaw);
+        liveEv.setFloat("base_p", baseP);
+        liveEv.setFloat("mpc_p", pressureTarget);
+        liveEv.setFloat("base_q", baseQ);
+        liveEv.setFloat("mpc_q", flowTarget);
+        liveEv.setFloat("kf_offset", yieldStop);
+        liveEv.setInt("mpc_us", actorInferenceUs);
+        liveEv.setInt("eval_count", static_cast<int>(tickCount));
+        liveEv.setInt("shadow_count", static_cast<int>(diag.shadowCount));
+        liveEv.setInt("applied_count", static_cast<int>(diag.appliedCount));
+        liveEv.setInt("rejected_count", static_cast<int>(diag.rejectedCount));
+        liveEv.setInt("expired_count", static_cast<int>(diag.expiredCount));
+        pluginManager->trigger(liveEv);
+    }
+}
+
 void MQTTPlugin::handleStatus(const String &payload) {
     if (!pluginManager || (!isAutoTuningEnabled() && !offBoardCommunityUploadActive()))
         return;
@@ -1296,6 +1447,7 @@ void MQTTPlugin::handleStatus(const String &payload) {
     latestStatusCPBOProfileName = mqttJsonString(doc["cpbo_profile_name"]);
     latestStatusCPBOComparisonMode = mqttJsonString(doc["cpbo_comparison_mode"]);
     latestStatusCPBOOptimizationRunId = mqttJsonString(doc["cpbo_optimization_run_id"]);
+    const bool wasConverged = latestStatusCPBOLocallyConverged;
     latestStatusCPBOLocallyConverged = doc["cpbo_locally_converged"] | false;
     latestStatusCPBOStoppedByUser = doc["cpbo_stopped_by_user"] | false;
     latestStatusCPBOBestShotId = mqttJsonString(doc["cpbo_best_shot_id"]);
@@ -1304,6 +1456,14 @@ void MQTTPlugin::handleStatus(const String &payload) {
     latestStatusCPBOTrustRegionFailureCount = doc["cpbo_trust_region_failure_count"] | 0;
     latestStatusCPBOLastTransitionAction = mqttJsonString(doc["cpbo_last_transition_action"]);
     latestStatusLocalShotCount = doc["local_shot_count"] | 0;
+    latestStatusLiveAssistReady = doc["live_assist_ready"] | false;
+    latestStatusLiveAssistModelsLoaded = doc["live_assist_models_loaded"] | false;
+    {
+        const String laMode = mqttJsonString(doc["live_assist_control_mode"]);
+        latestStatusLiveAssistControlMode = laMode.isEmpty() ? String("static_profile_3d") : laMode;
+    }
+    latestStatusLiveAssistActorHistoryPairs = std::max(0, doc["live_assist_actor_history_pairs"] | 0);
+    latestStatusLiveAssistLastTickUs = std::max(0, doc["live_assist_last_tick_us"] | 0);
     latestStatusUploadQueueCount = doc["upload_queue_count"] | 0;
     latestStatusUploadQueueRejectedCount = doc["upload_queue_rejected_count"] | 0;
     latestStatusUploadQueueLastRejectedId = mqttJsonString(doc["upload_queue_last_rejected_id"]);
@@ -1424,8 +1584,25 @@ void MQTTPlugin::handleStatus(const String &payload) {
     event.setInt("runtime_health_pending_upload_count", latestStatusRuntimeHealthPendingUploadCount);
     event.setInt("runtime_health_failed_upload_count", latestStatusRuntimeHealthFailedUploadCount);
     event.setInt("runtime_health_rejected_upload_count", latestStatusRuntimeHealthRejectedUploadCount);
+    if (controller && !wasConverged && latestStatusCPBOLocallyConverged) {
+        Settings &settings = controller->getSettings();
+        const AutoTuning::Router router(settings.getRLOptimizerConfiguration(), this);
+        if (router.routeOffBoardTransport() && router.optimizationActive() && !settings.isRLOnBoardShadowOnly() &&
+            !settings.getRLBeanContextId().isEmpty()) {
+            settings.setRLOptimizationPaused(true);
+            settings.setRLOnBoardTasteLearning(true);
+            settings.save(true);
+            pluginManager->trigger("rl:restore:state");
+            publishOptimizerSettings();
+        }
+    }
     event.setString("grinder_catalog_search_url", latestStatusGrinderCatalogSearchUrl);
     event.setString("recent_shots_json", latestStatusRecentShotsJson);
+    event.setInt("offboard_live_assist_ready", latestStatusLiveAssistReady ? 1 : 0);
+    event.setInt("offboard_live_assist_models_loaded", latestStatusLiveAssistModelsLoaded ? 1 : 0);
+    event.setString("offboard_live_assist_control_mode", latestStatusLiveAssistControlMode);
+    event.setInt("offboard_actor_history_pairs", latestStatusLiveAssistActorHistoryPairs);
+    event.setInt("offboard_last_tick_us", latestStatusLiveAssistLastTickUs);
     pluginManager->trigger(event);
 }
 
@@ -1579,14 +1756,16 @@ bool MQTTPlugin::applyLatestRecommendation() {
         doseApplied = canApplyGrindByWeightTarget();
     }
 
-    if (latestRecommendation.targetYieldG > 0.0f && controller->getProfileManager()) {
+    const bool liveAssist2DOwnsYield =
+        latestStatusLiveAssistReady && latestStatusLiveAssistModelsLoaded && !controller->getSettings().isRLOnBoardShadowOnly();
+    if (!liveAssist2DOwnsYield && latestRecommendation.targetYieldG > 0.0f && controller->getProfileManager()) {
         if (profile.setFinalVolumetricTarget(latestRecommendation.targetYieldG)) {
             yieldApplied = controller->getProfileManager()->saveProfile(profile);
             yieldFailed = !yieldApplied;
         } else {
             yieldFailed = true;
         }
-    } else if (latestRecommendation.targetYieldG > 0.0f) {
+    } else if (!liveAssist2DOwnsYield && latestRecommendation.targetYieldG > 0.0f) {
         yieldFailed = true;
     }
 
@@ -1903,6 +2082,7 @@ void MQTTPlugin::resumeOptimization(Event &event) {
     settings.setRLRestoreBestStatus("");
     settings.setRLOptimizationPaused(false);
     settings.setRLLocalOptimizationEnabled(true);
+    settings.setRLOnBoardTasteLearning(false);
     settings.save(true);
     event.setInt("control_persisted", 1);
     pluginManager->trigger("rl:settings:changed");
@@ -1954,6 +2134,13 @@ bool MQTTPlugin::isAutoTuningParticipating() const {
         return false;
     const auto router = AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), this);
     return router.routeOffBoardTransport() && router.acceptActionableRecommendations();
+}
+
+bool MQTTPlugin::isTasteLearningParticipating() const {
+    if (!controller)
+        return false;
+    const auto router = AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), this);
+    return router.routeOffBoardTransport() && router.acceptPreferenceFeedback();
 }
 
 bool MQTTPlugin::offBoardCommunityUploadActive() const {
@@ -2031,6 +2218,10 @@ bool MQTTPlugin::publishLiveShotStarted(AutoTuning::LiveShotStarted const &event
     }
     {
         std::lock_guard<std::mutex> guard(queueMutex);
+        activeLiveShotId_ = event.shotId.c_str();
+        lastLiveCommandSeq_ = 0;
+        hasLastLiveCommandSeq_ = false;
+        liveCommandTickCount_ = 0;
         liveEvents.clear();
         LiveEvent queued;
         queued.kind = LiveEventKind::Started;
@@ -2081,6 +2272,8 @@ bool MQTTPlugin::publishLiveShotEnded(AutoTuning::LiveShotEnded const &event) {
     }
     {
         std::lock_guard<std::mutex> guard(queueMutex);
+        activeLiveShotId_ = "";
+        hasLastLiveCommandSeq_ = false;
         LiveEvent queued;
         queued.kind = LiveEventKind::Ended;
         queued.ended = event;
@@ -2145,7 +2338,7 @@ void MQTTPlugin::setup(Controller *ctrl, PluginManager *pm) {
         if (!isAutoTuningEnabled()) {
             return;
         }
-        if (!isAutoTuningParticipating()) {
+        if (!isTasteLearningParticipating()) {
             event.setInt("decision_persisted", 0);
             return;
         }
@@ -2238,6 +2431,26 @@ void MQTTPlugin::setup(Controller *ctrl, PluginManager *pm) {
         event.setInt("control_persisted", publishOptimizerControl(event) ? 1 : 0);
     });
 
+    pm->on("rl:onboard:clear-taste-history", [this](Event const &) {
+        if (!controller || !isAutoTuningEnabled()) {
+            return;
+        }
+        const String activeBean = beanContextId();
+        if (activeBean.isEmpty()) {
+            return;
+        }
+        Event ctrlEv;
+        ctrlEv.id = "rl:optimization:control";
+        ctrlEv.setString("action", "clear_taste_history");
+        ctrlEv.setString("optimization_run_id", String("stage2_taste:") + activeBean);
+        ctrlEv.setString("bean_context_id", activeBean);
+        ctrlEv.setString("request_id",
+                         String("clear_taste_") + String(esp_random(), HEX) + "_" + String(esp_random(), HEX));
+        if (publishOptimizerControl(ctrlEv)) {
+            latestStatusLiveAssistActorHistoryPairs = 0;
+        }
+    });
+
     const auto profileChanged = [this](Event const &) {
         AutoTuning::TasteGoal goal;
         auto *profiles = controller->getProfileManager();
@@ -2311,6 +2524,11 @@ void MQTTPlugin::setup(Controller *ctrl, PluginManager *pm) {
 #if GAGGIMATE_ENABLE_LEGACY_HOME_ASSISTANT_MQTT
         pendingBrewState.store(0, std::memory_order_release);
 #endif
+        {
+            std::lock_guard<std::mutex> guard(queueMutex);
+            activeLiveShotId_ = "";
+            hasLastLiveCommandSeq_ = false;
+        }
         pendingMachineState.store(PendingMachineState::Idle, std::memory_order_release);
     });
 }

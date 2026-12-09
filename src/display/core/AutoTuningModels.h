@@ -118,6 +118,18 @@ struct LiveShotStarted {
     std::uint16_t sampleIntervalMs = 250;
     std::string weightSource;
     std::string flowSource;
+    std::string beanContextId;
+    std::string profileId;
+    float doseG = 18.0f;
+    float targetYieldG = 36.0f;
+    bool isAdaptiveProfile = false;
+    float styleMinPressureBar = 0.5f;
+    float styleMaxPressureBar = 10.5f;
+    float styleMaxFlowMlS = 8.0f;
+    std::uint8_t stylePrimaryMode = 0; // 0=adaptive, 1=pressure, 2=flow
+    bool liveAssistEnabled = false;
+    bool dialInActive = false;
+    bool tasteLearningEnabled = false;
 };
 
 struct LiveShotSample {

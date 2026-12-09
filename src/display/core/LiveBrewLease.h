@@ -14,7 +14,7 @@ enum class LiveLeasePumpMode : uint8_t {
 };
 
 struct LiveBrewLeaseConfig {
-    uint32_t maxLeaseMs = 500;
+    uint32_t maxLeaseMs = 1000;
     uint32_t hardLeaseCapMs = 1500;
     float minPressureBar = LIVE_BREW_MIN_PRESSURE_BAR;
     float maxPressureBar = LIVE_BREW_MAX_PRESSURE_BAR;

@@ -3,9 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
 #include <display/core/LiveBrewLease.h>
-#endif
 #include <display/core/LiveBrewTargetUpdate.h>
 #include <display/core/constants.h>
 #include <display/core/predictive.h>
@@ -178,7 +176,6 @@ class BrewProcess : public Process {
     }
 
     [[nodiscard]] PumpTarget getPumpTarget() const {
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
         if (!isAdvancedPump()) {
             return currentPhase.pumpAdvanced.target;
         }
@@ -190,16 +187,12 @@ class BrewProcess : public Process {
         float outQ = 0.0f;
         liveLease.resolve(millis(), baseMode, getBasePumpPressure(), getBasePumpFlow(), outMode, outP, outQ);
         return (outMode == LiveLeasePumpMode::FLOW) ? PumpTarget::PUMP_TARGET_FLOW : PumpTarget::PUMP_TARGET_PRESSURE;
-#else
-        return currentPhase.pumpAdvanced.target;
-#endif
     }
 
     float getPumpPressure() const {
         if (!isAdvancedPump())
             return 0.0f;
         const float baseP = getBasePumpPressure();
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
         const float baseQ = getBasePumpFlow();
         const LiveLeasePumpMode baseMode = (currentPhase.pumpAdvanced.target == PumpTarget::PUMP_TARGET_PRESSURE)
                                                ? LiveLeasePumpMode::PRESSURE
@@ -209,16 +202,12 @@ class BrewProcess : public Process {
         float outQ = baseQ;
         liveLease.resolve(millis(), baseMode, baseP, baseQ, outMode, outP, outQ);
         return outP;
-#else
-        return baseP;
-#endif
     }
 
     float getPumpFlow() const {
         if (!isAdvancedPump())
             return 0.0f;
         const float baseQ = getBasePumpFlow();
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
         const float baseP = getBasePumpPressure();
         const LiveLeasePumpMode baseMode = (currentPhase.pumpAdvanced.target == PumpTarget::PUMP_TARGET_PRESSURE)
                                                ? LiveLeasePumpMode::PRESSURE
@@ -228,16 +217,12 @@ class BrewProcess : public Process {
         float outQ = baseQ;
         liveLease.resolve(millis(), baseMode, baseP, baseQ, outMode, outP, outQ);
         return outQ;
-#else
-        return baseQ;
-#endif
     }
 
     float getPhaseStartPressure() const { return phaseStartPressure; }
     float getPhaseStartFlow() const { return phaseStartFlow; }
     float getEffectivePressure() const { return effectivePressure; }
     float getEffectiveFlow() const { return effectiveFlow; }
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     const LiveBrewLeaseDiagnostics &getLiveLeaseDiagnostics() const { return liveLease.diagnostics(); }
 
     bool isAdaptiveRLProfile() const { return profile.id == "espressorl_adaptive"; }
@@ -260,7 +245,6 @@ class BrewProcess : public Process {
     }
 
     void clearLiveControlLease() { liveLease.clear(); }
-#endif
 
     float getTemperature() const {
         if (currentPhase.temperature > 0.0f) {
@@ -285,17 +269,13 @@ class BrewProcess : public Process {
                 phaseStartFlow = nextPhase.transition.adaptive ? currentFlow : getBasePumpFlow();
                 currentPhase = nextPhase;
                 currentPhaseStarted = millis();
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
                 // Keep full-envelope RL lease seamless across preview phase boundaries on [RL] Adaptive Espresso.
                 if (!(isAdaptiveRLProfile() && liveLease.isFullEnvelopeActive())) {
                     liveLease.clear();
                 }
-#endif
                 computeEffectiveTargetsForCurrentPhase();
             } else {
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
                 liveLease.clear();
-#endif
                 stopMeasuredVolume = currentVolume;
                 stopPredictedAddedVolume = currentPredictedAddedVolume;
                 stopPredictedVolume = currentPredictedVolume;
@@ -313,9 +293,7 @@ class BrewProcess : public Process {
         if (!isActive()) {
             return false;
         }
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
         liveLease.clear();
-#endif
         processPhase = ProcessPhase::INTERRUPTED;
         finished = millis();
         return true;
@@ -327,9 +305,7 @@ class BrewProcess : public Process {
         }
 
         if (update.stopRequested) {
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
             liveLease.clear();
-#endif
             manuallyFinished = true; // Explicit live-control finish, not an interruption.
             processPhase = ProcessPhase::FINISHED;
             finished = millis();
@@ -380,9 +356,7 @@ class BrewProcess : public Process {
     int getType() override { return MODE_BREW; }
 
   private:
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     mutable LiveBrewLease liveLease;
-#endif
     float phaseStartPressure = 0.0f;
     float phaseStartFlow = 0.0f;
 

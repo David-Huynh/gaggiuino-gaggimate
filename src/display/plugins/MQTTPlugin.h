@@ -96,6 +96,7 @@ class MQTTPlugin : public Plugin, public AutoTuning::OptimizerTransportPort {
     void handleRecommendation(const String &payload);
     void handleStatus(const String &payload);
     void handleShotDeliveryAck(const String &payload);
+    void handleLiveControlCommand(const String &payload);
     bool applyLatestRecommendation();
     bool ignoreLatestRecommendation();
     void clearLatestRecommendation();
@@ -109,6 +110,7 @@ class MQTTPlugin : public Plugin, public AutoTuning::OptimizerTransportPort {
     void addUartDiagnostics(JsonDocument &doc) const;
     bool isAutoTuningEnabled() const;
     bool isAutoTuningParticipating() const;
+    bool isTasteLearningParticipating() const;
     bool offBoardCommunityUploadActive() const;
     bool restoreBestAuthorized(const AutoTuning::Recommendation &recommendation) const;
     void requestRestoreBest(Event &event);
@@ -222,6 +224,16 @@ class MQTTPlugin : public Plugin, public AutoTuning::OptimizerTransportPort {
     int latestStatusRuntimeHealthRejectedUploadCount = 0;
     String latestStatusGrinderCatalogSearchUrl;
     String latestStatusRecentShotsJson = "[]";
+    bool latestStatusLiveAssistReady = false;
+    bool latestStatusLiveAssistModelsLoaded = false;
+    String latestStatusLiveAssistControlMode = "static_profile_3d";
+    int latestStatusLiveAssistActorHistoryPairs = 0;
+    int latestStatusLiveAssistLastTickUs = 0;
+
+    String activeLiveShotId_;
+    uint16_t lastLiveCommandSeq_ = 0;
+    bool hasLastLiveCommandSeq_ = false;
+    uint32_t liveCommandTickCount_ = 0;
 };
 
 #endif // MQTTPLUGIN_H

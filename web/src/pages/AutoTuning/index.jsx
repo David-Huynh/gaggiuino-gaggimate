@@ -988,8 +988,13 @@ export function AutoTuning() {
   const dialInOn = !!settings.rlLocalOptimizationEnabled && !settings.rlOptimizationPaused;
   const isOnBoardReady =
     settings.rlProviderMode === 'on_board' && settings.rlProviderStatus === 'ready';
-  const liveAssistOn = isOnBoardReady && settings.rlOnBoardShadowOnly === false;
-  const tasteLearningOn = isOnBoardReady && settings.rlOnBoardTasteLearning === true;
+  const isOffBoardLiveAssistReady =
+    settings.rlProviderMode === 'off_board' &&
+    !!settings.rlAddonOnline &&
+    !!settings.rlOffBoardLiveAssistReady;
+  const isLiveAssistCapable = isOnBoardReady || isOffBoardLiveAssistReady;
+  const liveAssistOn = isLiveAssistCapable && settings.rlOnBoardShadowOnly === false;
+  const tasteLearningOn = isLiveAssistCapable && settings.rlOnBoardTasteLearning === true;
   const actorHistoryPairs = Math.max(0, Number(settings.rlOnBoardActorHistoryPairs || 0));
   const shadowLoggingOn = settings.rlOnBoardShadowLogging !== false;
   const recipeDomain = settings.rlRecipeDomain || DEFAULT_RECIPE_DOMAIN;
@@ -1005,7 +1010,7 @@ export function AutoTuning() {
   };
 
   const toggleLiveAssist = () => {
-    if (busy || !isOnBoardReady) return;
+    if (busy || !isLiveAssistCapable) return;
     const enabling = !liveAssistOn;
     if (enabling && !window.confirm(LIVE_ASSIST_CONFIRM_MESSAGE)) {
       return;
@@ -1014,12 +1019,12 @@ export function AutoTuning() {
   };
 
   const toggleTasteLearning = () => {
-    if (busy || !isOnBoardReady || (!tasteLearningOn && !activeBean)) return;
+    if (busy || !isLiveAssistCapable || (!tasteLearningOn && !activeBean)) return;
     run('req:rl:onboard:mode', { taste_learning: !tasteLearningOn });
   };
 
   const clearTasteHistory = () => {
-    if (busy || !isOnBoardReady || actorHistoryPairs <= 0) return;
+    if (busy || !isLiveAssistCapable || actorHistoryPairs <= 0) return;
     if (
       !window.confirm(
         'Clear learned taste comparisons for this bean? Your saved recipe stays untouched.',
@@ -1071,7 +1076,7 @@ export function AutoTuning() {
                   ? 'Dial-In: On'
                   : 'Dial-In: Off'}
             </StatusPill>
-            {isOnBoardReady && (
+            {isLiveAssistCapable && (
               <StatusPill tone={liveAssistOn ? 'warning' : 'neutral'}>
                 {liveAssistOn
                   ? !dialInOn && tasteLearningOn && activeBean
@@ -1114,7 +1119,7 @@ export function AutoTuning() {
 
       {error && <div className='alert alert-error text-sm'>{error}</div>}
 
-      <div className={`grid grid-cols-1 gap-4 ${isOnBoardReady ? 'lg:grid-cols-2' : ''}`}>
+      <div className={`grid grid-cols-1 gap-4 ${isLiveAssistCapable ? 'lg:grid-cols-2' : ''}`}>
         <Panel
           title='Dial-In'
           subtitle='Between-shot recipe & profile tuning (CPBO)'
@@ -1190,10 +1195,14 @@ export function AutoTuning() {
           </div>
         </Panel>
 
-        {isOnBoardReady && (
+        {isLiveAssistCapable && (
           <Panel
             title='Live Assist'
-            subtitle='Real-time 4 Hz closed-loop espresso policy'
+            subtitle={
+              isOnBoardReady
+                ? 'Real-time 4 Hz closed-loop espresso policy (on-board)'
+                : 'Real-time 4 Hz closed-loop espresso policy (off-board MQTT · 750 ms lease)'
+            }
             action={
               <label className='flex cursor-pointer items-center gap-2 text-sm font-medium'>
                 <span>{liveAssistOn ? 'On' : 'Off'}</span>
@@ -1537,10 +1546,16 @@ export function AutoTuning() {
         </div>
       </Panel>
 
-      {isOnBoardReady && (
+      {isLiveAssistCapable && (
         <Panel
-          title='On-Board Controller (ESP32-S3)'
-          subtitle='Live 4 Hz policy and local CPBO status'
+          title={
+            isOnBoardReady ? 'On-Board Controller (ESP32-S3)' : 'Off-Board Live Assist (MQTT · LAN)'
+          }
+          subtitle={
+            isOnBoardReady
+              ? 'Live 4 Hz policy and local CPBO status'
+              : 'Live 4 Hz policy running on EspressoRL container'
+          }
         >
           <div className='space-y-4'>
             <div className='grid grid-cols-2 gap-3 sm:grid-cols-4'>
@@ -1552,19 +1567,38 @@ export function AutoTuning() {
                     : '3D (Grind / Dose / Yield)'
                 }
               />
-              <StatCard
-                label='CPBO pairs'
-                value={`${settings.rlOnBoardCpboComparisons ?? 0} (${settings.rlOnBoardCpboPoints ?? 0} pts)`}
-              />
-              <StatCard
-                label='Last Actor / CPBO'
-                value={`${settings.rlOnBoardLastMpcUs ?? 0} µs / ${settings.rlOnBoardLastCpboMs ?? 0} ms`}
-              />
-              <StatCard
-                label='Persistence / Policy'
-                value={`${settings.rlOnBoardPersisted ? 'Saved' : 'Empty'} · ${settings.rlOnBoardPriorLoaded ? 'Models Loaded' : '3D Fallback'}`}
-                tone={settings.rlOnBoardPersisted ? 'success' : 'neutral'}
-              />
+              {isOnBoardReady ? (
+                <StatCard
+                  label='CPBO pairs'
+                  value={`${settings.rlOnBoardCpboComparisons ?? 0} (${settings.rlOnBoardCpboPoints ?? 0} pts)`}
+                />
+              ) : (
+                <StatCard label='Taste comparisons' value={`${actorHistoryPairs}`} />
+              )}
+              {isOnBoardReady ? (
+                <StatCard
+                  label='Last Actor / CPBO'
+                  value={`${settings.rlOnBoardLastMpcUs ?? 0} µs / ${settings.rlOnBoardLastCpboMs ?? 0} ms`}
+                />
+              ) : (
+                <StatCard
+                  label='Last Actor tick'
+                  value={`${settings.rlOnBoardLastMpcUs ?? 0} µs`}
+                />
+              )}
+              {isOnBoardReady ? (
+                <StatCard
+                  label='Persistence / Policy'
+                  value={`${settings.rlOnBoardPersisted ? 'Saved' : 'Empty'} · ${settings.rlOnBoardPriorLoaded ? 'Models Loaded' : '3D Fallback'}`}
+                  tone={settings.rlOnBoardPersisted ? 'success' : 'neutral'}
+                />
+              ) : (
+                <StatCard
+                  label='Policy / Lease'
+                  value={`${settings.rlOnBoardPriorLoaded ? 'Models Loaded' : '3D Fallback'} · 750 ms`}
+                  tone={settings.rlOnBoardPriorLoaded ? 'success' : 'neutral'}
+                />
+              )}
             </div>
 
             {onBoardLive && (
@@ -1608,7 +1642,7 @@ export function AutoTuning() {
           onClose={() => setDrawer(null)}
         >
           <div className='space-y-5'>
-            {isOnBoardReady && (
+            {isLiveAssistCapable && (
               <section className='space-y-2'>
                 <h3 className='text-sm font-semibold tracking-wide uppercase'>Live Assist diagnostics</h3>
                 <label className='bg-base-200/60 flex cursor-pointer items-center justify-between gap-3 rounded-md p-3'>
