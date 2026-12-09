@@ -79,6 +79,18 @@ float canonicalFinerGrindSteps(const AutoTuning::GrinderSnapshot &grinder) {
                                                 grinder.stepDirection == "higher_is_coarser");
 }
 
+void applyGrinderHydraulicSlope(EspressoRL::HydraulicPriorConfig &cfg,
+                                const std::optional<float> &micronsPerStep) {
+    if (micronsPerStep.has_value() && std::isfinite(*micronsPerStep) && *micronsPerStep > 0.0f) {
+        cfg.defaultGrinderSlope = EspressoRL::priorSlopeFromMicrons(static_cast<double>(*micronsPerStep));
+        cfg.priorSlopeStd = std::max(EspressoRL::DEFAULT_PRIOR_SLOPE_STD, 0.50 * cfg.defaultGrinderSlope);
+    } else {
+        // Blank / uncalibrated microns-per-step: conservative default slope with wide prior std so Shot 2 calibrates fast.
+        cfg.defaultGrinderSlope = EspressoRL::DEFAULT_MONOTONIC_GRINDER_SLOPE;
+        cfg.priorSlopeStd = 0.25;
+    }
+}
+
 EspressoRL::CpboRecipeDomain toCoreDomain(const AutoTuning::RecipeDomain &d) {
     EspressoRL::CpboRecipeDomain out;
     out.grindRadiusSteps = d.grindRadiusSteps;
@@ -1076,6 +1088,7 @@ AutoTuning::ShotSubmissionResult OnBoardEspressoRLPlugin::submitShot(AutoTuning:
     workShot->relativeGrindSteps = shot.recipe.grinder.relativeStepsFromReference.value_or(0.0f);
     workShot->hydraulicGrindSteps = canonicalFinerGrindSteps(shot.recipe.grinder);
     workShot->higherIsCoarser = (shot.recipe.grinder.stepDirection == "higher_is_coarser");
+    workShot->micronsPerStep = shot.recipe.grinder.micronsPerStep;
     workShot->doseG = shot.measuredDoseG.value_or(shot.recipe.doseTargetG.value_or(18.0f));
     workShot->targetYieldG = shot.recipe.targetYieldG.value_or(36.0f);
     workShot->beverageOutG = shot.beverageOutG;
@@ -1529,9 +1542,11 @@ bool OnBoardEspressoRLPlugin::proposeExplorationFallback(const std::string &sour
     snap->curMachineId = machineId();
 
     bool higherIsCoarser = false;
+    std::optional<float> micronsPerStep;
     if (auto recipe = makePsramUnique<AutoTuning::RecipeSnapshot>()) {
         AutoTuningPayloadMetadata::captureRecipe(controller_, *recipe);
         higherIsCoarser = (recipe->grinder.stepDirection == "higher_is_coarser");
+        micronsPerStep = recipe->grinder.micronsPerStep;
     }
 
     {
@@ -1566,6 +1581,7 @@ bool OnBoardEspressoRLPlugin::proposeExplorationFallback(const std::string &sour
     probeIn->baselinePoint = static_cast<const EspressoRL::CpboObservedPoint &>(snap->anchorPt);
     probeIn->higherIsCoarser = higherIsCoarser;
     probeIn->stylePrior = &snap->stylePrior;
+    applyGrinderHydraulicSlope(probeIn->hydraulicPriorConfig, micronsPerStep);
 
     if (!EspressoRL::proposeInitialCpboExploration(*probeIn, *probeOut) || !probeOut->valid) {
         return false;
@@ -2583,6 +2599,7 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
                             probeIn->baselinePoint = static_cast<const EspressoRL::CpboObservedPoint &>(*pt);
                             probeIn->higherIsCoarser = shot.higherIsCoarser;
                             probeIn->stylePrior = &activeStyle;
+                            applyGrinderHydraulicSlope(probeIn->hydraulicPriorConfig, shot.micronsPerStep);
 
                             if (EspressoRL::proposeInitialCpboExploration(*probeIn, *probeOut) && probeOut->valid) {
                                 AutoTuning::RecommendationTargets targetCheck;
@@ -2723,6 +2740,7 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
         AutoTuning::RecipeDomain domain{};
         OnBoardOpt::ControlMode mode = OnBoardOpt::ControlMode::NeubayRL2D;
         bool higherIsCoarser = false;
+        std::optional<float> micronsPerStep;
         EspressoRL::BrewStylePrior stylePrior = EspressoRL::BrewStylePrior::openAdaptive();
         std::vector<Workspace::CpboPoint> pointsCopy;
         std::vector<Workspace::StoredComparison> compsCopy;
@@ -2741,6 +2759,7 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
     if (auto recipe = makePsramUnique<AutoTuning::RecipeSnapshot>()) {
         AutoTuningPayloadMetadata::captureRecipe(controller_, *recipe);
         snap->higherIsCoarser = (recipe->grinder.stepDirection == "higher_is_coarser");
+        snap->micronsPerStep = recipe->grinder.micronsPerStep;
     }
     if (auto *pm = controller_->getProfileManager()) {
         snap->stylePrior = deriveStylePriorFromProfile(pm->getSelectedProfile(), 18.0f);
@@ -2908,6 +2927,7 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
     stepIn->mesConfig.maximumValueBins = 8;
     stepIn->mesSeed = static_cast<std::uint64_t>(snap->compsCopy.size() + 17u);
     stepIn->stylePrior = &snap->stylePrior;
+    applyGrinderHydraulicSlope(stepIn->hydraulicPriorConfig, snap->micronsPerStep);
 
     if (!EspressoRL::runOnBoardCpboStep(*stepIn, *stepOut, cooperativeYieldCallback, &yCtx) || stepOut->cancelled) {
         const uint32_t abortedMs = static_cast<uint32_t>(millis() - yCtx.startedAtMs);

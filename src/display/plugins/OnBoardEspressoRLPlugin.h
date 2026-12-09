@@ -95,6 +95,7 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
         float relativeGrindSteps = 0.0f;
         float hydraulicGrindSteps = 0.0f; // Canonical sign: positive = finer / higher resistance
         bool higherIsCoarser = false;
+        std::optional<float> micronsPerStep;
         float doseG = 18.0f;
         float targetYieldG = 36.0f;
         float beverageOutG = 0.0f;

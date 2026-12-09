@@ -1158,6 +1158,50 @@ static void test_cpbo_identical_points_tie_and_mes_fpu32_parity() {
         conditionalJndProbsBivariateTruncated(0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.1, 0.0, 1ULL, 64, 16, 1, pA, usedGibbs));
 }
 
+void test_widened_grinder_slopes_and_blank_microns_prior(void) {
+    // 1. priorSlopeFromMicrons maps manufacturer thread pitch cleanly across 2 orders of magnitude.
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 0.014, priorSlopeFromMicrons(1.0));   // Zerno Z1 / Ditting 1 um dial
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 0.147, priorSlopeFromMicrons(10.5));  // Niche Zero 10.5 um dial
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 0.700, priorSlopeFromMicrons(50.0));  // Weber EG-1 50 um dial
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 1.400, priorSlopeFromMicrons(100.0)); // Lagom P64 / Varia VS3 100 um dial
+
+    // 2. Blank (0), negative, NaN, and Inf micronsPerStep safely fall back to DEFAULT_MONOTONIC_GRINDER_SLOPE.
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, DEFAULT_MONOTONIC_GRINDER_SLOPE, priorSlopeFromMicrons(0.0));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, DEFAULT_MONOTONIC_GRINDER_SLOPE, priorSlopeFromMicrons(-10.0));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, DEFAULT_MONOTONIC_GRINDER_SLOPE,
+                              priorSlopeFromMicrons(std::numeric_limits<double>::quiet_NaN()));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, DEFAULT_MONOTONIC_GRINDER_SLOPE,
+                              priorSlopeFromMicrons(std::numeric_limits<double>::infinity()));
+
+    // 3. Widened bounds [0.003, 4.00] preserve both 1 um Zerno Z1 slopes (~0.014) and coarse Lagom P80 slopes (~2.2).
+    HydraulicPriorConfig coarseCfg;
+    coarseCfg.defaultGrinderSlope = priorSlopeFromMicrons(100.0);
+    coarseCfg.priorSlopeStd = std::max(DEFAULT_PRIOR_SLOPE_STD, 0.50 * coarseCfg.defaultGrinderSlope);
+    std::vector<ConductanceObservation> coarseObs = {
+        {0.0, 18.0, 0.25},
+        {0.5, 18.0, 0.25 * std::exp(0.5 * 2.2)},
+        {1.0, 18.0, 0.25 * std::exp(1.0 * 2.2)},
+    };
+    MonotonicConductanceModel coarseModel{};
+    TEST_ASSERT_TRUE(MonotonicConductanceModel::fit(coarseObs.data(), coarseObs.size(), coarseCfg, coarseModel));
+    TEST_ASSERT_TRUE(coarseModel.valid);
+    TEST_ASSERT_GREATER_THAN_DOUBLE(1.8, coarseModel.slopeA);
+    TEST_ASSERT_LESS_OR_EQUAL_DOUBLE(DEFAULT_MAX_GRINDER_SLOPE, coarseModel.slopeA);
+
+    HydraulicPriorConfig fineCfg;
+    fineCfg.defaultGrinderSlope = priorSlopeFromMicrons(1.0);
+    std::vector<ConductanceObservation> fineObs = {
+        {0.0, 18.0, 0.30},
+        {20.0, 18.0, 0.30 * std::exp(20.0 * 0.014)},
+        {40.0, 18.0, 0.30 * std::exp(40.0 * 0.014)},
+    };
+    MonotonicConductanceModel fineModel{};
+    TEST_ASSERT_TRUE(MonotonicConductanceModel::fit(fineObs.data(), fineObs.size(), fineCfg, fineModel));
+    TEST_ASSERT_TRUE(fineModel.valid);
+    TEST_ASSERT_DOUBLE_WITHIN(0.005, 0.014, fineModel.slopeA);
+    TEST_ASSERT_GREATER_OR_EQUAL_DOUBLE(DEFAULT_MIN_GRINDER_SLOPE, fineModel.slopeA);
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -1188,5 +1232,6 @@ int main(int argc, char **argv) {
     RUN_TEST(test_onboard_cpbo_pipeline_end_to_end_modes_bounds_and_cancellation);
     RUN_TEST(test_propose_initial_cpbo_exploration_modes_hydraulic_prior_and_bounds);
     RUN_TEST(test_cpbo_identical_points_tie_and_mes_fpu32_parity);
+    RUN_TEST(test_widened_grinder_slopes_and_blank_microns_prior);
     return UNITY_END();
 }

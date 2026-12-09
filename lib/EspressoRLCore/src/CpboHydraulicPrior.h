@@ -8,14 +8,20 @@
 
 namespace EspressoRL {
 
-constexpr double DEFAULT_MONOTONIC_GRINDER_SLOPE = 0.08; // d(log G) / d(coarser_step)
-constexpr double DEFAULT_MIN_GRINDER_SLOPE = 0.015;      // strict positive monotonicity floor
-constexpr double DEFAULT_MAX_GRINDER_SLOPE = 0.60;       // outlier protection ceiling
-constexpr double DEFAULT_DOSE_CONDUCTANCE_SLOPE = 0.08;  // d(log G) / d(-dose_g)
+constexpr double UNIVERSAL_HYDRAULIC_SLOPE_PER_UM = 0.014; // empirical matched-pressure d(log G) / d(um coarser)
+constexpr double DEFAULT_MONOTONIC_GRINDER_SLOPE = 0.08;   // d(log G) / d(coarser_step)
+constexpr double DEFAULT_MIN_GRINDER_SLOPE = 0.003;        // supports 1 um dials (Zerno Z1, Ditting)
+constexpr double DEFAULT_MAX_GRINDER_SLOPE = 4.00;         // supports 0-10 dials (Lagom P64/P100/01, EG-1)
+constexpr double DEFAULT_DOSE_CONDUCTANCE_SLOPE = 0.08;    // d(log G) / d(-dose_g)
 constexpr double DEFAULT_OBS_NOISE_LOG_G = 0.18;
 constexpr double DEFAULT_PRIOR_SLOPE_STD = 0.06;
 constexpr double DEFAULT_HYDRAULIC_PRIOR_WEIGHT = 0.85;
 constexpr double DEFAULT_COMPARISON_DECAY_SCALE = 2.0;
+
+/// Convert optional `micronsPerStep` (<= 0 or non-finite means blank/uncalibrated) to prior d(log G)/d(coarser_step).
+double priorSlopeFromMicrons(double micronsPerStep, double defaultSlope = DEFAULT_MONOTONIC_GRINDER_SLOPE,
+                             double minSlope = DEFAULT_MIN_GRINDER_SLOPE,
+                             double maxSlope = DEFAULT_MAX_GRINDER_SLOPE);
 
 struct HydraulicPriorConfig {
     bool enabled = true;

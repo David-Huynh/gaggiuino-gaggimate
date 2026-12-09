@@ -6,6 +6,16 @@
 
 namespace EspressoRL {
 
+double priorSlopeFromMicrons(double micronsPerStep, double defaultSlope, double minSlope, double maxSlope) {
+    const double lo = std::max(1e-4, minSlope);
+    const double hi = std::max(lo, maxSlope);
+    const double fallback = std::clamp(std::isfinite(defaultSlope) ? defaultSlope : DEFAULT_MONOTONIC_GRINDER_SLOPE, lo, hi);
+    if (!std::isfinite(micronsPerStep) || micronsPerStep <= 0.0) {
+        return fallback;
+    }
+    return std::clamp(UNIVERSAL_HYDRAULIC_SLOPE_PER_UM * micronsPerStep, lo, hi);
+}
+
 double computeShotConductance(double meanBeverageFlowGS, double meanPressureBar) {
     if (!std::isfinite(meanBeverageFlowGS) || !std::isfinite(meanPressureBar)) {
         return -1.0;
@@ -124,7 +134,7 @@ bool MonotonicConductanceModel::fit(const ConductanceObservation *observations, 
     const double minSlope = std::max(1e-4, cfg.minGrinderSlope);
     const double maxSlope = std::max(minSlope, cfg.maxGrinderSlope);
     const double a0 = std::clamp(cfg.defaultGrinderSlope, minSlope, maxSlope);
-    const double sigA0 = std::max(1e-4, cfg.priorSlopeStd);
+    const double sigA0 = std::max({1e-4, cfg.priorSlopeStd, 0.50 * a0});
     const double sigY = std::max(1e-3, cfg.observationNoiseStd);
     const double betaD = std::max(0.0, cfg.doseConductanceSlope);
     const double noiseVar = sigY * sigY;
