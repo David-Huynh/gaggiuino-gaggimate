@@ -138,6 +138,15 @@ struct NeubayActorWorkspace {
 float resolveTargetYieldHintG(bool isAdaptiveProfile, float profileVolumetricTargetG, float doseG,
                               const BrewStylePrior &stylePrior, float minYieldG = 15.0f, float maxYieldG = 85.0f);
 
+/// Staged Dial-In -> Actor Fine-Tuning gate for per-bean preference history `H_bean`.
+/// - Returns false when no matching bean is active (Live Assist — No Learning / bean switch).
+/// - Returns false during Stage 1 active CPBO Dial-In (`cpboDialInActive && !cpboLocallyConverged`)
+///   so the 4 Hz Actor stays steady on live puck physics + style prior while grind/dose move.
+/// - Returns true in Stage 2 (once CPBO converges, or when Dial-In is off and `tasteLearningEnabled`
+///   has been armed by the user or by Stage 1 -> Stage 2 handoff).
+bool shouldUseActorPreferenceHistory(bool hasMatchingBeanContext, bool cpboDialInActive, bool cpboLocallyConverged,
+                                     bool tasteLearningEnabled);
+
 /// Extract 8 normalized physical summary features from a 22D reward feature vector.
 bool extractShotPhysicalSummary8d(const RewardShotFeatures22 &features,
                                   std::array<float, HISTORY_PHYS_SUMMARY_DIM> &outSummary);

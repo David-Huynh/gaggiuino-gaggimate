@@ -390,6 +390,17 @@ float resolveTargetYieldHintG(bool isAdaptiveProfile, float profileVolumetricTar
     return stylePrior.suggestedYieldG(safeDose, safeMin, safeMax);
 }
 
+bool shouldUseActorPreferenceHistory(bool hasMatchingBeanContext, bool cpboDialInActive, bool cpboLocallyConverged,
+                                     bool tasteLearningEnabled) {
+    if (!hasMatchingBeanContext) {
+        return false;
+    }
+    if (cpboDialInActive) {
+        return cpboLocallyConverged;
+    }
+    return cpboLocallyConverged || tasteLearningEnabled;
+}
+
 bool extractShotPhysicalSummary8d(const RewardShotFeatures22 &features,
                                   std::array<float, HISTORY_PHYS_SUMMARY_DIM> &outSummary) {
     for (float v : features) {

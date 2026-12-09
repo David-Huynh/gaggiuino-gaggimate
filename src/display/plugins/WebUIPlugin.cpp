@@ -787,6 +787,10 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
         doc["rlOnBoardShadowOnly"] = settings.isRLOnBoardShadowOnly();
         doc["rlOnBoardShadowLogging"] = settings.isRLOnBoardShadowLogging();
+        doc["rlOnBoardTasteLearning"] = settings.isRLOnBoardTasteLearning();
+        doc["rlOnBoardActorHistoryPairs"] = rlOnBoardActorHistoryPairs;
+        doc["rlOnBoardControlMode"] = OnBoardOpt::controlModeKey(
+            OnBoardOpt::deriveEffectiveControlMode(rlOnBoardPriorLoaded, settings.isRLOnBoardShadowOnly()));
 #endif
         broadcastJson(doc);
     });
@@ -1013,6 +1017,7 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
         if (event.getInt("onboard_present") > 0) {
             rlOnBoardShadowOnly = event.getInt("onboard_shadow_only") > 0;
             rlOnBoardShadowLogging = event.getInt("onboard_shadow_logging") > 0;
+            rlOnBoardTasteLearning = event.getInt("onboard_taste_learning") > 0;
             const String obMode = event.getString("onboard_control_mode");
             if (!obMode.isEmpty()) {
                 rlOnBoardControlMode = obMode;
@@ -1027,6 +1032,7 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
             rlOnBoardVfeSamples = event.getInt("onboard_vfe_samples");
             rlOnBoardCpboPoints = event.getInt("onboard_cpbo_points");
             rlOnBoardCpboComparisons = event.getInt("onboard_cpbo_comparisons");
+            rlOnBoardActorHistoryPairs = event.getInt("onboard_actor_history_pairs");
             rlOnBoardLastMpcUs = event.getInt("onboard_last_mpc_us");
             rlOnBoardLastCpboMs = event.getInt("onboard_last_cpbo_ms");
             rlOnBoardPersisted = event.getInt("onboard_persisted") > 0;
@@ -1129,7 +1135,9 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
         doc["rlOnBoardShadowOnly"] = settings.isRLOnBoardShadowOnly();
         doc["rlOnBoardShadowLogging"] = settings.isRLOnBoardShadowLogging();
-        doc["rlOnBoardControlMode"] = settings.getRLOnBoardControlMode();
+        doc["rlOnBoardTasteLearning"] = settings.isRLOnBoardTasteLearning();
+        doc["rlOnBoardControlMode"] = OnBoardOpt::controlModeKey(
+            OnBoardOpt::deriveEffectiveControlMode(rlOnBoardPriorLoaded, settings.isRLOnBoardShadowOnly()));
         JsonArray activeSpl = doc["rlOnBoardActiveSpline"].to<JsonArray>();
         activeSpl.add(rlOnBoardSplineEarly);
         activeSpl.add(rlOnBoardSplineMid);
@@ -1142,6 +1150,7 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
         doc["rlOnBoardVfeSamples"] = rlOnBoardVfeSamples;
         doc["rlOnBoardCpboPoints"] = rlOnBoardCpboPoints;
         doc["rlOnBoardCpboComparisons"] = rlOnBoardCpboComparisons;
+        doc["rlOnBoardActorHistoryPairs"] = rlOnBoardActorHistoryPairs;
         doc["rlOnBoardLastMpcUs"] = rlOnBoardLastMpcUs;
         doc["rlOnBoardLastCpboMs"] = rlOnBoardLastCpboMs;
         doc["rlOnBoardPersisted"] = rlOnBoardPersisted;
@@ -2927,6 +2936,9 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
             if (enabled) {
                 settings.setRLRestoreBestStatus("");
                 settings.setRLRestoreBestRequestId("");
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+                settings.setRLOnBoardTasteLearning(false);
+#endif
             }
             settings.save(true);
             if (enabled && (rlCPBOStoppedByUser || rlCPBOLocallyConverged)) {
@@ -3058,11 +3070,13 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
         } else if (type == "req:rl:onboard:mode") {
             const bool hasShadow = request["shadow_only"].is<bool>();
             const bool hasShadowLogging = request["shadow_logging"].is<bool>();
-            const bool hasControlMode = request["control_mode"].is<const char *>();
+            const bool hasTasteLearning = request["taste_learning"].is<bool>();
+            const bool hasClearTasteHistory =
+                request["clear_taste_history"].is<bool>() && request["clear_taste_history"].as<bool>();
             const bool hasResetSpline = request["reset_spline"].is<bool>() && request["reset_spline"].as<bool>();
             AutoTuning::OnBoardOptimizerPort *onBoard = controller->getOnBoardOptimizer();
-            if (!hasShadow && !hasShadowLogging && !hasControlMode && !hasResetSpline) {
-                response["error"] = F("shadow_only, shadow_logging, control_mode, or reset_spline is required");
+            if (!hasShadow && !hasShadowLogging && !hasTasteLearning && !hasClearTasteHistory && !hasResetSpline) {
+                response["error"] = F("shadow_only, shadow_logging, taste_learning, clear_taste_history, or reset_spline is required");
             } else if (onBoard == nullptr || !onBoard->ready()) {
                 response["error"] = F("On-board EspressoRL optimizer is not available in this build");
             } else {
@@ -3076,7 +3090,9 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
                         settings.setRLOnBoardShadowOnly(shadowOnly);
                         onBoard->setShadowModeOnly(shadowOnly);
                         rlOnBoardShadowOnly = shadowOnly;
+                        rlOnBoardControlMode = OnBoardOpt::controlModeKey(OnBoardOpt::controlModeFromByte(onBoard->controlMode()));
                         response["onboard_shadow_only"] = shadowOnly;
+                        response["onboard_control_mode"] = rlOnBoardControlMode;
                     }
                 }
                 if (ok && hasShadowLogging) {
@@ -3086,26 +3102,25 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
                     rlOnBoardShadowLogging = shadowLogging;
                     response["onboard_shadow_logging"] = shadowLogging;
                 }
-                if (ok && hasControlMode) {
-                    const String modeStr = request["control_mode"].as<String>();
-                    OnBoardOpt::ControlMode parsedMode = OnBoardOpt::ControlMode::NeubayRL2D;
-                    if (!OnBoardOpt::parseControlModeKey(modeStr.c_str(), parsedMode)) {
-                        response["error"] = F("control_mode must be neubay_rl_2d or static_profile_3d");
-                        ok = false;
-                    } else if (controller->isActive()) {
-                        response["error"] = F("Stop brewing before changing on-board optimization mode");
-                        ok = false;
-                    } else if (!onBoard->setControlMode(static_cast<std::uint8_t>(parsedMode))) {
-                        response["error"] = F("Could not switch on-board optimization mode");
+                if (ok && hasTasteLearning) {
+                    const bool tasteLearning = request["taste_learning"].as<bool>();
+                    if (tasteLearning && settings.getRLBeanContextId().isEmpty()) {
+                        response["error"] = F("Select a bean before enabling Taste Learning");
                         ok = false;
                     } else {
-                        settings.setRLOnBoardControlMode(OnBoardOpt::controlModeKey(parsedMode));
-                        rlOnBoardControlMode = OnBoardOpt::controlModeKey(parsedMode);
-                        rlOnBoardSplineEarly = 0.0f;
-                        rlOnBoardSplineMid = 0.0f;
-                        rlOnBoardSplineLate = 0.0f;
-                        rlOnBoardHasPendingSpline = false;
-                        response["onboard_control_mode"] = rlOnBoardControlMode;
+                        settings.setRLOnBoardTasteLearning(tasteLearning);
+                        rlOnBoardTasteLearning = tasteLearning;
+                        response["onboard_taste_learning"] = tasteLearning;
+                    }
+                }
+                if (ok && hasClearTasteHistory) {
+                    if (controller->isActive()) {
+                        response["error"] = F("Stop brewing before clearing taste history");
+                        ok = false;
+                    } else {
+                        pluginManager->trigger("rl:onboard:clear-taste-history");
+                        rlOnBoardActorHistoryPairs = 0;
+                        response["onboard_taste_history_cleared"] = true;
                     }
                 }
                 if (ok && hasResetSpline) {
@@ -3124,6 +3139,7 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
                 }
                 if (ok) {
                     settings.save(true);
+                    pluginManager->trigger("rl:settings:changed");
                     pluginManager->trigger("rl:restore:state");
                     changed = true;
                 }
@@ -3135,6 +3151,11 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
             settings.setRLRestoreBestRequestId("");
             settings.setRLRestoreBestRunId("");
             settings.setRLRestoreBestStatus("");
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+            settings.setRLOnBoardTasteLearning(false);
+            rlOnBoardTasteLearning = false;
+            rlOnBoardActorHistoryPairs = 0;
+#endif
             settings.setRLBeanContextId("");
             settings.setRLBeanContextName("");
             settings.setRLBeanContextsJson("[]");
@@ -3831,9 +3852,8 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
         } else {
             obTele.shadowModeOnly = settings.isRLOnBoardShadowOnly();
             obTele.shadowLoggingEnabled = settings.isRLOnBoardShadowLogging();
-            OnBoardOpt::ControlMode parsedMode = OnBoardOpt::ControlMode::NeubayRL2D;
-            OnBoardOpt::parseControlModeKey(settings.getRLOnBoardControlMode().c_str(), parsedMode);
-            obTele.controlMode = static_cast<std::uint8_t>(parsedMode);
+            obTele.controlMode = static_cast<std::uint8_t>(
+                OnBoardOpt::deriveEffectiveControlMode(rlOnBoardPriorLoaded, settings.isRLOnBoardShadowOnly()));
             obTele.activeSplineDelta = {rlOnBoardSplineEarly, rlOnBoardSplineMid, rlOnBoardSplineLate};
             obTele.hasPendingSplineDelta = rlOnBoardHasPendingSpline;
             obTele.pendingSplineDelta = {rlOnBoardPendingSplineEarly, rlOnBoardPendingSplineMid,
@@ -3848,6 +3868,7 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
         }
         doc["rlOnBoardShadowOnly"] = obTele.shadowModeOnly;
         doc["rlOnBoardShadowLogging"] = obTele.shadowLoggingEnabled;
+        doc["rlOnBoardTasteLearning"] = settings.isRLOnBoardTasteLearning();
         doc["rlOnBoardControlMode"] = OnBoardOpt::controlModeKey(OnBoardOpt::controlModeFromByte(obTele.controlMode));
         JsonArray activeSpl = doc["rlOnBoardActiveSpline"].to<JsonArray>();
         activeSpl.add(obTele.activeSplineDelta[0]);
@@ -3861,6 +3882,7 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
         doc["rlOnBoardVfeSamples"] = static_cast<int>(obTele.vfeSampleCount);
         doc["rlOnBoardCpboPoints"] = static_cast<int>(obTele.cpboPointCount);
         doc["rlOnBoardCpboComparisons"] = static_cast<int>(obTele.cpboComparisonCount);
+        doc["rlOnBoardActorHistoryPairs"] = rlOnBoardActorHistoryPairs;
         doc["rlOnBoardLastMpcUs"] = static_cast<int>(obTele.lastMpcFitUs);
         doc["rlOnBoardLastCpboMs"] = static_cast<int>(obTele.lastCpboFitMs);
         doc["rlOnBoardPersisted"] = obTele.persistedStateLoaded;

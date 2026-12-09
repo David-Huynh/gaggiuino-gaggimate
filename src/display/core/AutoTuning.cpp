@@ -317,7 +317,8 @@ bool Router::liveAssistOnlyActive() const {
 }
 
 bool Router::tasteLearningActive() const {
-    return optimizationActive() || (liveAssistOnlyActive() && configuration.beanContextSelected);
+    return optimizationActive() ||
+           (liveAssistOnlyActive() && configuration.beanContextSelected && configuration.tasteLearningEnabled);
 }
 
 bool Router::routeOffBoardTransport() const { return enabled() && provider().usesOffBoardTransport(transport); }

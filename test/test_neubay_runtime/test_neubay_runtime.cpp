@@ -712,6 +712,33 @@ void test_resolve_target_yield_hint_adaptive_vs_standard_profiles() {
 }
 
 // ---------------------------------------------------------------------------
+// Test 8: Staged Dial-In -> Actor Fine-Tuning History Gate
+// ---------------------------------------------------------------------------
+
+void test_staged_actor_history_gating_rules() {
+    // No matching bean (Live Assist — No Learning or bean switched) -> ALWAYS empty H_bean.
+    TEST_ASSERT_FALSE(shouldUseActorPreferenceHistory(false, false, false, false));
+    TEST_ASSERT_FALSE(shouldUseActorPreferenceHistory(false, false, false, true));
+    TEST_ASSERT_FALSE(shouldUseActorPreferenceHistory(false, true, false, true));
+    TEST_ASSERT_FALSE(shouldUseActorPreferenceHistory(false, true, true, true));
+
+    // Stage 1: Active CPBO Dial-In (not yet converged) -> hold H_bean empty even if flag were set.
+    TEST_ASSERT_FALSE(shouldUseActorPreferenceHistory(true, true, false, false));
+    TEST_ASSERT_FALSE(shouldUseActorPreferenceHistory(true, true, false, true));
+
+    // Manual dial-in (Dial-In OFF + bean selected + Learn Taste OFF) -> hold H_bean empty!
+    TEST_ASSERT_FALSE(shouldUseActorPreferenceHistory(true, false, false, false));
+
+    // Stage 2a: CPBO locally converged -> immediately unlock Actor fine-tuning H_bean.
+    TEST_ASSERT_TRUE(shouldUseActorPreferenceHistory(true, true, true, false));
+    TEST_ASSERT_TRUE(shouldUseActorPreferenceHistory(true, false, true, false));
+
+    // Stage 2b: Dial-In OFF + bean selected + Learn Taste ON (manual fine-tuning or post-Stop) -> unlock H_bean.
+    TEST_ASSERT_TRUE(shouldUseActorPreferenceHistory(true, false, false, true));
+    TEST_ASSERT_TRUE(shouldUseActorPreferenceHistory(true, false, true, true));
+}
+
+// ---------------------------------------------------------------------------
 // Test 5: Safety Clamping, Style Corridors, Slew Limits & Non-Finite Rejection
 // ---------------------------------------------------------------------------
 
@@ -814,5 +841,6 @@ int main() {
     RUN_TEST(test_safety_clamping_slew_limits_and_nan_rejection);
     RUN_TEST(test_paired_loader_override_and_bundled_fallback);
     RUN_TEST(test_resolve_target_yield_hint_adaptive_vs_standard_profiles);
+    RUN_TEST(test_staged_actor_history_gating_rules);
     return UNITY_END();
 }

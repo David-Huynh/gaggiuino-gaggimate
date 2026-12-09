@@ -335,11 +335,6 @@ static void autoTuningLiveAssistChanged(lv_event_t *event) {
     ui->setAutoTuningLiveAssist(lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED));
 }
 
-static void autoTuningTargetChanged(lv_event_t *event) {
-    auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
-    ui->setAutoTuningTargetFromIndex(lv_dropdown_get_selected(lv_event_get_target(event)));
-}
-
 static void recipeDomainShadowLogChanged(lv_event_t *event) {
     auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
     ui->setAutoTuningShadowLogging(lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED));
@@ -919,18 +914,6 @@ void DefaultUI::showAutoTuningSettings() {
     lv_obj_set_size(autoTuningLiveAssistSwitch, 58, 32);
     lv_obj_add_event_cb(autoTuningLiveAssistSwitch, autoTuningLiveAssistChanged, LV_EVENT_VALUE_CHANGED, this);
     y += 50;
-
-    createAutoTuningLabel(body, "Target", 4, y + 10, 116, &lv_font_montserrat_16, themeColor(0));
-    autoTuningTargetDropdown = lv_dropdown_create(body);
-    lv_obj_set_pos(autoTuningTargetDropdown, 124, y);
-    lv_obj_set_size(autoTuningTargetDropdown, bodyWidth - 132, 40);
-    lv_dropdown_set_options(autoTuningTargetDropdown, "Adaptive (2D)\nStatic (3D)");
-    lv_obj_set_style_bg_color(autoTuningTargetDropdown, themeColor(1), 0);
-    lv_obj_set_style_text_color(autoTuningTargetDropdown, themeColor(0), 0);
-    lv_obj_set_style_border_color(autoTuningTargetDropdown, themeColor(0), 0);
-    lv_obj_set_style_radius(autoTuningTargetDropdown, 8, 0);
-    lv_obj_add_event_cb(autoTuningTargetDropdown, autoTuningTargetChanged, LV_EVENT_VALUE_CHANGED, this);
-    y += 54;
 #endif
 
     createAutoTuningLabel(body, "Community upload", 4, y + 9, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
@@ -1070,7 +1053,6 @@ void DefaultUI::closeAutoTuningSettings() {
     if (autoTuningLiveAssistConfirmation) lv_obj_del(autoTuningLiveAssistConfirmation);
     autoTuningLiveAssistConfirmation = nullptr;
     autoTuningLiveAssistSwitch = nullptr;
-    autoTuningTargetDropdown = nullptr;
 #endif
     autoTuningStopButton = nullptr;
     autoTuningControlError = "";
@@ -1247,30 +1229,6 @@ void DefaultUI::finishLiveAssistConfirmation(const bool confirmed) {
                 pluginManager->trigger("rl:settings:changed");
                 pluginManager->trigger("rl:restore:state");
             }
-        }
-    }
-    updateAutoTuningSettingsModal();
-    markDirty();
-}
-
-void DefaultUI::setAutoTuningTargetFromIndex(const uint16_t index) {
-    if (controller == nullptr || controller->isActive()) {
-        updateAutoTuningSettingsModal();
-        return;
-    }
-    AutoTuning::OnBoardOptimizerPort *onBoard = controller->getOnBoardOptimizer();
-    if (onBoard == nullptr || !onBoard->ready()) {
-        updateAutoTuningSettingsModal();
-        return;
-    }
-    const OnBoardOpt::ControlMode target =
-        index == 1 ? OnBoardOpt::ControlMode::StaticProfile3D : OnBoardOpt::ControlMode::NeubayRL2D;
-    if (onBoard->setControlMode(static_cast<std::uint8_t>(target))) {
-        controller->getSettings().setRLOnBoardControlMode(OnBoardOpt::controlModeKey(target));
-        controller->getSettings().save(true);
-        if (pluginManager) {
-            pluginManager->trigger("rl:settings:changed");
-            pluginManager->trigger("rl:restore:state");
         }
     }
     updateAutoTuningSettingsModal();
@@ -1713,16 +1671,6 @@ void DefaultUI::updateAutoTuningSettingsModal() {
                               controller->getOnBoardOptimizer()->ready();
     const bool liveAssistOn = onBoardReady && !settings.isRLOnBoardShadowOnly();
     setAutoTuningSwitchState(autoTuningLiveAssistSwitch, liveAssistOn, onBoardReady && !controller->isActive());
-    if (autoTuningTargetDropdown != nullptr) {
-        const String obMode = settings.getRLOnBoardControlMode();
-        const uint16_t targetIdx = (obMode == "static_profile_3d" || obMode == "recipe_only") ? 1 : 0;
-        lv_dropdown_set_selected(autoTuningTargetDropdown, targetIdx);
-        if (onBoardReady && !controller->isActive()) {
-            lv_obj_clear_state(autoTuningTargetDropdown, LV_STATE_DISABLED);
-        } else {
-            lv_obj_add_state(autoTuningTargetDropdown, LV_STATE_DISABLED);
-        }
-    }
     if (recipeDomainShadowLogSwitch != nullptr) {
         setAutoTuningSwitchState(recipeDomainShadowLogSwitch, settings.isRLOnBoardShadowLogging(), onBoardReady);
     }

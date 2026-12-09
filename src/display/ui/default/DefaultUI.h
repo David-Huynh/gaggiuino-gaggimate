@@ -77,7 +77,6 @@ class DefaultUI {
     void setAutoTuningLiveAssist(bool enabled);
     void confirmLiveAssistEnable();
     void finishLiveAssistConfirmation(bool confirmed);
-    void setAutoTuningTargetFromIndex(uint16_t index);
     void setAutoTuningShadowLogging(bool enabled);
 #endif
     void setAutoTuningCommunityUpload(bool enabled);
@@ -286,7 +285,6 @@ class DefaultUI {
     lv_obj_t *autoTuningLocalSwitch = nullptr;
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     lv_obj_t *autoTuningLiveAssistSwitch = nullptr;
-    lv_obj_t *autoTuningTargetDropdown = nullptr;
     lv_obj_t *autoTuningLiveAssistConfirmation = nullptr;
     lv_obj_t *recipeDomainShadowLogSwitch = nullptr;
 #endif

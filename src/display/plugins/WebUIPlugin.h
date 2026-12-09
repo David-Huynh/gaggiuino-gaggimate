@@ -197,7 +197,8 @@ class WebUIPlugin : public Plugin {
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     bool rlOnBoardShadowOnly = true;
     bool rlOnBoardShadowLogging = true;
-    String rlOnBoardControlMode = "recipe_only";
+    bool rlOnBoardTasteLearning = false;
+    String rlOnBoardControlMode = "static_profile_3d";
     float rlOnBoardSplineEarly = 0.0f;
     float rlOnBoardSplineMid = 0.0f;
     float rlOnBoardSplineLate = 0.0f;
@@ -208,6 +209,7 @@ class WebUIPlugin : public Plugin {
     int rlOnBoardVfeSamples = 0;
     int rlOnBoardCpboPoints = 0;
     int rlOnBoardCpboComparisons = 0;
+    int rlOnBoardActorHistoryPairs = 0;
     int rlOnBoardLastMpcUs = 0;
     int rlOnBoardLastCpboMs = 0;
     bool rlOnBoardPersisted = false;

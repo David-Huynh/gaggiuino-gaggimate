@@ -13,7 +13,7 @@
 namespace OnBoardStateCodec {
 
 constexpr std::uint32_t MAGIC = 0x314C5245u; // "ERL1"
-constexpr std::uint16_t FORMAT_VERSION = 4u; // V4: 2D NEUBAY RL + 22D H3 features + shot conductance (drops VFE/spline)
+constexpr std::uint16_t FORMAT_VERSION = 5u; // V5: adds staged Actor H_bean vs CPBO recipe-confirmation flags
 constexpr std::size_t HEADER_SIZE = 16;
 constexpr std::size_t MAX_ENCODED_BYTES = 64u * 1024u;
 constexpr std::size_t MAX_POINTS = 40;
@@ -35,12 +35,14 @@ struct PersistedPoint {
     double observedConductance = 0.0;
     bool hasRewardFeatures = false;
     std::array<float, REWARD_FEAT_DIM> rewardFeatures{};
+    bool recipeConfirmedForCpbo = true;
 };
 
 struct PersistedComparison {
     std::uint16_t newIndex = 0;
     std::uint16_t anchorIndex = 0;
     std::uint8_t label = 1; // 0=NEW_BETTER, 1=TIE, 2=ANCHOR_BETTER
+    bool forActorHistory = false;
 };
 
 struct PersistedRecommendation {
@@ -309,6 +311,7 @@ inline bool encode(const PersistedState &st, std::vector<std::uint8_t> &outBytes
                 detail::appendPod<float>(payload, f);
             }
         }
+        detail::appendPod<std::uint8_t>(payload, pt.recipeConfirmedForCpbo ? 1u : 0u);
     }
 
     detail::appendPod<std::uint16_t>(payload, static_cast<std::uint16_t>(st.comparisons.size()));
@@ -316,6 +319,7 @@ inline bool encode(const PersistedState &st, std::vector<std::uint8_t> &outBytes
         detail::appendPod<std::uint16_t>(payload, c.newIndex);
         detail::appendPod<std::uint16_t>(payload, c.anchorIndex);
         detail::appendPod<std::uint8_t>(payload, c.label);
+        detail::appendPod<std::uint8_t>(payload, c.forActorHistory ? 1u : 0u);
     }
 
     detail::appendPod<std::uint8_t>(payload, st.hasLatestRecommendation ? 1u : 0u);
@@ -463,6 +467,10 @@ inline bool decode(const std::uint8_t *data, std::size_t size, PersistedState &o
                 }
             }
         }
+        if (!rd.readPod(bFlag) || bFlag > 1u) {
+            return false;
+        }
+        pt.recipeConfirmedForCpbo = (bFlag != 0u);
     }
 
     std::uint16_t cmpCount = 0;
@@ -472,9 +480,10 @@ inline bool decode(const std::uint8_t *data, std::size_t size, PersistedState &o
     st.comparisons.resize(cmpCount);
     for (std::uint16_t i = 0; i < cmpCount; ++i) {
         if (!rd.readPod(st.comparisons[i].newIndex) || !rd.readPod(st.comparisons[i].anchorIndex) ||
-            !rd.readPod(st.comparisons[i].label)) {
+            !rd.readPod(st.comparisons[i].label) || !rd.readPod(bFlag) || bFlag > 1u) {
             return false;
         }
+        st.comparisons[i].forActorHistory = (bFlag != 0u);
     }
 
     if (!rd.readPod(bFlag) || bFlag > 1u) {

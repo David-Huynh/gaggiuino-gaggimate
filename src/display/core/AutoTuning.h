@@ -41,6 +41,7 @@ struct OptimizerConfiguration {
     ProviderMode providerMode = ProviderMode::Disabled;
     bool beanContextSelected = false;
     bool liveAssistEnabled = false;
+    bool tasteLearningEnabled = false;
 };
 
 bool validateRecipeDomain(RecipeDomain const &domain, std::string &reason);

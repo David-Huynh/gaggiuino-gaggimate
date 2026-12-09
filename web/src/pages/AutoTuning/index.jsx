@@ -102,12 +102,15 @@ function setTasteGoalTarget(goal, attribute, level) {
   return { schema_version: 1, mode: 'custom', targets };
 }
 
-function Panel({ title, action, children }) {
+function Panel({ title, subtitle, action, children }) {
   return (
     <section className='border-base-300 bg-base-100 rounded-md border p-4'>
-      {(title || action) && (
-        <div className='mb-4 flex items-center justify-between gap-3'>
-          {title && <h2 className='text-base font-semibold sm:text-lg'>{title}</h2>}
+      {(title || subtitle || action) && (
+        <div className='mb-4 flex items-start justify-between gap-3'>
+          <div className='min-w-0'>
+            {title && <h2 className='text-base font-semibold sm:text-lg'>{title}</h2>}
+            {subtitle && <p className='text-base-content/60 mt-0.5 text-xs'>{subtitle}</p>}
+          </div>
           {action}
         </div>
       )}
@@ -986,6 +989,8 @@ export function AutoTuning() {
   const isOnBoardReady =
     settings.rlProviderMode === 'on_board' && settings.rlProviderStatus === 'ready';
   const liveAssistOn = isOnBoardReady && settings.rlOnBoardShadowOnly === false;
+  const tasteLearningOn = isOnBoardReady && settings.rlOnBoardTasteLearning === true;
+  const actorHistoryPairs = Math.max(0, Number(settings.rlOnBoardActorHistoryPairs || 0));
   const shadowLoggingOn = settings.rlOnBoardShadowLogging !== false;
   const recipeDomain = settings.rlRecipeDomain || DEFAULT_RECIPE_DOMAIN;
   const doseTarget = optionalNumber(doseTargetDraft);
@@ -1006,6 +1011,23 @@ export function AutoTuning() {
       return;
     }
     run('req:rl:onboard:mode', { shadow_only: !enabling });
+  };
+
+  const toggleTasteLearning = () => {
+    if (busy || !isOnBoardReady || (!tasteLearningOn && !activeBean)) return;
+    run('req:rl:onboard:mode', { taste_learning: !tasteLearningOn });
+  };
+
+  const clearTasteHistory = () => {
+    if (busy || !isOnBoardReady || actorHistoryPairs <= 0) return;
+    if (
+      !window.confirm(
+        'Clear learned taste comparisons for this bean? Your saved recipe stays untouched.',
+      )
+    ) {
+      return;
+    }
+    run('req:rl:onboard:mode', { clear_taste_history: true });
   };
 
   const openBeanDrawer = () => {
@@ -1051,7 +1073,11 @@ export function AutoTuning() {
             </StatusPill>
             {isOnBoardReady && (
               <StatusPill tone={liveAssistOn ? 'warning' : 'neutral'}>
-                {liveAssistOn ? 'Live Assist: On' : 'Live Assist: Off'}
+                {liveAssistOn
+                  ? !dialInOn && tasteLearningOn && activeBean
+                    ? 'Live Assist: Learning Taste'
+                    : 'Live Assist: On'
+                  : 'Live Assist: Off'}
               </StatusPill>
             )}
           </div>
@@ -1110,12 +1136,14 @@ export function AutoTuning() {
             <p className='text-sm opacity-80'>
               {dialInOn
                 ? liveAssistOn
-                  ? 'Active (Full Auto-Tuning): asks post-shot taste comparisons and tunes grind and dose (2D) while Live Assist adapts pressure, flow, and yield.'
+                  ? 'Stage 1 (Full Auto-Tuning): tunes grind and dose (2D) while Live Assist stays steady on live puck physics, then hands off automatically to taste learning when converged or locked.'
                   : 'Active (Dial-In Only): asks post-shot taste comparisons and tunes grind, dose, and yield (3D) on your static profile.'
-                : liveAssistOn && activeBean
-                  ? 'Off (manual grind & dose): Live Assist still asks lightweight taste comparisons to learn your taste for this bean with no grind/dose suggestions.'
+                : liveAssistOn && activeBean && tasteLearningOn
+                  ? settings.rlCPBOLocallyConverged || settings.rlRestoreBestStatus === 'restored'
+                    ? 'Stage 2 (Recipe Locked): Dial-In is done; Live Assist is learning your per-bean taste with no grind or dose prompts.'
+                    : 'Off (manual grind & dose): Live Assist is learning your per-bean taste from lightweight post-shot comparisons.'
                   : activeBean
-                    ? 'Off: grind, dose, and yield stay manual with no taste prompts.'
+                    ? 'Off: grind, dose, and yield stay manual with no Dial-In prompts.'
                     : 'Select a bean below to enable Dial-In or per-bean taste learning.'}
             </p>
             <div className='flex flex-wrap items-center gap-2'>
@@ -1180,18 +1208,63 @@ export function AutoTuning() {
               </label>
             }
           >
-            <div className='space-y-2 text-sm opacity-80'>
-              <p>
+            <div className='space-y-3 text-sm'>
+              <p className='opacity-80'>
                 {liveAssistOn
                   ? dialInOn
-                    ? 'On (Full Auto-Tuning): runs the 4 Hz policy within safe pressure/flow envelopes (full-envelope on [RL] Adaptive Espresso, corridor-bounded on standard profiles, 500 ms deadman lease).'
-                    : activeBean
-                      ? 'On (Taste Learning Only): runs the 4 Hz policy and personalizes to your bean from post-shot comparisons while you dial grind and dose manually.'
-                      : 'On (No Learning): runs the 4 Hz policy with zero post-shot prompts. Select a bean below to enable per-bean taste learning.'
+                    ? 'On (Stage 1 — Steady): runs the 4 Hz policy from live puck physics and your profile prior while Dial-In tunes grind and dose.'
+                    : tasteLearningOn && activeBean
+                      ? 'On (Learning Taste): runs the 4 Hz policy and personalizes extraction to your bean from post-shot comparisons.'
+                      : 'On (No Learning): runs the 4 Hz policy from live puck physics with zero post-shot prompts.'
                   : shadowLoggingOn
                     ? 'Off: pump follows your profile untouched. Shadow logging is on in the background (configurable in Advanced).'
                     : 'Off: pump follows your profile untouched (4 Hz controller idle).'}
               </p>
+
+              {liveAssistOn && dialInOn && (
+                <div className='bg-base-200/70 rounded-md px-3 py-2 text-xs opacity-80'>
+                  Per-bean taste learning unlocks automatically in Stage 2 once Dial-In converges or you lock the best recipe.
+                </div>
+              )}
+
+              {liveAssistOn && !dialInOn && (
+                <div className='border-base-300 space-y-2 border-t pt-3'>
+                  <div className='flex items-center justify-between gap-3'>
+                    <div className='min-w-0'>
+                      <div className='text-sm font-medium'>Learn taste for this bean</div>
+                      <p className='text-xs opacity-70'>
+                        {!activeBean
+                          ? 'Select a bean below to enable per-bean taste learning.'
+                          : tasteLearningOn
+                            ? actorHistoryPairs > 0
+                              ? `Active · ${actorHistoryPairs} ${actorHistoryPairs === 1 ? 'comparison' : 'comparisons'} learned for ${activeBean.name}.`
+                              : `Active · pulls lightweight post-shot comparisons once you pull Shot 2+.`
+                            : 'Keep off while dialing grind & dose manually. Turn on once your recipe is set.'}
+                      </p>
+                    </div>
+                    <input
+                      type='checkbox'
+                      className='toggle toggle-primary toggle-sm shrink-0'
+                      checked={tasteLearningOn && !!activeBean}
+                      disabled={busy || !activeBean}
+                      onChange={toggleTasteLearning}
+                      aria-label='Toggle per-bean Live Assist taste learning'
+                    />
+                  </div>
+                  {actorHistoryPairs > 0 && (
+                    <div className='flex justify-end'>
+                      <button
+                        type='button'
+                        className='btn btn-ghost btn-xs text-xs opacity-75 hover:opacity-100'
+                        disabled={busy}
+                        onClick={clearTasteHistory}
+                      >
+                        Clear taste history ({actorHistoryPairs})
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </Panel>
         )}
@@ -1467,70 +1540,17 @@ export function AutoTuning() {
       {isOnBoardReady && (
         <Panel
           title='On-Board Controller (ESP32-S3)'
-          subtitle='Dial-In search space and 4 Hz actor telemetry'
+          subtitle='Live 4 Hz policy and local CPBO status'
         >
           <div className='space-y-4'>
-            <div className='space-y-2'>
-              <div className='text-base-content/60 text-xs tracking-wide uppercase'>
-                Dial-In target
-              </div>
-              <div
-                className='join join-vertical sm:join-horizontal w-full'
-                role='radiogroup'
-                aria-label='On-board Dial-In target'
-              >
-                {[
-                  ['neubay_rl_2d', 'Adaptive RL (2D Grind / Dose)'],
-                  ['static_profile_3d', 'Static Profile (3D Grind / Dose / Yield)'],
-                ].map(([value, label]) => {
-                  const rawMode = settings.rlOnBoardControlMode || 'neubay_rl_2d';
-                  const activeMode =
-                    rawMode === 'recipe_only' || rawMode === 'static_profile_3d'
-                      ? 'static_profile_3d'
-                      : 'neubay_rl_2d';
-                  const selected = activeMode === value;
-                  return (
-                    <button
-                      key={value}
-                      type='button'
-                      role='radio'
-                      aria-checked={selected}
-                      disabled={busy}
-                      className={`join-item btn btn-sm min-h-10 w-full min-w-0 whitespace-normal sm:flex-1 ${
-                        selected ? 'btn-primary' : 'btn-outline'
-                      }`}
-                      onClick={() => {
-                        if (selected) return;
-                        if (
-                          (settings.rlOnBoardCpboComparisons ?? 0) > 0 &&
-                          !window.confirm(
-                            `Switch Dial-In target to ${label}? This starts a fresh CPBO run for the new search space while keeping your preference history.`,
-                          )
-                        ) {
-                          return;
-                        }
-                        run('req:rl:onboard:mode', { control_mode: value });
-                      }}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-              {(settings.rlOnBoardControlMode === 'neubay_rl_2d' ||
-                !settings.rlOnBoardControlMode) &&
-                !liveAssistOn && (
-                  <div className='alert alert-warning py-2 text-xs'>
-                    Live Assist is off — turn on Live Assist above so the 4 Hz policy controls pump
-                    pressure, flow, and dynamic yield stop during extraction.
-                  </div>
-                )}
-            </div>
-
             <div className='grid grid-cols-2 gap-3 sm:grid-cols-4'>
               <StatCard
-                label='Policy samples'
-                value={String(settings.rlOnBoardVfeSamples ?? 0)}
+                label='Dial-In space'
+                value={
+                  liveAssistOn && settings.rlOnBoardPriorLoaded
+                    ? '2D (Grind / Dose)'
+                    : '3D (Grind / Dose / Yield)'
+                }
               />
               <StatCard
                 label='CPBO pairs'

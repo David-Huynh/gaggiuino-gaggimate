@@ -106,7 +106,6 @@ class OnBoardOptimizerPort {
     virtual bool shadowLoggingEnabled() const { return true; }
     virtual void setShadowLoggingEnabled(bool) {}
     virtual std::uint8_t controlMode() const { return 0; }
-    virtual bool setControlMode(std::uint8_t) { return false; }
     virtual bool resetActiveSplineDelta() { return false; }
     virtual bool reloadCommunityPrior() { return false; }
     virtual bool installNeuralModelOverride(const char *kind, const std::uint8_t *bytes, std::size_t len,

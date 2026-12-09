@@ -272,10 +272,23 @@ static void test_router_onboard_and_offboard_isolation() {
     TEST_ASSERT_FALSE(liveNoLearningRouter.liveAssistOnlyActive());
 #endif
 
-    // 3b. Live Assist + Taste Learning: Dial-In OFF, Live Assist ON, bean selected ->
-    //     CPBO recommendations stay OFF (acceptActionableRecommendations == false),
-    //     while pairwise taste comparisons stay ON (acceptPreferenceFeedback == true) to update Actor H_bean!
+    // 3b. Manual dial-in with bean selected, Learn Taste OFF -> still No Learning (zero prompts, zero CPBO).
     cfg.beanContextSelected = true;
+    cfg.tasteLearningEnabled = false;
+    AutoTuning::Router manualDialInNoLearnRouter(cfg, &fakeTransport);
+    TEST_ASSERT_FALSE(manualDialInNoLearnRouter.optimizationActive());
+    TEST_ASSERT_FALSE(manualDialInNoLearnRouter.acceptActionableRecommendations());
+    TEST_ASSERT_FALSE(manualDialInNoLearnRouter.tasteLearningActive());
+    TEST_ASSERT_FALSE(manualDialInNoLearnRouter.acceptPreferenceFeedback());
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    TEST_ASSERT_TRUE(manualDialInNoLearnRouter.useOnBoardOptimizer());
+    TEST_ASSERT_TRUE(manualDialInNoLearnRouter.liveAssistOnlyActive());
+#endif
+
+    // 3c. Live Assist + Learn Taste ON (manual fine-tuning or Stage 2 after Dial-In) ->
+    //     CPBO recommendations stay OFF (acceptActionableRecommendations == false),
+    //     while pairwise taste comparisons turn ON (acceptPreferenceFeedback == true) to update Actor H_bean!
+    cfg.tasteLearningEnabled = true;
     AutoTuning::Router liveTasteLearnRouter(cfg, &fakeTransport);
     TEST_ASSERT_FALSE(liveTasteLearnRouter.optimizationActive());
     TEST_ASSERT_FALSE(liveTasteLearnRouter.acceptActionableRecommendations());
@@ -289,11 +302,12 @@ static void test_router_onboard_and_offboard_isolation() {
     TEST_ASSERT_FALSE(liveTasteLearnRouter.acceptPreferenceFeedback());
 #endif
 
-    // 3c. Dial-In Only (CPBO-only): Dial-In ON, Live Assist OFF, bean selected ->
+    // 3d. Dial-In Only (CPBO-only): Dial-In ON, Live Assist OFF, bean selected ->
     //     both optimizationActive and tasteLearningActive are ON, liveAssistOnlyActive is FALSE.
     cfg.localOptimizationEnabled = true;
     cfg.optimizationPaused = false;
     cfg.liveAssistEnabled = false;
+    cfg.tasteLearningEnabled = false;
     AutoTuning::Router dialInOnlyRouter(cfg, &fakeTransport);
     TEST_ASSERT_FALSE(dialInOnlyRouter.liveAssistOnlyActive());
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
@@ -372,10 +386,11 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
         for (std::size_t k = 0; k < OnBoardStateCodec::REWARD_FEAT_DIM; ++k) {
             pt.rewardFeatures[k] = -0.5f + 0.05f * static_cast<float>(k + p);
         }
+        pt.recipeConfirmedForCpbo = (p < 2); // Point 2 simulates a Stage-2 manual/unconfirmed shot
         src.points.push_back(pt);
     }
-    src.comparisons.push_back({1u, 0u, 0u});
-    src.comparisons.push_back({2u, 1u, 1u});
+    src.comparisons.push_back({1u, 0u, 0u, false}); // Stage 1 CPBO Dial-In comparison (excluded from H_bean)
+    src.comparisons.push_back({2u, 1u, 1u, true});  // Stage 2 Actor fine-tuning comparison (included in H_bean)
     src.hasLatestRecommendation = true;
     src.latestRecommendation.recommendationId = "obrec_002";
     src.latestRecommendation.sourceShotId = "shot_003";
@@ -411,7 +426,11 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
     TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.05, dst.points[2].observedConductance);
     TEST_ASSERT_TRUE(dst.points[2].hasRewardFeatures);
     TEST_ASSERT_FLOAT_WITHIN(1e-5f, src.points[2].rewardFeatures[21], dst.points[2].rewardFeatures[21]);
+    TEST_ASSERT_TRUE(dst.points[0].recipeConfirmedForCpbo);
+    TEST_ASSERT_FALSE(dst.points[2].recipeConfirmedForCpbo);
     TEST_ASSERT_EQUAL_UINT32(2u, static_cast<uint32_t>(dst.comparisons.size()));
+    TEST_ASSERT_FALSE(dst.comparisons[0].forActorHistory);
+    TEST_ASSERT_TRUE(dst.comparisons[1].forActorHistory);
     TEST_ASSERT_EQUAL_UINT16(1u, dst.bestPointIndex);
     TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.25, dst.trustLength);
     TEST_ASSERT_TRUE(dst.hasLatestRecommendation);
@@ -428,12 +447,12 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
     TEST_ASSERT_FALSE(OnBoardStateCodec::decode(badCrc.data(), badCrc.size(), dst));
     TEST_ASSERT_TRUE(dst.points.empty());
 
-    // 2. Truncated buffer and stale V3 version header must be rejected.
+    // 2. Truncated buffer and stale V4 version header must be rejected.
     TEST_ASSERT_FALSE(OnBoardStateCodec::decode(bytes.data(), bytes.size() - 4, dst));
-    auto staleV3 = bytes;
-    const std::uint16_t v3Ver = 3u;
-    std::memcpy(staleV3.data() + 4, &v3Ver, sizeof(v3Ver));
-    TEST_ASSERT_FALSE(OnBoardStateCodec::decode(staleV3.data(), staleV3.size(), dst));
+    auto staleV4 = bytes;
+    const std::uint16_t v4Ver = 4u;
+    std::memcpy(staleV4.data() + 4, &v4Ver, sizeof(v4Ver));
+    TEST_ASSERT_FALSE(OnBoardStateCodec::decode(staleV4.data(), staleV4.size(), dst));
 
     // 3. Bad magic must be rejected.
     auto badMagic = bytes;
@@ -455,7 +474,7 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
     badState.points[0].rewardFeatures[5] = std::numeric_limits<float>::quiet_NaN();
     TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
     badState = src;
-    badState.comparisons.push_back({0u, 0u, 0u}); // self-comparison invalid
+    badState.comparisons.push_back({0u, 0u, 0u, false}); // self-comparison invalid
     TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
 
     // 5. Zero-trust rejection of invalid recommendation fields.
@@ -653,6 +672,16 @@ static void test_onboard_optimization_modes_2d_rl_and_3d_static_fallback(void) {
     TEST_ASSERT_FALSE(OnBoardOpt::parseControlModeKey("spline_only", parsed));
     TEST_ASSERT_FALSE(OnBoardOpt::parseControlModeKey("joint_6d", parsed));
     TEST_ASSERT_FALSE(OnBoardOpt::parseControlModeKey("", parsed));
+
+    // Automatic 2D vs 3D derivation: only Live Assist ON with verified models uses 2D.
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OnBoardOpt::ControlMode::NeubayRL2D),
+                            static_cast<uint8_t>(OnBoardOpt::deriveEffectiveControlMode(true, false)));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OnBoardOpt::ControlMode::StaticProfile3D),
+                            static_cast<uint8_t>(OnBoardOpt::deriveEffectiveControlMode(true, true)));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OnBoardOpt::ControlMode::StaticProfile3D),
+                            static_cast<uint8_t>(OnBoardOpt::deriveEffectiveControlMode(false, false)));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OnBoardOpt::ControlMode::StaticProfile3D),
+                            static_cast<uint8_t>(OnBoardOpt::deriveEffectiveControlMode(false, true)));
 
     // Shared 3x3x3 phi0 robust scaler.
     std::vector<double> phiGrid;

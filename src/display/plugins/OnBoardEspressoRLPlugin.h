@@ -4,6 +4,7 @@
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)
 
 #include <Arduino.h>
+#include <OnBoardOptimizationMode.h>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -39,13 +40,12 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
     // AutoTuning::OnBoardOptimizerPort
     bool ready() const override { return workspaceReady_.load(std::memory_order_acquire); }
     bool shadowModeOnly() const override { return shadowModeOnly_.load(std::memory_order_acquire); }
-    void setShadowModeOnly(bool shadowOnly) override { shadowModeOnly_.store(shadowOnly, std::memory_order_release); }
+    void setShadowModeOnly(bool shadowOnly) override;
     bool shadowLoggingEnabled() const override { return shadowLoggingEnabled_.load(std::memory_order_acquire); }
     void setShadowLoggingEnabled(bool enabled) override {
         shadowLoggingEnabled_.store(enabled, std::memory_order_release);
     }
-    std::uint8_t controlMode() const override { return controlMode_.load(std::memory_order_acquire); }
-    bool setControlMode(std::uint8_t mode) override;
+    std::uint8_t controlMode() const override { return static_cast<std::uint8_t>(effectiveControlMode()); }
     bool resetActiveSplineDelta() override { return false; }
     bool reloadCommunityPrior() override;
     bool installNeuralModelOverride(const char *kind, const std::uint8_t *bytes, std::size_t len,
@@ -70,7 +70,6 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
         IngestShot,
         ProcessPreference,
         ProposeExploration,
-        SwitchControlMode,
         PersistState,
         ResetContext,
         RefreshStatus,
@@ -110,7 +109,6 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
 
     struct WorkItem {
         WorkKind kind = WorkKind::RefreshStatus;
-        std::uint8_t targetControlMode = 0;
         std::unique_ptr<PendingShotWork, PsramDeleter<PendingShotWork>> shot;
         std::unique_ptr<AutoTuning::PreferenceFeedback, PsramDeleter<AutoTuning::PreferenceFeedback>> preference;
         std::unique_ptr<PendingModelOverride, PsramDeleter<PendingModelOverride>> modelOverride;
@@ -126,10 +124,11 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
     bool proposeExplorationFallback(const std::string &sourceShotId, const char *reasonSuffix, bool onlyIfNoActiveRec);
     void maybeBackfillInitialRecommendation();
     void syncCachedTelemetryLocked();
-    void handleSwitchControlMode(std::uint8_t mode);
     bool applyLatestRecommendation(const std::string &recommendationId);
     bool ignoreLatestRecommendation(const std::string &recommendationId);
     void handleStopBest(Event &event);
+    void handleAutoConverged();
+    void handleClearTasteHistory();
     void handleResumeExploration(Event &event);
     void loadPersistedState();
     void loadNeuralModels();
@@ -147,6 +146,10 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
     bool isLiveRlEvaluationEnabled() const {
         return !shadowModeOnly_.load(std::memory_order_acquire) ||
                shadowLoggingEnabled_.load(std::memory_order_acquire);
+    }
+    OnBoardOpt::ControlMode effectiveControlMode() const {
+        return OnBoardOpt::deriveEffectiveControlMode(modelsLoaded_.load(std::memory_order_acquire),
+                                                      shadowModeOnly_.load(std::memory_order_acquire));
     }
     std::string activeContextKey() const;
     std::string machineId() const;
@@ -169,7 +172,6 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
     std::atomic<bool> otaActive_{false};
     std::atomic<bool> shadowModeOnly_{true};       // Safe default: Live Assist OFF until explicitly armed.
     std::atomic<bool> shadowLoggingEnabled_{true}; // Default ON: quiet 4 Hz shadow evaluation/logging while Live Assist is OFF.
-    std::atomic<std::uint8_t> controlMode_{0};     // 0=neubay_rl_2d, 1=static_profile_3d
     std::atomic<bool> persistenceAvailable_{false};
     std::atomic<bool> persistedStateLoaded_{false};
     std::atomic<bool> modelsLoaded_{false}; // True only when both Actor and H3 pass zero-trust verification.

@@ -52,6 +52,13 @@ inline std::size_t rawDimForMode(ControlMode) { return 3u; }
 
 inline bool modeLocksYieldToActor(ControlMode mode) { return mode == ControlMode::NeubayRL2D; }
 
+/// Automatic on-board CPBO dimensionality derived from Live Assist state and verified model availability:
+/// - Live Assist ON with verified Actor+H3 models -> NeubayRL2D (2D [grind, dose]; Actor owns curve & yield stop).
+/// - Live Assist OFF or models unavailable        -> StaticProfile3D (3D [grind, dose, yield] BO fallback).
+inline ControlMode deriveEffectiveControlMode(bool modelsLoaded, bool shadowModeOnly) {
+    return (modelsLoaded && !shadowModeOnly) ? ControlMode::NeubayRL2D : ControlMode::StaticProfile3D;
+}
+
 /// Deterministic candidate generator for on-board CPBO:
 /// - NeubayRL2D:      8x8 = 64-point 2D [grind, dose] grid with yield locked to anchorNorm[2].
 /// - StaticProfile3D: 4x4x4 = 64-point 3D [grind, dose, yield] grid.

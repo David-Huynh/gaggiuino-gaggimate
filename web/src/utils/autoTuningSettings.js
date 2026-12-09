@@ -28,6 +28,8 @@ const AUTO_TUNING_RUNTIME_FIELDS = [
   'rlLocalShotCount',
   'rlOnBoardShadowOnly',
   'rlOnBoardShadowLogging',
+  'rlOnBoardTasteLearning',
+  'rlOnBoardActorHistoryPairs',
   'rlOnBoardControlMode',
   'rlOnBoardActiveSpline',
   'rlOnBoardHasPendingSpline',

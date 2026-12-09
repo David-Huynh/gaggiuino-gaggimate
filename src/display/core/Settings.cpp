@@ -546,13 +546,7 @@ void Settings::setRLOnBoardShadowOnly(const bool shadowOnly) { rlOnBoardShadowOn
 
 void Settings::setRLOnBoardShadowLogging(const bool enabled) { rlOnBoardShadowLogging.set(enabled); }
 
-void Settings::setRLOnBoardControlMode(const String &controlMode) {
-    if (controlMode == "static_profile_3d" || controlMode == "recipe_only") {
-        rlOnBoardControlMode.set("static_profile_3d");
-    } else {
-        rlOnBoardControlMode.set("neubay_rl_2d");
-    }
-}
+void Settings::setRLOnBoardTasteLearning(const bool enabled) { rlOnBoardTasteLearning.set(enabled); }
 
 String Settings::getEffectiveRLUploadBaseUrl() const {
     String url = rlUploadBaseUrl.get();
@@ -624,7 +618,16 @@ void Settings::setRLPriorEtag(const String &etag) {
 }
 #endif
 
-void Settings::setRLBeanContextId(const String &contextId) { rlBeanContextId.set(contextId); }
+void Settings::setRLBeanContextId(const String &contextId) {
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+    // Reset manual Taste Learning whenever switching to a new/different bean so fresh-bag
+    // manual grind dial-in shots never inadvertently pollute H_bean.
+    if (contextId != rlBeanContextId.get()) {
+        rlOnBoardTasteLearning.set(false);
+    }
+#endif
+    rlBeanContextId.set(contextId);
+}
 
 void Settings::setRLBeanContextName(const String &contextName) { rlBeanContextName.set(contextName); }
 
@@ -658,8 +661,10 @@ AutoTuning::OptimizerConfiguration Settings::getRLOptimizerConfiguration() const
     configuration.beanContextSelected = !getRLBeanContextId().isEmpty();
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     configuration.liveAssistEnabled = !isRLOnBoardShadowOnly();
+    configuration.tasteLearningEnabled = isRLOnBoardTasteLearning();
 #else
     configuration.liveAssistEnabled = false;
+    configuration.tasteLearningEnabled = false;
 #endif
     return configuration;
 }

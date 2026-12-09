@@ -430,7 +430,7 @@ class Settings {
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     bool isRLOnBoardShadowOnly() const { return rlOnBoardShadowOnly.get(); }
     bool isRLOnBoardShadowLogging() const { return rlOnBoardShadowLogging.get(); }
-    String getRLOnBoardControlMode() const { return rlOnBoardControlMode.get(); }
+    bool isRLOnBoardTasteLearning() const { return rlOnBoardTasteLearning.get(); }
     String getEffectiveRLUploadBaseUrl() const;
     String getRLUploadEd25519Seed() const { return rlUploadEd25519Seed.get(); }
     String getRLUploadEd25519Pub() const { return rlUploadEd25519Pub.get(); }
@@ -573,7 +573,7 @@ class Settings {
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     void setRLOnBoardShadowOnly(bool shadowOnly);
     void setRLOnBoardShadowLogging(bool enabled);
-    void setRLOnBoardControlMode(const String &controlMode);
+    void setRLOnBoardTasteLearning(bool enabled);
     void setRLOnBoardUploadCredentials(const String &installId, const String &tokenId, const String &ed25519SeedHex,
                                        const String &ed25519PubHex);
     void setRLPriorUrl(const String &url);
@@ -779,7 +779,7 @@ class Settings {
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     Property<bool> rlOnBoardShadowOnly{registry, "rl_ob_shad", true};
     Property<bool> rlOnBoardShadowLogging{registry, "rl_ob_slog", true};
-    Property<String> rlOnBoardControlMode{registry, "rl_ob_mode", "neubay_rl_2d"};
+    Property<bool> rlOnBoardTasteLearning{registry, "rl_ob_tlearn", false};
     Property<String> rlUploadEd25519Seed{registry, "rl_up_edsk", ""};
     Property<String> rlUploadEd25519Pub{registry, "rl_up_edpk", ""};
     Property<String> rlPriorUrl{registry, "rl_prior_url", ""};
