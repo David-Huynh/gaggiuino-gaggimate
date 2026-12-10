@@ -1074,7 +1074,6 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
                                               : event.getString("auto_tuning_diagnostic_steps_json");
         rlRuntimeHealthStorageBackend = event.getString("runtime_health_storage_backend");
         rlRuntimeHealthStorageAvailable = event.getInt("runtime_health_storage_available") > 0;
-        rlGrinderCatalogSearchUrl = event.getString("grinder_catalog_search_url");
         rlRecentShotsJson = event.getString("recent_shots_json").isEmpty() ? "[]" : event.getString("recent_shots_json");
 
         JsonDocument doc;
@@ -1097,7 +1096,6 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
         AutoTuning::activeTasteGoal(settings, activeTasteGoal);
         doc["rlTasteGoal"].set(activeTasteGoal.as<JsonVariantConst>());
         doc["rlTasteGoalSummary"] = AutoTuning::tasteGoalSummary(activeTasteGoal.as<JsonVariantConst>());
-        doc["rlGrinderCatalogSearchUrl"] = rlGrinderCatalogSearchUrl;
         JsonDocument grinderContextsDoc;
         JsonArray grinderContexts = loadRLContexts(grinderContextsDoc, settings.getRLGrinderContextsJson());
         JsonObject activeGrinderContext = findRLContext(grinderContexts, settings.getRLGrinderContextId());
@@ -1216,37 +1214,6 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
         broadcastJson(doc);
     });
 
-    pluginManager->on("rl:community-upload:status", [this](Event const &event) {
-        communityUploadRequested = event.getInt("requested") > 0;
-        communityUploadEffective = event.getInt("effective") > 0;
-        communityUploadConfigured = event.getInt("configured") > 0;
-        communityUploadStatus = event.getString("status");
-        communityUploadSummary = event.getString("summary");
-        communityUploadStorageBackend = event.getString("storage_backend");
-        communityUploadStorageAvailable = event.getInt("storage_available") > 0;
-        communityUploadPendingCount = event.getInt("pending_count");
-        communityUploadRetryCount = event.getInt("failed_count");
-        communityUploadRejectedCount = event.getInt("rejected_count");
-
-        JsonDocument doc(&psramAllocator);
-        Settings const &settings = controller->getSettings();
-        doc["tp"] = "evt:community-upload:status";
-        doc["rlCommunityUploadEnabled"] = settings.isRLCommunityUploadEnabled();
-        doc["rlCommunityUploadPrompted"] = settings.isRLCommunityUploadPrompted();
-        doc["rlUploadBaseUrl"] = settings.getRLUploadBaseUrl();
-        doc["rlUploadCredentialConfigured"] = settings.hasRLUploadCredentials();
-        doc["communityUploadRequested"] = communityUploadRequested;
-        doc["communityUploadEffective"] = communityUploadEffective;
-        doc["communityUploadConfigured"] = communityUploadConfigured;
-        doc["communityUploadStatus"] = communityUploadStatus;
-        doc["communityUploadSummary"] = communityUploadSummary;
-        doc["communityUploadStorageBackend"] = communityUploadStorageBackend;
-        doc["communityUploadStorageAvailable"] = communityUploadStorageAvailable;
-        doc["communityUploadPendingCount"] = communityUploadPendingCount;
-        doc["communityUploadRetryCount"] = communityUploadRetryCount;
-        doc["communityUploadRejectedCount"] = communityUploadRejectedCount;
-        broadcastJson(doc);
-    });
     pluginManager->on("rl:local_store:status", [this](Event const &event) {
         rlLocalDeliveryPendingCount = event.getInt("delivery_pending_count");
         rlLocalDeliveryRetryCount = event.getInt("delivery_retry_count");
@@ -3578,14 +3545,6 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
             const bool rlEnabled = rlProviderMode != AutoTuning::PROVIDER_DISABLED;
             settings->setRLAutoTuningProviderMode(rlProviderMode);
             settings->setRLAutoTuningEnabled(rlEnabled);
-            settings->setRLCommunityUploadEnabled(request->hasArg("rlCommunityUploadEnabled"));
-            settings->setRLCommunityUploadPrompted(request->arg("rlCommunityUploadPrompted") == "1");
-            if (request->hasArg("rlUploadBaseUrl"))
-                settings->setRLUploadBaseUrl(request->arg("rlUploadBaseUrl"));
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-            if (request->hasArg("rlPriorUrl"))
-                settings->setRLPriorUrl(request->arg("rlPriorUrl"));
-#endif
             if (!rlEnabled) {
                 settings->setRLLocalOptimizationEnabled(false);
             }
@@ -3831,7 +3790,6 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
     AutoTuning::activeTasteGoal(settings, activeTasteGoal);
     doc["rlTasteGoal"].set(activeTasteGoal.as<JsonVariantConst>());
     doc["rlTasteGoalSummary"] = AutoTuning::tasteGoalSummary(activeTasteGoal.as<JsonVariantConst>());
-    doc["rlGrinderCatalogSearchUrl"] = rlGrinderCatalogSearchUrl;
     doc["rlOptimizationPaused"] = settings.isRLOptimizationPaused();
     doc["rlLocalOptimizationEnabled"] = router.optimizationActive();
     JsonDocument contextsDoc;
@@ -3965,24 +3923,6 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
         doc["rlOnBoardLastMpcUs"] = rlOnBoardLastMpcUs;
         doc["rlOnBoardPriorLoaded"] = rlOnBoardPriorLoaded;
     }
-    doc["rlCommunityUploadEnabled"] = settings.isRLCommunityUploadEnabled();
-    doc["rlCommunityUploadPrompted"] = settings.isRLCommunityUploadPrompted();
-    doc["rlUploadBaseUrl"] = settings.getRLUploadBaseUrl();
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-    doc["rlUploadDefaultBaseUrl"] = settings.getEffectiveRLUploadBaseUrl();
-    doc["rlPriorUrl"] = settings.getRLPriorUrl();
-#endif
-    doc["rlUploadCredentialConfigured"] = settings.hasRLUploadCredentials();
-    doc["communityUploadRequested"] = settings.isRLCommunityUploadEnabled();
-    doc["communityUploadEffective"] = communityUploadEffective;
-    doc["communityUploadConfigured"] = communityUploadConfigured;
-    doc["communityUploadStatus"] = communityUploadStatus;
-    doc["communityUploadSummary"] = communityUploadSummary;
-    doc["communityUploadStorageBackend"] = communityUploadStorageBackend;
-    doc["communityUploadStorageAvailable"] = communityUploadStorageAvailable;
-    doc["communityUploadPendingCount"] = communityUploadPendingCount;
-    doc["communityUploadRetryCount"] = communityUploadRetryCount;
-    doc["communityUploadRejectedCount"] = communityUploadRejectedCount;
     doc["rlRuntimeHealthStatus"] =
         rlActiveProvider ? (!rlRuntimeHealthStatus.isEmpty() ? rlRuntimeHealthStatus : (rlOnBoardProvider ? "healthy" : "waiting"))
                          : (rlEnabled ? "attention" : "waiting");

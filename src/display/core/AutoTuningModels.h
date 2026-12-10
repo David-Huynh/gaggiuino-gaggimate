@@ -270,8 +270,6 @@ struct ShotRecord {
     bool utility = false;
     bool excludeFromLocalOptimization = false;
     bool localOptimizationEnabled = false;
-    bool communityUploadEnabled = false;
-    std::string communityUploadOwner = "espressorl";
     float optimizationWeight = 1.0f;
 
     RecipeSnapshot recipe;
@@ -364,7 +362,6 @@ struct ShotSubmissionResult {
 struct ShotCaptureDisposition {
     bool doseConfirmationRequired = false;
     bool optimizerDeliveryRequired = false;
-    bool communityUploadRequired = false;
 };
 
 struct CompletedShotArtifact {
@@ -470,7 +467,7 @@ struct DeliveryState {
     bool canTransitionTo(DeliveryStatus next) const;
 };
 
-// Abstain is a feedback action, never a community/optimizer preference label.
+// Abstain is a feedback action, never an optimizer preference label.
 enum class PreferenceLabel : std::uint8_t { NewBetter, AnchorBetter, Tie, Abstain };
 enum class FollowThroughStatus : std::uint8_t { Unknown, Followed, NotFollowed, PartiallyFollowed };
 

@@ -23,7 +23,6 @@
 #ifndef GAGGIMATE_SIM
 #include <display/plugins/AutoTuningCapturePlugin.h>
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-#include <display/plugins/CommunityUploadPlugin.h>
 #include <display/plugins/OnBoardEspressoRLPlugin.h>
 #endif
 #endif
@@ -255,9 +254,6 @@ void Controller::setup() {
 #endif
     pluginManager->registerPlugin(&ShotHistory);
     pluginManager->registerPlugin(&LocalAutoTuningStore);
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL) && !defined(GAGGIMATE_SIM)
-    pluginManager->registerPlugin(new CommunityUploadPlugin());
-#endif
 #ifndef GAGGIMATE_SIM // WiFi watchdogs and BLE scales are device-only
     pluginManager->registerPlugin(new NetworkWatchdogPlugin());
     pluginManager->registerPlugin(new WifiStaWatchdogPlugin());

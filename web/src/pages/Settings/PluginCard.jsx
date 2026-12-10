@@ -7,12 +7,6 @@ import { machine, ApiServiceContext } from '../../services/ApiService.js';
 import { useContext, useEffect, useState } from 'preact/hooks';
 import { Trans, useLingui } from '@lingui/react/macro';
 import { useProfileList } from '../../services/hooks.js';
-import {
-  communityUploadPipelineText,
-  communityUploadQueueText,
-  communityUploadStorageText,
-  isOnBoardCommunityUpload,
-} from '../../utils/communityUploadStatus.js';
 
 const gearpumpAddon = computed(() => machine.value.capabilities.gearpumpAddon);
 const MAHLKONIG_MIN_RECIPES = 4;
@@ -165,77 +159,6 @@ function StatusRow({ label, value }) {
     <div className='flex items-center justify-between gap-3 text-sm'>
       <span className='opacity-70'>{label}</span>
       <span className='max-w-44 truncate text-right font-medium'>{value}</span>
-    </div>
-  );
-}
-
-function CommunityUploadSettings({ formData, onChange }) {
-  const onBoardDirect = isOnBoardCommunityUpload(formData);
-  return (
-    <div className='bg-base-200 rounded-lg p-4'>
-      <div className='space-y-4'>
-        <div className='flex items-start justify-between gap-4'>
-          <div className='min-w-0'>
-            <span className='block text-xl font-medium'>Anonymous Community Upload</span>
-            <span className='text-sm opacity-70'>
-              Share anonymized shot data for community research.
-            </span>
-          </div>
-          <input
-            id='rlCommunityUploadEnabled'
-            name='rlCommunityUploadEnabled'
-            value='rlCommunityUploadEnabled'
-            type='checkbox'
-            className='toggle toggle-primary shrink-0'
-            checked={!!formData.rlCommunityUploadEnabled}
-            onChange={onChange('rlCommunityUploadEnabled')}
-            aria-label='Enable anonymous community upload'
-          />
-        </div>
-
-        <div className='border-base-300 space-y-3 border-t pt-4'>
-          <StatusRow label='Upload pipeline' value={communityUploadPipelineText(formData)} />
-          {formData.rlCommunityUploadEnabled && (
-            <>
-              {formData.communityUploadSummary && (
-                <p className='text-base-content/70 text-sm'>{formData.communityUploadSummary}</p>
-              )}
-              <StatusRow label='Queue' value={communityUploadQueueText(formData)} />
-              <StatusRow label='Storage' value={communityUploadStorageText(formData)} />
-              {onBoardDirect ? (
-                <>
-                  <p className='text-base-content/70 text-sm'>
-                    Uploads directly from this machine over HTTPS (Ed25519 signed, edge-anonymized)
-                    while idle. No EspressoRL container or MQTT required.
-                  </p>
-                  <div className='form-control'>
-                    <label htmlFor='rlUploadBaseUrl' className='mb-1 block text-xs opacity-70'>
-                      Custom Supabase base URL (optional)
-                    </label>
-                    <input
-                      id='rlUploadBaseUrl'
-                      name='rlUploadBaseUrl'
-                      type='url'
-                      className='input input-bordered input-sm w-full'
-                      placeholder={
-                        formData.rlUploadDefaultBaseUrl || 'Default EspressoRL Supabase endpoint'
-                      }
-                      value={formData.rlUploadBaseUrl || ''}
-                      onChange={onChange('rlUploadBaseUrl')}
-                    />
-                  </div>
-                </>
-              ) : (
-                <p className='text-base-content/70 text-sm'>
-                  Uploads are sent by your EspressoRL container. Enable community uploads and
-                  configure its registration URL there. The machine only sends records over local
-                  MQTT.
-                </p>
-              )}
-            </>
-          )}
-        </div>
-      </div>
     </div>
   );
 }
@@ -691,8 +614,6 @@ export function PluginCard({
           </section>
         </div>
       </div>
-
-      <CommunityUploadSettings formData={formData} onChange={onChange} />
 
       <div className='bg-base-200 rounded-lg p-4'>
         <div className='flex items-center justify-between'>

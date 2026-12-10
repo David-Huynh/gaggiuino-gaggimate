@@ -369,58 +369,6 @@ function grinderCalibrationText(context) {
   return `${adjustment}, ${formatNumber(context.microns_per_step, 1, ' um/step')}`;
 }
 
-function grinderSearchUrl(baseUrl, query) {
-  if (!baseUrl || query.trim().length < 2) {
-    return null;
-  }
-  try {
-    const url = new URL(baseUrl, window.location.href);
-    url.searchParams.set('q', query.trim());
-    url.searchParams.set('limit', '6');
-    return url.toString();
-  } catch {
-    return null;
-  }
-}
-
-function suggestionSubtitle(suggestion) {
-  const parts = [];
-  if (suggestion.alias && suggestion.alias !== suggestion.name) {
-    parts.push(suggestion.alias);
-  }
-  const microns = optionalNumber(suggestion.microns_per_step);
-  if (microns !== undefined) {
-    parts.push(`${microns.toFixed(1)} um/step`);
-  }
-  const min = optionalNumber(suggestion.min_steps);
-  const max = optionalNumber(suggestion.max_steps);
-  if (min !== undefined && max !== undefined) {
-    parts.push(`${min.toFixed(0)}-${max.toFixed(0)} markers`);
-  }
-  return parts.join(' - ');
-}
-
-function applyGrinderSuggestion(form, suggestion) {
-  const metadata =
-    suggestion.metadata && typeof suggestion.metadata === 'object' ? suggestion.metadata : {};
-  return {
-    ...form,
-    name: suggestion.name || form.name,
-    micronsPerStep:
-      suggestion.microns_per_step === undefined
-        ? form.micronsPerStep
-        : String(suggestion.microns_per_step),
-    stepDirection: suggestion.step_direction || form.stepDirection,
-    adjustmentMode: grinderAdjustmentMode(
-      suggestion.grinder_adjustment_mode ||
-        suggestion.adjustment_mode ||
-        metadata.grinder_adjustment_mode ||
-        metadata.adjustment_mode ||
-        form.adjustmentMode,
-    ),
-  };
-}
-
 function currentRecommendation(settings, activeGrinder) {
   const recommendationId = optionalText(settings?.rlLastRecommendationId);
   if (!recommendationId) {
@@ -621,40 +569,20 @@ function RuntimeDetails({ settings }) {
   );
 }
 
-function GrinderFields({ form, setField, suggestions = [], searching = false, applySuggestion }) {
+function GrinderFields({ form, setField }) {
   return (
     <div className='space-y-4'>
       <label className='form-control'>
         <span className='label-text mb-1 text-sm'>Grinder name</span>
         <input
-          type='search'
+          type='text'
           className='input input-bordered w-full'
           value={form.name}
           onInput={event => setField('name', event.currentTarget.value)}
           autocomplete='off'
-          placeholder='Start typing a grinder name'
+          placeholder='Enter grinder name'
         />
       </label>
-      {searching && <div className='text-base-content/60 text-sm'>Searching...</div>}
-      {suggestions.length > 0 && (
-        <div className='border-base-300 divide-base-300 divide-y rounded-md border'>
-          {suggestions.map(suggestion => (
-            <button
-              key={suggestion.catalog_id || `${suggestion.name}:${suggestion.alias || ''}`}
-              type='button'
-              className='hover:bg-base-200 flex w-full flex-col p-3 text-left'
-              onClick={() => applySuggestion(suggestion)}
-            >
-              <span className='font-medium'>{suggestion.name}</span>
-              {suggestionSubtitle(suggestion) && (
-                <span className='text-base-content/60 text-xs'>
-                  {suggestionSubtitle(suggestion)}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-      )}
       <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
         <label className='form-control'>
           <span className='label-text mb-1 text-sm'>Current setting</span>
@@ -719,8 +647,6 @@ export function AutoTuning() {
   const [beanName, setBeanName] = useState('');
   const [beanEditName, setBeanEditName] = useState('');
   const [grinderForm, setGrinderForm] = useState(emptyGrinderForm());
-  const [grinderSuggestions, setGrinderSuggestions] = useState([]);
-  const [grinderSearchLoading, setGrinderSearchLoading] = useState(false);
   const [tasteGoalDraft, setTasteGoalDraft] = useState({ ...BALANCED_TASTE_GOAL, targets: {} });
   const [recipeDomainDraft, setRecipeDomainDraft] = useState(recipeDomainForm());
   const [cpboProfileDraft, setCpboProfileDraft] = useState('application');
@@ -912,41 +838,6 @@ export function AutoTuning() {
   const setGrinderField = useCallback((field, value) => {
     setGrinderForm(current => ({ ...current, [field]: value }));
   }, []);
-
-  const grinderCatalogSearchBaseUrl = settings?.rlGrinderCatalogSearchUrl || '';
-  useEffect(() => {
-    if (dialog !== 'grinder-create') {
-      setGrinderSuggestions([]);
-      setGrinderSearchLoading(false);
-      return undefined;
-    }
-    const url = grinderSearchUrl(grinderCatalogSearchBaseUrl, grinderForm.name);
-    if (!url) {
-      setGrinderSuggestions([]);
-      return undefined;
-    }
-    const controller = new AbortController();
-    setGrinderSearchLoading(true);
-    const timeout = window.setTimeout(async () => {
-      try {
-        const response = await fetch(url, { signal: controller.signal });
-        const data = response.ok ? await response.json() : {};
-        setGrinderSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
-      } catch {
-        if (!controller.signal.aborted) {
-          setGrinderSuggestions([]);
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setGrinderSearchLoading(false);
-        }
-      }
-    }, 250);
-    return () => {
-      window.clearTimeout(timeout);
-      controller.abort();
-    };
-  }, [dialog, grinderCatalogSearchBaseUrl, grinderForm.name]);
 
   useEffect(() => {
     if (drawer === 'advanced' && settings?.rlProviderMode === 'on_board') {
@@ -2213,16 +2104,7 @@ export function AutoTuning() {
               setDialog(null);
             }}
           >
-            <GrinderFields
-              form={grinderForm}
-              setField={setGrinderField}
-              suggestions={grinderSuggestions}
-              searching={grinderSearchLoading}
-              applySuggestion={suggestion => {
-                setGrinderForm(current => applyGrinderSuggestion(current, suggestion));
-                setGrinderSuggestions([]);
-              }}
-            />
+            <GrinderFields form={grinderForm} setField={setGrinderField} />
             <button
               type='submit'
               className='btn btn-primary w-full'

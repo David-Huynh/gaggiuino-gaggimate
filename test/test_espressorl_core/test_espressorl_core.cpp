@@ -5,7 +5,6 @@
 //   A — HydraulicControlEnvelope & Monotonic Shot-1 Hydraulic Prior (CpboHydraulicPrior + PiBO + Step Caps)
 //   C — EmbeddedCpbo (Gauss-Hermite VI, Envelope-Theorem grads, Golden Fixture v1 parity, MES, Trust Region)
 //   D — Local Preference Override & RFC 8032 Ed25519 Verification
-//   E — On-Board Direct Community Upload Crypto, Edge Minimization, PoW & Shot Resampling
 //   F — Shared Helpers, 2D Adaptive RL & 3D Static CPBO Pipeline, Shot-1 Exploration & TIE Parity
 
 #include <unity.h>
@@ -21,7 +20,6 @@
 #include <vector>
 
 // Direct-include EspressoRLCore pure-STL TUs (standard PlatformIO native Unity pattern).
-#include "CommunityUploadCrypto.cpp"
 #include "CpboHydraulicPrior.cpp"
 #include "Ed25519Verify.cpp"
 #include "EmbeddedCpbo.cpp"
@@ -680,8 +678,38 @@ static void test_ed25519_rfc8032_verification() {
 }
 
 // ---------------------------------------------------------------------------
-// Group E — On-Board Community Upload Crypto, Edge Minimization, PoW & Resampling
+// Group E — Ed25519 Signing/Derivation Parity
 // ---------------------------------------------------------------------------
+
+static bool hexToBytes(const char *hex, std::size_t hexLen, std::uint8_t *out, std::size_t outLen) {
+    if (hex == nullptr || out == nullptr || hexLen != outLen * 2u) {
+        return false;
+    }
+    auto nibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (std::size_t i = 0; i < outLen; ++i) {
+        const int hi = nibble(hex[2u * i]);
+        const int lo = nibble(hex[2u * i + 1u]);
+        if (hi < 0 || lo < 0) return false;
+        out[i] = static_cast<std::uint8_t>((hi << 4) | lo);
+    }
+    return true;
+}
+
+static std::string bytesToHexLower(const std::uint8_t *bytes, std::size_t len) {
+    static constexpr char HEX[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(len * 2u);
+    for (std::size_t i = 0; i < len; ++i) {
+        out.push_back(HEX[(bytes[i] >> 4) & 0x0Fu]);
+        out.push_back(HEX[bytes[i] & 0x0Fu]);
+    }
+    return out;
+}
 
 static void test_ed25519_sign_and_derive_rfc8032_and_python_parity() {
     struct RfcVector {
@@ -755,110 +783,6 @@ static void test_ed25519_sign_and_derive_rfc8032_and_python_parity() {
     TEST_ASSERT_FALSE(ed25519Sign(nullptr, reinterpret_cast<const std::uint8_t *>(ingestMsg.data()), ingestMsg.size(),
                                   ingestSig));
     TEST_ASSERT_FALSE(ed25519Sign(seed1, nullptr, 5u, ingestSig));
-}
-
-static void test_community_upload_crypto_pseudonym_coarsen_and_pow_parity() {
-    // FIPS 180-4 SHA-256 golden vectors.
-    TEST_ASSERT_EQUAL_STRING("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-                             sha256Hex("").c_str());
-    TEST_ASSERT_EQUAL_STRING("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-                             sha256Hex("abc").c_str());
-
-    // Exact byte-for-byte parity with Python upload_payloads.pseudonymize_upload_identifier.
-    const std::string installId = "550e8400-e29b-41d4-a716-446655440000";
-    const std::string psM = pseudonymizeUploadIdentifier(installId, "m", " gaggimate:AA_BB_CC_DD_EE_FF ");
-    const std::string psB = pseudonymizeUploadIdentifier(installId, "b", "ethiopia-washed-2026");
-    const std::string psG = pseudonymizeUploadIdentifier(installId, "g", "df64-gen2");
-    TEST_ASSERT_EQUAL_STRING("ps_m_e8074d29c496c09df3d822bb", psM.c_str());
-    TEST_ASSERT_EQUAL_STRING("ps_b_895d7ce86320b199034be78d", psB.c_str());
-    TEST_ASSERT_EQUAL_STRING("ps_g_17ff4cfa706f42383f63b7f8", psG.c_str());
-    // Idempotency & empty handling.
-    TEST_ASSERT_EQUAL_STRING(psM.c_str(), pseudonymizeUploadIdentifier(installId, "m", psM).c_str());
-    TEST_ASSERT_EQUAL_STRING("", pseudonymizeUploadIdentifier(installId, "m", "   ").c_str());
-
-    // Timestamp coarsening parity (1-hour UTC bucket for >= 1_600_000_000; preserved below).
-    TEST_ASSERT_EQUAL_INT64(1739998800LL, coarsenUploadTimestamp(1740001234LL));
-    TEST_ASSERT_EQUAL_INT64(1739998800LL, coarsenUploadTimestamp(1739998800LL));
-    TEST_ASSERT_EQUAL_INT64(12345LL, coarsenUploadTimestamp(12345LL));
-
-    // Disallowed free-text field classification.
-    TEST_ASSERT_TRUE(isDisallowedFreeTextField("profile_label"));
-    TEST_ASSERT_TRUE(isDisallowedFreeTextField("final_phase_name"));
-    TEST_ASSERT_TRUE(isDisallowedFreeTextField("reference_label"));
-    TEST_ASSERT_TRUE(isDisallowedFreeTextField("reason"));
-    TEST_ASSERT_TRUE(isDisallowedFreeTextField("apply_error"));
-    TEST_ASSERT_FALSE(isDisallowedFreeTextField("shot_id"));
-    TEST_ASSERT_FALSE(isDisallowedFreeTextField(nullptr));
-
-    // Hashcash registration PoW parity with Python ed25519.solve_registration_pow (12-bit = "1459").
-    const std::string pubHex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
-    std::string solvedNonce;
-    TEST_ASSERT_TRUE(solveRegistrationPow(pubHex, 1740001234LL, solvedNonce, 12u, 200000u));
-    TEST_ASSERT_EQUAL_STRING("1459", solvedNonce.c_str());
-    TEST_ASSERT_TRUE(verifyRegistrationPow(pubHex, 1740001234LL, solvedNonce, 12u));
-    TEST_ASSERT_FALSE(verifyRegistrationPow(pubHex, 1740001235LL, solvedNonce, 12u));
-    TEST_ASSERT_FALSE(verifyRegistrationPow("not-hex", 1740001234LL, solvedNonce, 12u));
-
-    // Cooperative yield callback aborts PoW search cleanly when signalled (e.g., brew/OTA started).
-    struct AbortState {
-        int calls = 0;
-    };
-    AbortState abortSt;
-    auto abortAfter2 = [](void *ctx) -> bool {
-        auto *st = static_cast<AbortState *>(ctx);
-        st->calls += 1;
-        return st->calls < 2;
-    };
-    std::string abortedNonce;
-    TEST_ASSERT_FALSE(solveRegistrationPow(pubHex, 1740001234LL, abortedNonce, 20u, 500000u, abortAfter2, &abortSt, 64u));
-    TEST_ASSERT_EQUAL_INT(2, abortSt.calls);
-    TEST_ASSERT_TRUE(abortedNonce.empty());
-}
-
-static void test_shot_profile_resampling_bounds_and_invalid_inputs() {
-    ResampledShotProfile out{};
-    TEST_ASSERT_FALSE(resampleShotProfile100(nullptr, 10u, out));
-    RawShotSamplePoint single{};
-    single.elapsedMs = 250;
-    single.pressureBar = 9.0f;
-    single.targetPressureBar = 9.0f;
-    single.pumpFlowMlS = 2.0f;
-    single.targetFlowMlS = 2.5f;
-    single.beverageFlowGS = 1.6f;
-    single.weightG = 12.0f;
-    single.temperatureC = 93.0f;
-    single.targetTemperatureC = 93.0f;
-    single.pumpTargetMode = 1;
-    TEST_ASSERT_FALSE(resampleShotProfile100(&single, 0u, out));
-    TEST_ASSERT_TRUE(resampleShotProfile100(&single, 1u, out));
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 9.0f, out.channels[0][0]);
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 9.0f, out.channels[0][99]);
-
-    // Multi-sample linear interpolation + NaN/out-of-range clamping.
-    std::vector<RawShotSamplePoint> seq(21);
-    for (std::size_t i = 0; i < seq.size(); ++i) {
-        seq[i].elapsedMs = static_cast<std::uint32_t>(i * 1000u);
-        seq[i].pressureBar = (i == 5) ? std::numeric_limits<float>::quiet_NaN() : (i == 10 ? 25.0f : 9.0f);
-        seq[i].targetPressureBar = 18.0f; // clamps to 15.0
-        seq[i].pumpFlowMlS = -2.0f;       // clamps to 0.0
-        seq[i].targetFlowMlS = 30.0f;     // clamps to 20.0
-        seq[i].beverageFlowGS = 1.5f;
-        seq[i].weightG = static_cast<float>(i) * 1.8f;
-        seq[i].temperatureC = 93.2f;
-        seq[i].targetTemperatureC = 93.0f;
-        seq[i].pumpTargetMode = (i == 19) ? 9u : 1u; // invalid mode clamps to 0
-    }
-    TEST_ASSERT_TRUE(resampleShotProfile100(seq.data(), seq.size(), out));
-    for (std::size_t i = 0; i < UPLOAD_RESAMPLED_POINTS; ++i) {
-        TEST_ASSERT_TRUE(std::isfinite(out.channels[0][i]) && out.channels[0][i] >= 0.0f && out.channels[0][i] <= 20.0f);
-        TEST_ASSERT_TRUE(std::isfinite(out.channels[1][i]) && out.channels[1][i] >= 0.0f && out.channels[1][i] <= 15.0f);
-        TEST_ASSERT_TRUE(std::isfinite(out.channels[2][i]) && out.channels[2][i] >= 0.0f && out.channels[2][i] <= 20.0f);
-        TEST_ASSERT_TRUE(std::isfinite(out.channels[3][i]) && out.channels[3][i] >= 0.0f && out.channels[3][i] <= 20.0f);
-        TEST_ASSERT_TRUE(std::isfinite(out.channels[4][i]) && out.channels[4][i] >= -1.0f && out.channels[4][i] <= 1000.0f);
-        TEST_ASSERT_TRUE(out.pumpTargetMode[i] <= 2u);
-    }
-    TEST_ASSERT_FLOAT_WITHIN(1e-3f, 0.0f, out.channels[4][0]);
-    TEST_ASSERT_FLOAT_WITHIN(1e-3f, 36.0f, out.channels[4][99]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1223,10 +1147,8 @@ int main(int argc, char **argv) {
     // Group D — Local Preference Override & RFC 8032 Ed25519 Verification
     RUN_TEST(test_local_preferences_always_override_prior);
     RUN_TEST(test_ed25519_rfc8032_verification);
-    // Group E — On-Board Direct Community Upload Crypto, Edge Minimization, PoW & Resampling
+    // Group E — Ed25519 Signing/Derivation Parity
     RUN_TEST(test_ed25519_sign_and_derive_rfc8032_and_python_parity);
-    RUN_TEST(test_community_upload_crypto_pseudonym_coarsen_and_pow_parity);
-    RUN_TEST(test_shot_profile_resampling_bounds_and_invalid_inputs);
     // Group F — Shared Helpers, 2D/3D CPBO Pipeline, Shot-1 PiBO Exploration & TIE Parity
     RUN_TEST(test_shared_cpbo_helpers_and_basket_domain);
     RUN_TEST(test_onboard_cpbo_pipeline_end_to_end_modes_bounds_and_cancellation);

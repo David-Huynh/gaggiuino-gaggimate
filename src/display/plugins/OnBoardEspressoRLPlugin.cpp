@@ -798,12 +798,6 @@ void OnBoardEspressoRLPlugin::setShadowModeOnly(bool shadowOnly) {
     }
 }
 
-bool OnBoardEspressoRLPlugin::reloadCommunityPrior() {
-    WorkItem work;
-    work.kind = WorkKind::ReloadModels;
-    return enqueueWork(std::move(work));
-}
-
 AutoTuning::OnBoardRuntimeTelemetry OnBoardEspressoRLPlugin::runtimeTelemetry() const {
     std::lock_guard<std::mutex> lock(telemetryMutex_);
     AutoTuning::OnBoardRuntimeTelemetry out = cachedTelemetry_;
@@ -1135,13 +1129,6 @@ AutoTuning::ShotSubmissionResult OnBoardEspressoRLPlugin::submitShot(AutoTuning:
     workShot->tasteLearningOnly = tasteOnlyActive;
     workShot->excludeFromOptimization = shot.excludeFromLocalOptimization || shot.utility;
     workShot->samples.assign(shot.samples.begin(), shot.samples.end());
-
-    if (shot.communityUploadEnabled && !shot.utility && controller_ != nullptr &&
-        controller_->getSettings().isRLCommunityUploadEnabled()) {
-        if (auto *communityUpload = controller_->getCommunityUploadPort()) {
-            communityUpload->enqueueShot(shot);
-        }
-    }
 
     WorkItem item;
     item.kind = WorkKind::IngestShot;
@@ -1680,11 +1667,6 @@ bool OnBoardEspressoRLPlugin::proposeExplorationFallback(const std::string &sour
         syncCachedTelemetryLocked();
     }
 
-    if (settings.isRLCommunityUploadEnabled()) {
-        if (auto *communityUpload = controller_->getCommunityUploadPort()) {
-            communityUpload->enqueueRecommendation(*rec);
-        }
-    }
     if (auto *store = controller_->getAutoTuningRecordStore()) {
         store->storeRecommendation(*rec);
     }
@@ -2743,11 +2725,6 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
     }
 
     if (initialProbeRec) {
-        if (controller_->getSettings().isRLCommunityUploadEnabled()) {
-            if (auto *communityUpload = controller_->getCommunityUploadPort()) {
-                communityUpload->enqueueRecommendation(*initialProbeRec);
-            }
-        }
         if (auto *store = controller_->getAutoTuningRecordStore()) {
             store->storeRecommendation(*initialProbeRec);
         }
@@ -2858,32 +2835,6 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
     if (snap->pointsCopy.size() < 2u || snap->compsCopy.empty() || snap->anchorIdx >= snap->pointsCopy.size()) {
         publishStatusEvent();
         return;
-    }
-
-    if (feedback.label != AutoTuning::PreferenceLabel::Abstain &&
-        controller_->getSettings().isRLCommunityUploadEnabled()) {
-        if (auto *communityUpload = controller_->getCommunityUploadPort()) {
-            auto normalizedFeedback = makePsramUnique<AutoTuning::PreferenceFeedback>(feedback);
-            auto compCtx = makePsramUnique<AutoTuning::CommunityComparisonContext>();
-            if (normalizedFeedback && compCtx) {
-                if (normalizedFeedback->optimizationRunId.empty()) {
-                    normalizedFeedback->optimizationRunId = snap->runId;
-                }
-                if (normalizedFeedback->comparisonMode == AutoTuning::ComparisonMode::None) {
-                    normalizedFeedback->comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
-                }
-                if (!normalizedFeedback->tasteGoal.valid()) {
-                    normalizedFeedback->tasteGoal = snap->goal;
-                }
-                compCtx->machineId = machineId();
-                compCtx->beanContextId = snap->beanId;
-                compCtx->grinderContextId = snap->grinderId;
-                compCtx->profileId = snap->profileId;
-                compCtx->rawProfileHash = snap->rawHash;
-                compCtx->createdAt = std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
-                communityUpload->enqueueComparison(*normalizedFeedback, *compCtx);
-            }
-        }
     }
 
     // Stage 2 (Dial-In OFF): comparison recorded for Actor H_bean; skip outer-loop CPBO proposals.
@@ -3055,11 +3006,6 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
              OnBoardOpt::controlModeKey(snap->mode), static_cast<unsigned long>(fitMs), modelElbo, acqValue,
              usedHydPrior ? 1 : 0, rec->grindDeltaStepsFromCurrent, rec->nextDoseG, rec->targetYieldG);
 
-    if (controller_->getSettings().isRLCommunityUploadEnabled()) {
-        if (auto *communityUpload = controller_->getCommunityUploadPort()) {
-            communityUpload->enqueueRecommendation(*rec);
-        }
-    }
     if (auto *store = controller_->getAutoTuningRecordStore()) {
         store->storeRecommendation(*rec);
     }

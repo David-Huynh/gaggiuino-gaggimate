@@ -411,37 +411,10 @@ class Settings {
     String getRLRestoreBestStatus() const { return rlRestoreBestStatus.get(); }
     void setRLRestoreBestRequestId(const String &id) { rlRestoreBestRequestId.set(id); }
     void setRLRestoreBestStatus(const String &status) { rlRestoreBestStatus.set(status); }
-    bool isRLCommunityUploadEnabled() const { return rlCommunityUploadEnabled.get(); }
-    bool isRLCommunityUploadPrompted() const { return rlCommunityUploadPrompted.get(); }
-    String getRLUploadBaseUrl() const { return rlUploadBaseUrl.get(); }
-    String getRLUploadInstallId() const { return rlUploadInstallId.get(); }
-    String getRLUploadTokenId() const { return rlUploadTokenId.get(); }
-    String getRLUploadSecret() const { return rlUploadSecret.get(); }
-    bool hasRLUploadCredentials() const {
-        const bool legacy =
-            !getRLUploadInstallId().isEmpty() && !getRLUploadTokenId().isEmpty() && getRLUploadSecret().length() >= 32;
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-        return legacy || hasRLOnBoardUploadCredentials();
-#else
-        return legacy;
-#endif
-    }
     String getRLAutoTuningProviderMode() const { return rlAutoTuningProviderMode.get(); }
     bool isRLOnBoardShadowOnly() const { return rlOnBoardShadowOnly.get(); }
     bool isRLOnBoardShadowLogging() const { return rlOnBoardShadowLogging.get(); }
     bool isRLOnBoardTasteLearning() const { return rlOnBoardTasteLearning.get(); }
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-    String getEffectiveRLUploadBaseUrl() const;
-    String getRLUploadEd25519Seed() const { return rlUploadEd25519Seed.get(); }
-    String getRLUploadEd25519Pub() const { return rlUploadEd25519Pub.get(); }
-    bool hasRLOnBoardUploadCredentials() const {
-        return !getRLUploadInstallId().isEmpty() && !getRLUploadTokenId().isEmpty() &&
-               getRLUploadEd25519Seed().length() == 64 && getRLUploadEd25519Pub().length() == 64;
-    }
-    String getRLPriorUrl() const { return rlPriorUrl.get(); }
-    String getEffectiveRLPriorUrl() const;
-    String getRLPriorEtag() const { return rlPriorEtag.get(); }
-#endif
     String getRLBeanContextId() const { return rlBeanContextId.get(); }
     String getRLBeanContextName() const { return rlBeanContextName.get(); }
     String getRLBeanContextsJson() const { return rlBeanContextsJson.get(); }
@@ -564,21 +537,10 @@ class Settings {
     void setRLAutoTuningEnabled(bool enabled);
     void setRLLocalOptimizationEnabled(bool enabled);
     void setRLOptimizationPaused(bool paused);
-    void setRLCommunityUploadEnabled(bool enabled);
-    void setRLCommunityUploadPrompted(bool prompted);
-    void setRLUploadBaseUrl(const String &url);
-    void setRLUploadCredentials(const String &installId, const String &tokenId, const String &secret);
-    void clearRLUploadCredentials();
     void setRLAutoTuningProviderMode(const String &providerMode);
     void setRLOnBoardShadowOnly(bool shadowOnly);
     void setRLOnBoardShadowLogging(bool enabled);
     void setRLOnBoardTasteLearning(bool enabled);
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-    void setRLOnBoardUploadCredentials(const String &installId, const String &tokenId, const String &ed25519SeedHex,
-                                       const String &ed25519PubHex);
-    void setRLPriorUrl(const String &url);
-    void setRLPriorEtag(const String &etag);
-#endif
     void setRLBeanContextId(const String &contextId);
     void setRLBeanContextName(const String &contextName);
     void setRLBeanContextsJson(const String &contextsJson);
@@ -769,22 +731,10 @@ class Settings {
     Property<String> rlRestoreBestRequestId{registry, "rl_restore_id", ""};
     Property<String> rlRestoreBestRunId{registry, "rl_restore_run", ""};
     Property<String> rlRestoreBestStatus{registry, "rl_restore_st", ""};
-    Property<bool> rlCommunityUploadEnabled{registry, "rl_cu", false};
-    Property<bool> rlCommunityUploadPrompted{registry, "rl_cu_ask", false};
-    Property<String> rlUploadBaseUrl{registry, "rl_up_base", ""};
-    Property<String> rlUploadInstallId{registry, "rl_up_iid", ""};
-    Property<String> rlUploadTokenId{registry, "rl_up_tid", ""};
-    Property<String> rlUploadSecret{registry, "rl_up_sec", ""};
     Property<String> rlAutoTuningProviderMode{registry, "rl_provider", "disabled"};
     Property<bool> rlOnBoardShadowOnly{registry, "rl_ob_shad", true};
     Property<bool> rlOnBoardShadowLogging{registry, "rl_ob_slog", true};
     Property<bool> rlOnBoardTasteLearning{registry, "rl_ob_tlearn", false};
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-    Property<String> rlUploadEd25519Seed{registry, "rl_up_edsk", ""};
-    Property<String> rlUploadEd25519Pub{registry, "rl_up_edpk", ""};
-    Property<String> rlPriorUrl{registry, "rl_prior_url", ""};
-    Property<String> rlPriorEtag{registry, "rl_prior_etg", ""};
-#endif
     Property<String> rlBeanContextId{registry, "rl_ctx_id", ""};
     Property<String> rlBeanContextName{registry, "rl_ctx_nm", ""};
     Property<String> rlBeanContextsJson{registry, "rl_ctxs", "[]"};

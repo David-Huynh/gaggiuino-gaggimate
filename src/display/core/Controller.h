@@ -174,9 +174,6 @@ class Controller {
     void setOnBoardOptimizer(AutoTuning::OnBoardOptimizerPort *optimizer) { onBoardOptimizer = optimizer; }
     AutoTuning::OnBoardOptimizerPort *getOnBoardOptimizer() { return onBoardOptimizer; }
     AutoTuning::OnBoardOptimizerPort const *getOnBoardOptimizer() const { return onBoardOptimizer; }
-    void setCommunityUploadPort(AutoTuning::CommunityUploadPort *port) { communityUploadPort = port; }
-    AutoTuning::CommunityUploadPort *getCommunityUploadPort() { return communityUploadPort; }
-    AutoTuning::CommunityUploadPort const *getCommunityUploadPort() const { return communityUploadPort; }
 #endif
     void setAutoTuningRecordStore(AutoTuning::AutoTuningRecordStorePort *store) { autoTuningRecordStore = store; }
     AutoTuning::AutoTuningRecordStorePort *getAutoTuningRecordStore() const { return autoTuningRecordStore; }
@@ -398,7 +395,6 @@ class Controller {
     AutoTuning::OptimizerTransportPort *optimizerTransport{};
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     AutoTuning::OnBoardOptimizerPort *onBoardOptimizer{};
-    AutoTuning::CommunityUploadPort *communityUploadPort{};
 #endif
     AutoTuning::AutoTuningRecordStorePort *autoTuningRecordStore{};
     AutoTuning::CompletedShotProjectionPort *completedShotProjection{};

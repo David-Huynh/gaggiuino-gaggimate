@@ -349,11 +349,6 @@ static void recipeDomainClearTasteClicked(lv_event_t *event) {
     ui->clearAutoTuningTasteHistory();
 }
 
-static void autoTuningCommunityChanged(lv_event_t *event) {
-    auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
-    ui->setAutoTuningCommunityUpload(lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED));
-}
-
 static void autoTuningCloseClicked(lv_event_t *event) {
     auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
     ui->closeAutoTuningSettings();
@@ -941,13 +936,6 @@ void DefaultUI::showAutoTuningSettings() {
     lv_obj_add_event_cb(autoTuningTasteLearningSwitch, autoTuningTasteLearningChanged, LV_EVENT_VALUE_CHANGED, this);
     y += 50;
 
-    createAutoTuningLabel(body, "Community upload", 4, y + 9, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
-    autoTuningCommunitySwitch = lv_switch_create(body);
-    lv_obj_set_pos(autoTuningCommunitySwitch, bodyWidth - 66, y);
-    lv_obj_set_size(autoTuningCommunitySwitch, 58, 32);
-    lv_obj_add_event_cb(autoTuningCommunitySwitch, autoTuningCommunityChanged, LV_EVENT_VALUE_CHANGED, this);
-    y += 47;
-
     const AutoTuning::RecipeDomain recipeDomain = controller->getSettings().getRLRecipeDomain();
     autoTuningDoseTarget =
         createRecipeDomainSpinbox(body, "Dose target (g)", y, bodyWidth, controller->getSettings().getTargetGrindVolume(),
@@ -1089,7 +1077,6 @@ void DefaultUI::closeAutoTuningSettings() {
     autoTuningEnabledSwitch = nullptr;
     autoTuningProviderDropdown = nullptr;
     autoTuningLocalSwitch = nullptr;
-    autoTuningCommunitySwitch = nullptr;
     autoTuningDoseTarget = nullptr;
     autoTuningTasteGoalButton = nullptr;
     autoTuningTasteGoalButtonLabel = nullptr;
@@ -1349,19 +1336,6 @@ void DefaultUI::setAutoTuningShadowLogging(const bool enabled) {
     if (pluginManager) {
         pluginManager->trigger("rl:settings:changed");
         pluginManager->trigger("rl:restore:state");
-    }
-    updateAutoTuningSettingsModal();
-    markDirty();
-}
-
-void DefaultUI::setAutoTuningCommunityUpload(const bool enabled) {
-    Settings &settings = controller->getSettings();
-    settings.batchUpdate([&](Settings *settings) {
-        settings->setRLCommunityUploadEnabled(enabled);
-        settings->setRLCommunityUploadPrompted(true);
-    });
-    if (pluginManager) {
-        pluginManager->trigger("rl:settings:changed");
     }
     updateAutoTuningSettingsModal();
     markDirty();
@@ -1805,7 +1779,6 @@ void DefaultUI::updateAutoTuningSettingsModal() {
             lv_obj_add_state(recipeDomainClearTasteButton, LV_STATE_DISABLED);
         }
     }
-    setAutoTuningSwitchState(autoTuningCommunitySwitch, settings.isRLCommunityUploadEnabled(), true);
     if (autoTuningTasteGoalButtonLabel != nullptr) {
         const String summary = AutoTuning::activeTasteGoalSummary(settings);
         lv_label_set_text(autoTuningTasteGoalButtonLabel, summary.c_str());
@@ -1865,9 +1838,6 @@ void DefaultUI::updateAutoTuningSettingsModal() {
     lv_obj_set_y(autoTuningSummaryLabel, lv_obj_get_y(autoTuningStatusLabel) + lv_obj_get_height(autoTuningStatusLabel) + 16);
     if (mode == AutoTuning::PROVIDER_OFF_BOARD && !settings.isHomeAssistant()) {
         summary += "\nEnable MQTT Broker for off-board mode";
-    }
-    if (settings.isRLCommunityUploadEnabled()) {
-        summary += "\nUpload waits for device registration";
     }
     lv_label_set_text(autoTuningSummaryLabel, summary.c_str());
 }

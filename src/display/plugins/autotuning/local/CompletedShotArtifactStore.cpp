@@ -166,7 +166,6 @@ bool encodeArtifact(AutoTuning::CompletedShotArtifact const &artifact, ByteBuffe
     JsonObject disposition = root["disposition"].to<JsonObject>();
     disposition["dose_confirmation_required"] = artifact.disposition.doseConfirmationRequired;
     disposition["optimizer_delivery_required"] = artifact.disposition.optimizerDeliveryRequired;
-    disposition["community_upload_required"] = artifact.disposition.communityUploadRequired;
     if (!writeHistoryMetadata(artifact.record, root["history"].to<JsonObject>()) ||
         !writeHistorySamples(artifact.record, root["history_samples"].to<JsonObject>())) {
         return false;
@@ -254,8 +253,7 @@ bool decodeArtifact(const ByteBuffer &encoded, AutoTuning::CompletedShotArtifact
 
     JsonObjectConst disposition = root["disposition"].as<JsonObjectConst>();
     if (disposition.isNull() || !disposition["dose_confirmation_required"].is<bool>() ||
-        !disposition["optimizer_delivery_required"].is<bool>() ||
-        !disposition["community_upload_required"].is<bool>()) {
+        !disposition["optimizer_delivery_required"].is<bool>()) {
         error = "Completed shot artifact disposition is invalid";
         return false;
     }
@@ -354,7 +352,6 @@ bool decodeArtifact(const ByteBuffer &encoded, AutoTuning::CompletedShotArtifact
     artifact.completion = std::move(completion);
     artifact.disposition.doseConfirmationRequired = disposition["dose_confirmation_required"].as<bool>();
     artifact.disposition.optimizerDeliveryRequired = disposition["optimizer_delivery_required"].as<bool>();
-    artifact.disposition.communityUploadRequired = disposition["community_upload_required"].as<bool>();
     artifact.samples.assign(decoded.samples.begin(), decoded.samples.end());
     artifact.revision = root["revision"].as<std::uint32_t>();
     artifact.committedAt = root["committed_at"].as<std::int64_t>();

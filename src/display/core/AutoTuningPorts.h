@@ -107,7 +107,6 @@ class OnBoardOptimizerPort {
     virtual void setShadowLoggingEnabled(bool) {}
     virtual std::uint8_t controlMode() const { return 0; }
     virtual bool resetActiveSplineDelta() { return false; }
-    virtual bool reloadCommunityPrior() { return false; }
     virtual bool installNeuralModelOverride(const char *kind, const std::uint8_t *bytes, std::size_t len,
                                             std::string &errorOut) {
         (void)kind;
@@ -127,27 +126,6 @@ class OnBoardOptimizerPort {
     virtual bool onLiveShotStarted(LiveShotStarted const &event) = 0;
     virtual bool onLiveShotSample(LiveShotSample const &event) = 0;
     virtual bool onLiveShotEnded(LiveShotEnded const &event) = 0;
-};
-
-struct CommunityComparisonContext {
-    std::string machineId;
-    std::string beanContextId;
-    std::string grinderContextId;
-    std::string profileId;
-    std::string rawProfileHash;
-    Timestamp createdAt = 0;
-};
-
-class CommunityUploadPort {
-  public:
-    virtual ~CommunityUploadPort() = default;
-
-    virtual bool enqueueShot(ShotRecord const &shot) = 0;
-    virtual bool enqueueComparison(PreferenceFeedback const &feedback,
-                                   CommunityComparisonContext const &context) = 0;
-    virtual bool enqueueRecommendation(Recommendation const &recommendation) = 0;
-    virtual bool patchShotCorrection(ShotCorrection const &correction) = 0;
-    virtual void requestSync() = 0;
 };
 
 } // namespace AutoTuning

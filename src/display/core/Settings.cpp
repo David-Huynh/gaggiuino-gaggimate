@@ -10,10 +10,6 @@
 #include <nvs.h>
 #include <utility>
 
-#ifndef ESPRESSORL_SUPABASE_BASE_URL
-#define ESPRESSORL_SUPABASE_BASE_URL ""
-#endif
-
 static String normalizeRLOptimizerMode(String optimizerMode) {
     optimizerMode.trim();
     return "cpbo";
@@ -164,9 +160,6 @@ Settings::Settings() {
     }
     // Legacy migrations: derive defaults for keys that were never persisted
     // Derive defaults for keys that were never persisted.
-    if (!preferences.isKey("rl_up_base")) {
-        rlUploadBaseUrl.initDefault(ESPRESSORL_SUPABASE_BASE_URL);
-    }
     if (!preferences.isKey("rl_provider")) {
         rlAutoTuningProviderMode.initDefault(rlAutoTuningEnabled.get() ? AutoTuning::PROVIDER_OFF_BOARD
                                                                        : AutoTuning::PROVIDER_DISABLED);
@@ -494,48 +487,6 @@ void Settings::setRLLocalOptimizationEnabled(const bool enabled) { rlLocalOptimi
 
 void Settings::setRLOptimizationPaused(const bool paused) { rlOptimizationPaused.set(paused); }
 
-void Settings::setRLCommunityUploadEnabled(const bool enabled) { rlCommunityUploadEnabled.set(enabled); }
-
-void Settings::setRLCommunityUploadPrompted(const bool prompted) { rlCommunityUploadPrompted.set(prompted); }
-
-void Settings::setRLUploadBaseUrl(const String &url) {
-    String normalized = url;
-    normalized.trim();
-    if (normalized != rlUploadBaseUrl.get()) {
-        rlUploadInstallId.set("");
-        rlUploadTokenId.set("");
-        rlUploadSecret.set("");
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-        rlUploadEd25519Seed.set("");
-        rlUploadEd25519Pub.set("");
-        rlPriorEtag.set("");
-#endif
-    }
-    rlUploadBaseUrl.set(normalized);
-}
-
-void Settings::setRLUploadCredentials(const String &installId, const String &tokenId, const String &secret) {
-    String normalizedInstallId = installId;
-    String normalizedTokenId = tokenId;
-    String normalizedSecret = secret;
-    normalizedInstallId.trim();
-    normalizedTokenId.trim();
-    normalizedSecret.trim();
-    rlUploadInstallId.set(normalizedInstallId);
-    rlUploadTokenId.set(normalizedTokenId);
-    rlUploadSecret.set(normalizedSecret);
-}
-
-void Settings::clearRLUploadCredentials() {
-    rlUploadInstallId.set("");
-    rlUploadTokenId.set("");
-    rlUploadSecret.set("");
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-    rlUploadEd25519Seed.set("");
-    rlUploadEd25519Pub.set("");
-#endif
-}
-
 void Settings::setRLAutoTuningProviderMode(const String &providerMode) {
     const std::string normalized = AutoTuning::normalizeProviderMode(providerMode.c_str());
     rlAutoTuningProviderMode.set(normalized.c_str());
@@ -546,77 +497,6 @@ void Settings::setRLOnBoardShadowOnly(const bool shadowOnly) { rlOnBoardShadowOn
 void Settings::setRLOnBoardShadowLogging(const bool enabled) { rlOnBoardShadowLogging.set(enabled); }
 
 void Settings::setRLOnBoardTasteLearning(const bool enabled) { rlOnBoardTasteLearning.set(enabled); }
-
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-String Settings::getEffectiveRLUploadBaseUrl() const {
-    String url = rlUploadBaseUrl.get();
-    url.trim();
-#if defined(ESPRESSORL_SUPABASE_BASE_URL)
-    if (url.isEmpty()) {
-        url = ESPRESSORL_SUPABASE_BASE_URL;
-        url.trim();
-    }
-#endif
-    while (url.endsWith("/")) {
-        url.remove(url.length() - 1);
-    }
-    return url;
-}
-
-void Settings::setRLOnBoardUploadCredentials(const String &installId, const String &tokenId, const String &ed25519SeedHex,
-                                             const String &ed25519PubHex) {
-    String normalizedInstallId = installId;
-    String normalizedTokenId = tokenId;
-    String normalizedSeed = ed25519SeedHex;
-    String normalizedPub = ed25519PubHex;
-    normalizedInstallId.trim();
-    normalizedTokenId.trim();
-    normalizedSeed.trim();
-    normalizedSeed.toLowerCase();
-    normalizedPub.trim();
-    normalizedPub.toLowerCase();
-    rlUploadInstallId.set(normalizedInstallId);
-    rlUploadTokenId.set(normalizedTokenId);
-    rlUploadSecret.set("");
-    rlUploadEd25519Seed.set(normalizedSeed);
-    rlUploadEd25519Pub.set(normalizedPub);
-}
-
-void Settings::setRLPriorUrl(const String &url) {
-    String normalized = url;
-    normalized.trim();
-    if (normalized != rlPriorUrl.get()) {
-        rlPriorEtag.set("");
-    }
-    rlPriorUrl.set(normalized);
-}
-
-String Settings::getEffectiveRLPriorUrl() const {
-    String url = rlPriorUrl.get();
-    url.trim();
-    if (!url.isEmpty()) {
-        return url;
-    }
-#if defined(ESPRESSORL_PRIOR_URL)
-    url = ESPRESSORL_PRIOR_URL;
-    url.trim();
-    if (!url.isEmpty()) {
-        return url;
-    }
-#endif
-    const String base = getEffectiveRLUploadBaseUrl();
-    if (base.isEmpty()) {
-        return "";
-    }
-    return base + "/storage/v1/object/public/espressorl-priors/prior.bin";
-}
-
-void Settings::setRLPriorEtag(const String &etag) {
-    String normalized = etag;
-    normalized.trim();
-    rlPriorEtag.set(normalized);
-}
-#endif
 
 void Settings::setRLBeanContextId(const String &contextId) {
     // Reset manual Taste Learning whenever switching to a new/different bean so fresh-bag

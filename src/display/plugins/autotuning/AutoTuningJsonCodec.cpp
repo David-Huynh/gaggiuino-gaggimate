@@ -363,8 +363,6 @@ bool writeShotRecord(AutoTuning::ShotRecord const &record, JsonDocument &documen
     output["utility"] = record.utility;
     output["exclude_from_local_optimization"] = record.excludeFromLocalOptimization;
     output["local_optimization_enabled"] = record.localOptimizationEnabled;
-    output["community_upload_enabled"] = record.communityUploadEnabled;
-    output["community_upload_owner"] = record.communityUploadOwner.c_str();
     output["optimization_weight"] = record.optimizationWeight;
     output["weight_source"] = record.weightSource.c_str();
     output["flow_source"] = record.flowSource.c_str();
@@ -512,8 +510,6 @@ bool parseShotRecord(JsonVariantConst source, DecodedShotRecord &decoded, String
     record.utility = readBoolOrDefault(input, "utility", false, valid);
     record.excludeFromLocalOptimization = readBoolOrDefault(input, "exclude_from_local_optimization", false, valid);
     record.localOptimizationEnabled = readBoolOrDefault(input, "local_optimization_enabled", false, valid);
-    record.communityUploadEnabled = readBoolOrDefault(input, "community_upload_enabled", false, valid);
-    record.communityUploadOwner = text(input["community_upload_owner"]);
     record.optimizationWeight =
         input["optimization_weight"].isNull()
             ? 1.0f

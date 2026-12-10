@@ -293,9 +293,8 @@ void MQTTPlugin::requestReconnect() {
     }
     Settings const &settings = controller->getSettings();
     ConnectionConfiguration next;
-    next.autoTuning = offBoardCommunityUploadActive() ||
-                      (settings.isRLAutoTuningEnabled() &&
-                       settings.getRLAutoTuningProviderMode() == AutoTuning::PROVIDER_OFF_BOARD);
+    next.autoTuning = settings.isRLAutoTuningEnabled() &&
+                      settings.getRLAutoTuningProviderMode() == AutoTuning::PROVIDER_OFF_BOARD;
     next.legacyHomeAssistant = FeatureFlags::legacyHomeAssistantMqtt && settings.isHomeAssistant();
     next.host = settings.getHomeAssistantIP();
     next.port = settings.getHomeAssistantPort();
@@ -996,7 +995,6 @@ void MQTTPlugin::publishMachineState(const char *state, const bool force) {
     if (!force && !isAutoTuningParticipating())
         return;
 
-    Settings const &settings = controller->getSettings();
     JsonDocument doc;
     doc["event_type"] = "machine_state";
     doc["schema_version"] = 1;
@@ -1005,8 +1003,6 @@ void MQTTPlugin::publishMachineState(const char *state, const bool force) {
     doc["timestamp"] = EpochTime::now();
     doc["state"] = state;
     doc["local_optimization_enabled"] = localOptimizationEnabled();
-    doc["community_upload_enabled"] = settings.isRLCommunityUploadEnabled();
-    doc["community_upload_owner"] = "espressorl";
     AutoTuningPayloadMetadata::addRecipe(controller, doc);
     AutoTuningPayloadMetadata::addProfile(controller, doc);
     addUartDiagnostics(doc);
@@ -1274,8 +1270,7 @@ void MQTTPlugin::handleRecommendation(const String &payload) {
 
 void MQTTPlugin::handleShotDeliveryAck(const String &payload) {
     if (!pluginManager || !controller ||
-        (!offBoardCommunityUploadActive() &&
-         !AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), this).routeOffBoardTransport()) ||
+        !AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), this).routeOffBoardTransport() ||
         payload.isEmpty()) {
         return;
     }
@@ -1439,7 +1434,7 @@ void MQTTPlugin::handleLiveControlCommand(const String &payload) {
 }
 
 void MQTTPlugin::handleStatus(const String &payload) {
-    if (!pluginManager || (!isAutoTuningEnabled() && !offBoardCommunityUploadActive()))
+    if (!pluginManager || !isAutoTuningEnabled())
         return;
     JsonDocument doc;
     DeserializationError error = deserializeJson(doc, payload);
@@ -1487,12 +1482,6 @@ void MQTTPlugin::handleStatus(const String &payload) {
     }
     latestStatusLiveAssistActorHistoryPairs = std::max(0, doc["live_assist_actor_history_pairs"] | 0);
     latestStatusLiveAssistLastTickUs = std::max(0, doc["live_assist_last_tick_us"] | 0);
-    latestStatusUploadQueueCount = doc["upload_queue_count"] | 0;
-    latestStatusUploadQueueRejectedCount = doc["upload_queue_rejected_count"] | 0;
-    latestStatusUploadQueueLastRejectedId = mqttJsonString(doc["upload_queue_last_rejected_id"]);
-    latestStatusUploadQueueLastRejectedRecordId = mqttJsonString(doc["upload_queue_last_rejected_record_id"]);
-    latestStatusUploadQueueLastRejectedError = mqttJsonString(doc["upload_queue_last_rejected_error"]);
-    latestStatusCommunityUploadEnabled = doc["community_upload_enabled"] | false;
     latestStatusRuntimeHealthStatus = mqttJsonString(doc["runtime_health_status"]);
     latestStatusRuntimeHealthSummary = mqttJsonString(doc["runtime_health_summary"]);
     latestStatusRuntimeHealthWarningsJson = "[]";
@@ -1500,12 +1489,6 @@ void MQTTPlugin::handleStatus(const String &payload) {
     latestStatusAutoTuningDiagnosticStepsJson = "[]";
     latestStatusRuntimeHealthStorageBackend = mqttJsonString(doc["runtime_health_storage_backend"]);
     latestStatusRuntimeHealthStorageAvailable = doc["runtime_health_storage_available"] | false;
-    latestStatusRuntimeHealthUploadConfigured = doc["runtime_health_upload_configured"] | false;
-    latestStatusRuntimeHealthCommunityUploadRequested = doc["runtime_health_community_upload_requested"] | false;
-    latestStatusRuntimeHealthPendingUploadCount = doc["runtime_health_pending_upload_count"] | 0;
-    latestStatusRuntimeHealthFailedUploadCount = doc["runtime_health_failed_upload_count"] | 0;
-    latestStatusRuntimeHealthRejectedUploadCount = doc["runtime_health_rejected_upload_count"] | 0;
-    latestStatusGrinderCatalogSearchUrl = mqttJsonString(doc["grinder_catalog_search_url"]);
     latestStatusRecentShotsJson = "[]";
     if (doc["runtime_health_warnings"].is<JsonArray>()) {
         String warnings;
@@ -1534,29 +1517,6 @@ void MQTTPlugin::handleStatus(const String &payload) {
         if (recent.length() <= 4096) {
             latestStatusRecentShotsJson = recent;
         }
-    }
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-    const bool onBoardOwnsCommunity =
-        controller->getSettings().getRLAutoTuningProviderMode() == AutoTuning::PROVIDER_ON_BOARD;
-#else
-    const bool onBoardOwnsCommunity = false;
-#endif
-    if (!onBoardOwnsCommunity) {
-        Event cloud;
-        cloud.id = "rl:community-upload:status";
-        cloud.setInt("requested", controller->getSettings().isRLCommunityUploadEnabled());
-        cloud.setInt("effective", latestStatusCommunityUploadEnabled && latestStatusRuntimeHealthUploadConfigured);
-        cloud.setInt("configured", latestStatusRuntimeHealthUploadConfigured);
-        cloud.setInt("storage_available", true);
-        cloud.setString("storage_backend", "container");
-        cloud.setInt("pending_count", latestStatusUploadQueueCount);
-        cloud.setInt("failed_count", doc["upload_queue_failed_count"] | 0);
-        cloud.setInt("rejected_count", latestStatusUploadQueueRejectedCount);
-        cloud.setString("status", latestStatusCommunityUploadEnabled && latestStatusRuntimeHealthUploadConfigured ? "ready" : "attention");
-        cloud.setString("summary", latestStatusCommunityUploadEnabled
-            ? (latestStatusRuntimeHealthUploadConfigured ? "EspressoRL container owns cloud delivery" : "Configure cloud registration in the EspressoRL container")
-            : "Enable community upload in the EspressoRL container");
-        pluginManager->trigger(cloud);
     }
     Event event;
     event.id = "rl:status:received";
@@ -1589,12 +1549,6 @@ void MQTTPlugin::handleStatus(const String &payload) {
     event.setInt("cpbo_trust_region_failure_count", latestStatusCPBOTrustRegionFailureCount);
     event.setString("cpbo_last_transition_action", latestStatusCPBOLastTransitionAction);
     event.setInt("local_shot_count", latestStatusLocalShotCount);
-    event.setInt("upload_queue_count", latestStatusUploadQueueCount);
-    event.setInt("upload_queue_rejected_count", latestStatusUploadQueueRejectedCount);
-    event.setString("upload_queue_last_rejected_id", latestStatusUploadQueueLastRejectedId);
-    event.setString("upload_queue_last_rejected_record_id", latestStatusUploadQueueLastRejectedRecordId);
-    event.setString("upload_queue_last_rejected_error", latestStatusUploadQueueLastRejectedError);
-    event.setInt("community_upload_enabled", latestStatusCommunityUploadEnabled ? 1 : 0);
     event.setString("runtime_health_status", latestStatusRuntimeHealthStatus);
     event.setString("runtime_health_summary", latestStatusRuntimeHealthSummary);
     event.setString("runtime_health_warnings_json", latestStatusRuntimeHealthWarningsJson);
@@ -1602,11 +1556,6 @@ void MQTTPlugin::handleStatus(const String &payload) {
     event.setString("auto_tuning_diagnostic_steps_json", latestStatusAutoTuningDiagnosticStepsJson);
     event.setString("runtime_health_storage_backend", latestStatusRuntimeHealthStorageBackend);
     event.setInt("runtime_health_storage_available", latestStatusRuntimeHealthStorageAvailable ? 1 : 0);
-    event.setInt("runtime_health_upload_configured", latestStatusRuntimeHealthUploadConfigured ? 1 : 0);
-    event.setInt("runtime_health_community_upload_requested", latestStatusRuntimeHealthCommunityUploadRequested ? 1 : 0);
-    event.setInt("runtime_health_pending_upload_count", latestStatusRuntimeHealthPendingUploadCount);
-    event.setInt("runtime_health_failed_upload_count", latestStatusRuntimeHealthFailedUploadCount);
-    event.setInt("runtime_health_rejected_upload_count", latestStatusRuntimeHealthRejectedUploadCount);
     if (controller && !wasConverged && latestStatusCPBOLocallyConverged) {
         Settings &settings = controller->getSettings();
         const AutoTuning::Router router(settings.getRLOptimizerConfiguration(), this);
@@ -1619,7 +1568,6 @@ void MQTTPlugin::handleStatus(const String &payload) {
             publishOptimizerSettings();
         }
     }
-    event.setString("grinder_catalog_search_url", latestStatusGrinderCatalogSearchUrl);
     event.setString("recent_shots_json", latestStatusRecentShotsJson);
     event.setInt("offboard_live_assist_ready", latestStatusLiveAssistReady ? 1 : 0);
     event.setInt("offboard_live_assist_models_loaded", latestStatusLiveAssistModelsLoaded ? 1 : 0);
@@ -1962,7 +1910,7 @@ void MQTTPlugin::publishRecommendationApply(bool doseApplied, bool yieldApplied,
 }
 
 bool MQTTPlugin::publishShotCorrection(Event const &event) {
-    if (!controller || (!isAutoTuningParticipating() && !offBoardCommunityUploadActive()))
+    if (!controller || !isAutoTuningParticipating())
         return false;
 
     AutoTuning::ShotCorrection const *correction = event.getPayload<AutoTuning::ShotCorrection>();
@@ -2166,18 +2114,6 @@ bool MQTTPlugin::isTasteLearningParticipating() const {
     return router.routeOffBoardTransport() && router.acceptPreferenceFeedback();
 }
 
-bool MQTTPlugin::offBoardCommunityUploadActive() const {
-    if (!controller)
-        return false;
-    Settings const &settings = controller->getSettings();
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
-    if (settings.getRLAutoTuningProviderMode() == AutoTuning::PROVIDER_ON_BOARD) {
-        return false;
-    }
-#endif
-    return settings.isRLCommunityUploadEnabled();
-}
-
 bool MQTTPlugin::configured() const {
     if (!controller)
         return false;
@@ -2186,7 +2122,7 @@ bool MQTTPlugin::configured() const {
                                     settings.getRLAutoTuningProviderMode() == AutoTuning::PROVIDER_OFF_BOARD;
     const int port = settings.getHomeAssistantPort();
     const bool legacyHomeAssistant = FeatureFlags::legacyHomeAssistantMqtt && settings.isHomeAssistant();
-    return (offBoardAutoTuning || offBoardCommunityUploadActive() || legacyHomeAssistant) && !settings.getHomeAssistantIP().isEmpty() && port > 0 &&
+    return (offBoardAutoTuning || legacyHomeAssistant) && !settings.getHomeAssistantIP().isEmpty() && port > 0 &&
            port <= 65535;
 }
 
@@ -2195,8 +2131,8 @@ bool MQTTPlugin::connected() const { return mqttWasConnected.load(std::memory_or
 AutoTuning::ShotSubmissionResult
 MQTTPlugin::publishShot(AutoTuning::ShotRecord const &shot,
                         AutoTuning::ShotDeliveryAttempt const &attempt) {
-    if (!controller || (!offBoardCommunityUploadActive() &&
-        !AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), this).routeOffBoardTransport())) {
+    if (!controller ||
+        !AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(), this).routeOffBoardTransport()) {
         return {AutoTuning::ShotSubmissionOutcome::NotConnected,
                 "optimizer_transport_disabled"};
     }
@@ -2414,7 +2350,7 @@ void MQTTPlugin::setup(Controller *ctrl, PluginManager *pm) {
     });
 
     pm->on("rl:shot:correction", [this](Event &event) {
-        if (!isAutoTuningEnabled() && !offBoardCommunityUploadActive()) {
+        if (!isAutoTuningEnabled()) {
             return;
         }
         event.setInt("optimizer_persisted", publishShotCorrection(event) ? 1 : 0);

@@ -9,13 +9,12 @@ Completed auto-tuning shots use this commit and delivery sequence:
 4. Capture transfers the completed typed shot to a bounded RAM queue.
 5. The storage worker atomically commits one canonical completed-shot artifact
    under `/rll/c`.
-6. Replay state, compact summaries, shot history, and community work are
+6. Replay state, compact summaries, and shot history are
    idempotent projections of that committed artifact.
 7. The user confirms the captured grind and dose, supplies the values actually
    used, or answers that they are unsure. A measured dose does not establish
    that the manual grinder was moved.
-8. The shot is delivered to the local optimizer transport and independently
-   queued for optional community upload.
+8. The shot is delivered to the local optimizer transport.
 9. The comparison prompt is released only after EspressoRL acknowledges that
    the shot was accepted or was already processed.
 
@@ -24,8 +23,8 @@ brew. Controller acknowledgement and retry remain asynchronous; shot delivery
 does not wait on network services.
 
 Capture transfers each completed typed shot into a bounded in-memory queue.
-One low-priority replay worker owns shot encoding, replay persistence, delivery
-and community scans, acknowledgement updates, and local-store status scans.
+One low-priority replay worker owns shot encoding, replay persistence, delivery,
+acknowledgement updates, and local-store status scans.
 Recipe confirmation reads and writes also run on this worker. It returns copied
 recipe values and confirmation result events that the controller loop drains
 before invoking UI callbacks. Restoring or displaying the recipe prompt must
@@ -117,20 +116,16 @@ undeliverable snapshots.
 
 `ShotRecord`, `ShotSample`, `Recommendation`, `TasteGoal`, `DeliveryState`, and
 their lifecycle enums are framework-independent domain models. Core routing
-depends only on typed optimizer, record-store, and community-upload ports. It
-does not include ArduinoJson, MQTT topics, Supabase requests, firmware settings,
-or UI payloads.
+depends only on typed optimizer and record-store ports. It does not include
+ArduinoJson, MQTT topics, firmware settings, or UI payloads.
 
-Serialization is restricted to adapter boundaries. MQTT, Supabase, WebUI, and
-mutable replay state use JSON. Canonical completed-shot persistence uses
-MessagePack. Capture builds one typed sample vector and passes a non-owning
-sample view to the record-store port; the queue takes an owned PSRAM copy before
-the capture buffer can be reused.
+Serialization is restricted to adapter boundaries. MQTT, WebUI, and mutable
+replay state use JSON. Canonical completed-shot persistence uses MessagePack.
+Capture builds one typed sample vector and passes a non-owning sample view to
+the record-store port; the queue takes an owned PSRAM copy before the capture
+buffer can be reused.
 
-The community adapter is divided into orchestration, payload validation, atomic
-queue storage, and HTTP transport. Its worker consumes an adapter-owned settings
-snapshot; credential changes are applied on the controller loop. The local
-store similarly separates canonical shot artifacts, mutable delivery replay
+The local store separates canonical shot artifacts, mutable delivery replay
 state, compact summaries, and context snapshots, with all stores sharing the
 same recoverable atomic-file utility.
 
@@ -138,18 +133,9 @@ same recoverable atomic-file utility.
 
 Gaggimate keeps registered plugin entry points in `src/display/plugins`, like
 the rest of the firmware. Reusable auto-tuning adapter codecs and local-store
-helpers live under `src/display/plugins/autotuning`; community-upload helpers
-remain under `src/display/plugins/community` because community upload can run
-without optimization. Pure typed models, routing, and ports remain in
-`src/display/core`, while the protocol-independent atomic-file helper belongs
-in `src/display/util`.
-
-Community upload consent is independent from optimizer participation. With
-community upload enabled and Auto Tuning disabled, the device captures and
-queues anonymized shot records without delivering them to an optimizer,
-attaching a recommendation, or opening dose and preference prompts. The local
-replay is retained until the signed community queue accepts the record, so
-registration and wall-clock synchronization may complete after the shot.
+helpers live under `src/display/plugins/autotuning`. Pure typed models,
+routing, and ports remain in `src/display/core`, while the protocol-independent
+atomic-file helper belongs in `src/display/util`.
 
 ## Recipe Search Space
 
@@ -208,8 +194,7 @@ cannot falsely attribute the shot to a recommendation.
 If no receipt arrives, the device treats it as transient unavailability and
 retries. Delivery state, attempt count, next retry time, and terminal result are
 persisted in the replay envelope, so reboot recovery uses the same shot ID and
-payload. Automatic local retries do not enqueue another community upload.
-Version-1 replay snapshots migrate on first retry; previously dispatched shots
+payload. Version-1 replay snapshots migrate on first retry; previously dispatched shots
 remain prompt-complete so recovery cannot reopen stale comparison feedback.
 
 The Auto Tuning page remains unchanged while delivery is healthy. Pending,
@@ -243,8 +228,7 @@ Grind-by-weight measurements set `dose_observed`. For optimizer-bound shots,
 the WebUI and LVGL UI ask whether the configured dose was followed when no
 measurement exists. A positive answer sets `dose_target_confirmed` without
 pretending that the dose was measured. A negative answer keeps dose masked for
-optimization and upload. Upload-only capture records the configured dose as a
-target without claiming it was measured or confirmed and does not prompt.
+optimization.
 
 ## Local Replay
 
@@ -272,17 +256,8 @@ outbox is bounded to 64 records and 128 KB; when full, a new user decision is
 reported as unpersisted and its prompt remains available instead of pretending
 the lifecycle event was accepted.
 
-When community upload is enabled, a replay also remains protected until the
-community adapter confirms that its endpoint-bound queue accepted the payload.
-Shots captured while device registration is pending are replayed after
-credentials arrive. Changing the upload endpoint deliberately clears records
-bound to the old install identity and surfaces that action in upload status.
-Community queue updates use temporary and backup files and recover interrupted
-renames before endpoint identity checks run at startup.
-
 Deleting local shot history also removes its compact auto-tuning summary and
-replay state, then its canonical local artifact. It does not request remote
-deletion.
+replay state, then its canonical local artifact.
 
 ## Local CPBO Convergence
 

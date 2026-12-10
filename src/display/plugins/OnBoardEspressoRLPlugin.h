@@ -47,7 +47,6 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
     }
     std::uint8_t controlMode() const override { return static_cast<std::uint8_t>(effectiveControlMode()); }
     bool resetActiveSplineDelta() override { return false; }
-    bool reloadCommunityPrior() override;
     bool installNeuralModelOverride(const char *kind, const std::uint8_t *bytes, std::size_t len,
                                     std::string &errorOut) override;
     bool clearNeuralModelOverride(const char *kind, std::string &errorOut) override;

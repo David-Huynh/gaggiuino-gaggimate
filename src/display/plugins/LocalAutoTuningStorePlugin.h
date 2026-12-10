@@ -62,7 +62,6 @@ class LocalAutoTuningStorePlugin : public Plugin,
     void refreshCachedStatus();
     void refreshDeliveryStatus();
     void recoverPendingDoseConfirmation();
-    void dispatchPendingCommunityUploads();
     void processDueDelivery();
     bool prepareShotComplete(const String &shotId, JsonDocument &envelope);
     void drainStoredShots();
@@ -90,7 +89,6 @@ class LocalAutoTuningStorePlugin : public Plugin,
         Dispatch,
         DeliveryAcknowledgement,
         DeliverySweep,
-        CommunitySweep,
         DoseConfirmationRecovery,
         DoseConfirmation,
         RecipeStateRemembered,
@@ -111,8 +109,8 @@ class LocalAutoTuningStorePlugin : public Plugin,
         std::int64_t timestamp = 0;
         std::uint32_t recordRevision = 0;
         std::uint32_t promptRevision = 0;
-        std::optional<AutoTuning::RecipeConfirmation> recipeConfirmation;
-        std::optional<AutoTuning::PreferenceRequest> preferenceRequest;
+        std::unique_ptr<AutoTuning::RecipeConfirmation> recipeConfirmation;
+        std::unique_ptr<AutoTuning::PreferenceRequest> preferenceRequest;
         bool reprocess = false;
         bool automaticRetry = false;
         std::unique_ptr<QueuedShot> queuedShot;
@@ -132,7 +130,8 @@ class LocalAutoTuningStorePlugin : public Plugin,
         std::uint32_t revision = 0;
         bool claimed = false;
     };
-    bool enqueueWork(WorkItem work);
+    bool enqueueWork(WorkItem &&work);
+    [[gnu::noinline]] void enqueueRecipeStateRemembered(String shotId);
     bool processOneWorkItem();
     static void workerTask(void *arg);
 
@@ -179,7 +178,6 @@ class LocalAutoTuningStorePlugin : public Plugin,
     unsigned long lastDeliverySweepMs = 0;
     std::atomic_bool pendingDoseRecoveryChecked{false};
     std::atomic_bool deliveryWorkPending{true};
-    std::atomic_bool communityWorkPending{true};
     std::atomic<std::int64_t> nextDeliveryCheckAt{0};
     int deliveryPendingCount = 0;
     int deliveryRetryCount = 0;

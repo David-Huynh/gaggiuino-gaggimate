@@ -79,7 +79,6 @@ class DefaultUI {
     void setAutoTuningTasteLearning(bool enabled);
     void clearAutoTuningTasteHistory();
     void setAutoTuningShadowLogging(bool enabled);
-    void setAutoTuningCommunityUpload(bool enabled);
     void setAutoTuningDoseTarget(float doseG);
     void showRecipeDomainSettings();
     void closeRecipeDomainSettings();
@@ -291,7 +290,6 @@ class DefaultUI {
     bool rlOffBoardLiveAssistReady = false;
     bool rlCpboConverged = false;
     int rlActorHistoryPairs = 0;
-    lv_obj_t *autoTuningCommunitySwitch = nullptr;
     lv_obj_t *autoTuningDoseTarget = nullptr;
     lv_obj_t *autoTuningTasteGoalButton = nullptr;
     lv_obj_t *autoTuningTasteGoalButtonLabel = nullptr;

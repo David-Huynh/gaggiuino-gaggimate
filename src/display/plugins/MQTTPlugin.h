@@ -111,7 +111,6 @@ class MQTTPlugin : public Plugin, public AutoTuning::OptimizerTransportPort {
     bool isAutoTuningEnabled() const;
     bool isAutoTuningParticipating() const;
     bool isTasteLearningParticipating() const;
-    bool offBoardCommunityUploadActive() const;
     bool restoreBestAuthorized(const AutoTuning::Recommendation &recommendation) const;
     void requestRestoreBest(Event &event);
     void rememberConfirmedRecipe(Event &event);
@@ -204,12 +203,6 @@ class MQTTPlugin : public Plugin, public AutoTuning::OptimizerTransportPort {
     int latestStatusCPBOTrustRegionFailureCount = 0;
     String latestStatusCPBOLastTransitionAction;
     int latestStatusLocalShotCount = 0;
-    int latestStatusUploadQueueCount = 0;
-    int latestStatusUploadQueueRejectedCount = 0;
-    String latestStatusUploadQueueLastRejectedId;
-    String latestStatusUploadQueueLastRejectedRecordId;
-    String latestStatusUploadQueueLastRejectedError;
-    bool latestStatusCommunityUploadEnabled = false;
     String latestStatusRuntimeHealthStatus;
     String latestStatusRuntimeHealthSummary;
     String latestStatusRuntimeHealthWarningsJson = "[]";
@@ -217,12 +210,6 @@ class MQTTPlugin : public Plugin, public AutoTuning::OptimizerTransportPort {
     String latestStatusAutoTuningDiagnosticStepsJson = "[]";
     String latestStatusRuntimeHealthStorageBackend;
     bool latestStatusRuntimeHealthStorageAvailable = false;
-    bool latestStatusRuntimeHealthUploadConfigured = false;
-    bool latestStatusRuntimeHealthCommunityUploadRequested = false;
-    int latestStatusRuntimeHealthPendingUploadCount = 0;
-    int latestStatusRuntimeHealthFailedUploadCount = 0;
-    int latestStatusRuntimeHealthRejectedUploadCount = 0;
-    String latestStatusGrinderCatalogSearchUrl;
     String latestStatusRecentShotsJson = "[]";
     bool latestStatusLiveAssistReady = false;
     bool latestStatusLiveAssistModelsLoaded = false;

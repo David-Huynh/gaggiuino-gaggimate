@@ -42,7 +42,7 @@ def main():
             "recoverPendingDoseConfirmation": 512, "recoverCommittedArtifacts": 512,
             "persistShot": 512, "correctShot": 1024, "dispatchStoredShot": 1024,
             "prepareShotReprocess": 1280, "prepareShotComplete": 1280,
-            "processShotDeliveryAck": 1024, "dispatchPendingCommunityUploads": 512,
+            "processShotDeliveryAck": 1024,
         },
         "ShotHistoryPlugin": {"ensureProjection": 1024},
     }
@@ -65,15 +65,6 @@ def main():
         raise SystemExit(f"Combined recovery/projection frames exceed 1536 bytes: {recovery_frames}")
     print(f"PASS combined recovery/projection frames: {recovery_frames} bytes (budget 1536)")
 
-    # CommunityUploadQueue runs on the transient 8 KB CloudSync task; keep the 4 KB flash chunk off the stack.
-    queue_obj = ROOT / f".pio/build/{args.environment}/src/display/plugins/community/CommunityUploadQueue.cpp.o"
-    if queue_obj.exists():
-        q_out = subprocess.check_output([str(objdump), "-d", "-C", str(queue_obj)], text=True)
-        q_sz = frame_size(q_out, "CommunityUploadQueue::readItemUnlocked")
-        if q_sz > 512:
-            raise SystemExit(f"CommunityUploadQueue::readItemUnlocked: {q_sz} bytes exceeds 512-byte frame budget")
-        print(f"PASS CommunityUploadQueue::readItemUnlocked: {q_sz} bytes (budget 512)")
-
     # On-board EspressoRL live 4 Hz MPC runs on Arduino loopTask (8 KB stack) and between-shot CPBO
     # runs on the 10 KB Core-1 worker. Enforce tight per-frame and combined live-brew stack ceilings.
     build_root = ROOT / f".pio/build/{args.environment}"
@@ -83,8 +74,6 @@ def main():
         onboard_checks = [
             (build_root / "src/display/plugins/OnBoardEspressoRLPlugin.cpp.o",
              "OnBoardEspressoRLPlugin::onLiveShotSample", 768),
-            (build_root / "src/display/plugins/OnBoardEspressoRLPlugin.cpp.o",
-             "OnBoardEspressoRLPlugin::loadCommunityPrior", 512),
             (core_dir / "CemGpMpc.cpp.o",
              "EspressoRL::CemGpMpcController::computeCommand", 768),
             (core_dir / "HydraulicWorldModel.cpp.o",
@@ -105,22 +94,12 @@ def main():
              "EspressoRL::ed25519DerivePublicKey", 512),
             (core_dir / "Ed25519Verify.cpp.o",
              "EspressoRL::ed25519Sign", 512),
-            (core_dir / "CommunityUploadCrypto.cpp.o",
-             "EspressoRL::solveRegistrationPow", 1024),
             (core_dir / "OnBoardCpboPipeline.cpp.o",
              "EspressoRL::extractHydraulicShotResiduals", 512),
             (core_dir / "OnBoardCpboPipeline.cpp.o",
              "EspressoRL::runOnBoardCpboStep", 1024),
             (core_dir / "OnBoardCpboPipeline.cpp.o",
              "EspressoRL::proposeInitialCpboExploration", 512),
-            (build_root / "src/display/plugins/community/SupabaseDirectClient.cpp.o",
-             "SupabaseDirectClient::registerInstall", 1024),
-            (build_root / "src/display/plugins/community/SupabaseDirectClient.cpp.o",
-             "SupabaseDirectClient::uploadRecord", 1024),
-            (build_root / "src/display/plugins/community/SupabaseDirectClient.cpp.o",
-             "SupabaseDirectClient::fetchCommunityPrior", 1024),
-            (build_root / "src/display/plugins/CommunityUploadPlugin.cpp.o",
-             "CommunityUploadPlugin::runDirectSyncPass", 1024),
         ]
         onboard_frames = {}
         out_cache = {}

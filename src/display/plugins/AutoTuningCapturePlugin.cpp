@@ -264,7 +264,6 @@ void AutoTuningCapturePlugin::setup(Controller *ctrl, PluginManager *pm) {
                 AutoTuning::Router(controller->getSettings().getRLOptimizerConfiguration(),
                                    controller->getOptimizerTransport())
                     .optimizationActive();
-            shotCommunityUploadRequired = controller->getSettings().isRLCommunityUploadEnabled();
             if (shotCpboOptimizationActive && hasRecommendation) {
                 shotHasRecommendation = true;
                 shotRecommendation = latestRecommendation;
@@ -361,7 +360,6 @@ void AutoTuningCapturePlugin::resetShotCapture() {
     shotMeasuredDoseG = 0.0f;
     shotOptimizerDeliveryRequired = false;
     shotCpboOptimizationActive = false;
-    shotCommunityUploadRequired = false;
     shotHasRecommendation = false;
     shotRecommendation = AutoTuning::RecommendationReference{};
     shotHistory = AutoTuning::ShotHistoryMetadata{};
@@ -672,10 +670,6 @@ void AutoTuningCapturePlugin::publishShotProfile() {
     shot.machineId = machineId().c_str();
     shot.timestamp = shotStartedAt;
     shot.localOptimizationEnabled = shotCpboOptimizationActive;
-    // Enabling mid-shot cannot opt an earlier sample stream in, while disabling
-    // remains an immediate consent veto before anything is queued.
-    shot.communityUploadEnabled =
-        shotCommunityUploadRequired && controller && controller->getSettings().isRLCommunityUploadEnabled();
     shot.weightSource = weightSourceName();
     shot.flowSource = flowSourceName();
     shot.pumpFlowInterpretation = "available pump flow at current pressure scaled by pump duty";
@@ -740,8 +734,7 @@ void AutoTuningCapturePlugin::publishShotProfile() {
     completion.doseTargetG = configuredDoseG;
     AutoTuning::ShotCaptureDisposition disposition;
     disposition.doseConfirmationRequired = doseConfirmationRequired;
-    disposition.optimizerDeliveryRequired = localDeliveryRequired || shot.communityUploadEnabled;
-    disposition.communityUploadRequired = false; // Container owns cloud delivery.
+    disposition.optimizerDeliveryRequired = localDeliveryRequired;
 
     if (!pluginManager) {
         return;

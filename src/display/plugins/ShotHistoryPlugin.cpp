@@ -1091,8 +1091,8 @@ void ShotHistoryPlugin::handleRequest(JsonDocument &request, JsonDocument &respo
         loadNotes(id, existingNotes);
         const String rlShotId = existingNotes["rlShotId"].as<String>();
         const String rlRecommendationId = existingNotes["rlRecommendationId"].as<String>();
-        // Auto-tuning and community stores acquire their own mutex before the
-        // flash lease. Do not hold the flash lease while entering either store.
+        // Auto-tuning store acquires its own mutex before the flash lease.
+        // Do not hold the flash lease while entering it.
         flashLease.reset();
 
         JsonDocument notes(&psramAllocator); // variant->const JsonDocument& is ambiguous on clang
@@ -1147,10 +1147,6 @@ void ShotHistoryPlugin::handleRequest(JsonDocument &request, JsonDocument &respo
                         correctionEvent.setPayload(correction);
                         pluginManager->trigger(correctionEvent);
                         response["optimizer_persisted"] = correctionEvent.getInt("optimizer_persisted") == 1;
-
-                        // The container rebuilds its cloud record from this correction.
-                        response["community_replacement_queued"] = correctionEvent.getInt("optimizer_persisted") == 1;
-
                     }
                 }
             }

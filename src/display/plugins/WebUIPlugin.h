@@ -227,17 +227,6 @@ class WebUIPlugin : public Plugin {
     int rlLocalDeliveryRetryCount = 0;
     int rlLocalDeliveryRejectedCount = 0;
     String rlLocalDeliveryLastError = "";
-    bool communityUploadRequested = false;
-    bool communityUploadEffective = false;
-    bool communityUploadConfigured = false;
-    String communityUploadStatus = "off";
-    String communityUploadSummary = "Community upload disabled";
-    String communityUploadStorageBackend = "";
-    bool communityUploadStorageAvailable = false;
-    int communityUploadPendingCount = 0;
-    int communityUploadRetryCount = 0;
-    int communityUploadRejectedCount = 0;
-    String rlGrinderCatalogSearchUrl = "";
     String rlRecentShotsJson = "[]";
 
     // Pending RL prompts (serialized evt payloads). WebUIPlugin is the source of

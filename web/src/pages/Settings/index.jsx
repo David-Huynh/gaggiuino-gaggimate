@@ -26,10 +26,6 @@ import {
   mergeAutoTuningRuntimeStatus,
   selectAutoTuningProvider,
 } from '../../utils/autoTuningSettings.js';
-import {
-  mergeCommunityUploadRuntimeStatus,
-  recordCommunityUploadConsent,
-} from '../../utils/communityUploadSettings.js';
 import { getStoredTheme, handleThemeChange } from '../../utils/themeManager.js';
 
 import PageLayout from '../../components/PageLayout.jsx';
@@ -93,7 +89,6 @@ const READ_ONLY_KEYS = [
   'machineProfileCapabilities',
   'machineHardwareConfiguration',
   'machineProfileSupportedFields',
-  'rlUploadDefaultBaseUrl',
 ];
 
 // Form-only fields that never come back from GET /api/settings.
@@ -231,7 +226,6 @@ function buildSubmitFormData(formData, autowakeupSchedules, restart, importedKey
   }
 
   formDataToSubmit.set('autowakeupSchedules', serializeAutoWakeupSchedules(autowakeupSchedules));
-  formDataToSubmit.set('rlCommunityUploadPrompted', formData.rlCommunityUploadPrompted ? '1' : '0');
 
   if (!formData.standbyDisplayEnabled) {
     formDataToSubmit.set('standbyBrightness', '0');
@@ -259,7 +253,6 @@ export function Settings() {
   const [currentTheme, setCurrentTheme] = useState('light');
   const [showWifiPassword, setShowWifiPassword] = useState(false);
   const [showApPassword, setShowApPassword] = useState(false);
-  const [communityUploadPromptOpen, setCommunityUploadPromptOpen] = useState(false);
   const [autowakeupSchedules, setAutoWakeupSchedules] = useState([
     { time: '07:00', days: [true, true, true, true, true, true, true] },
   ]);
@@ -323,12 +316,8 @@ export function Settings() {
     const autoTuningListener = apiService.on('evt:rl:status', message => {
       setFormData(current => mergeAutoTuningRuntimeStatus(current, message));
     });
-    const communityUploadListener = apiService.on('evt:community-upload:status', message => {
-      setFormData(current => mergeCommunityUploadRuntimeStatus(current, message));
-    });
     return () => {
       apiService.off('evt:rl:status', autoTuningListener);
-      apiService.off('evt:community-upload:status', communityUploadListener);
     };
   }, [apiService]);
 
@@ -347,17 +336,6 @@ export function Settings() {
       }
       if (key === 'rlProviderMode') {
         setFormData(current => selectAutoTuningProvider(current, value));
-        return;
-      }
-      if (key === 'rlCommunityUploadEnabled') {
-        const enabled = !formData.rlCommunityUploadEnabled;
-        if (enabled && !formData.rlCommunityUploadPrompted) {
-          setCommunityUploadPromptOpen(true);
-          return;
-        }
-        setFormData(current =>
-          recordCommunityUploadConsent(current, enabled),
-        );
         return;
       }
       if (CHECKBOX_KEYS.includes(key)) {
@@ -742,46 +720,6 @@ export function Settings() {
       )}
       {tab === 'bluetooth' && (isLoading ? <BluetoothTabSkeleton /> : <LazyBluetoothTab />)}
       {tab === 'system' && (isLoading ? <SystemTabSkeleton /> : <LazySystemTab />)}
-      {communityUploadPromptOpen && (
-        <div className='fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4'>
-          <div
-            className='bg-base-100 border-base-300 w-full max-w-md rounded-md border p-4 shadow-xl'
-            role='dialog'
-            aria-modal='true'
-            aria-labelledby='community-upload-title'
-          >
-            <h3 id='community-upload-title' className='text-lg font-semibold'>
-              Enable anonymous community upload?
-            </h3>
-            <p className='text-base-content/70 mt-2 text-sm'>
-              Share anonymized shot records for community research. Community upload works whether
-              Auto Tuning is enabled or disabled, and you can turn it off later in Settings.
-            </p>
-            <div className='mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2'>
-              <button
-                type='button'
-                className='btn btn-primary'
-                onClick={() => {
-                  setFormData(current => recordCommunityUploadConsent(current, true));
-                  setCommunityUploadPromptOpen(false);
-                }}
-              >
-                Enable Upload
-              </button>
-              <button
-                type='button'
-                className='btn btn-outline'
-                onClick={() => {
-                  setFormData(current => recordCommunityUploadConsent(current, false));
-                  setCommunityUploadPromptOpen(false);
-                }}
-              >
-                Not Now
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </PageLayout>
   );
 }
