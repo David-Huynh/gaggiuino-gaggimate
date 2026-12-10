@@ -486,8 +486,10 @@ static String grinderCalibrationMode(JsonObject context) {
 }
 
 static void applyRLGrinderCalibration(JsonObject context, JsonDocument &request) {
-    const bool hasMicronsRequest = isRLNumber(request["microns_per_step"]);
-    if (hasMicronsRequest) {
+    if (request["microns_per_step"].isNull() ||
+        (request["microns_per_step"].is<String>() && request["microns_per_step"].as<String>().isEmpty())) {
+        context.remove("microns_per_step");
+    } else if (isRLNumber(request["microns_per_step"])) {
         context["microns_per_step"] = boundedRLFloat(request["microns_per_step"], 10.0f, 0.1f, 100.0f);
     }
     if (request["step_direction"].is<String>() || context["step_direction"].as<String>().isEmpty()) {

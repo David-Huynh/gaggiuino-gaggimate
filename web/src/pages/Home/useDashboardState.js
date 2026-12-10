@@ -164,7 +164,8 @@ export function useDashboardState() {
       target,
     });
   const hasOnBoardAutoTuning =
-    settings?.rlProviderMode === 'on_board' && settings?.rlProviderStatus === 'ready';
+    (settings?.rlProviderMode === 'on_board' && settings?.rlProviderStatus === 'ready') ||
+    (settings?.rlProviderMode === 'off_board' && !!settings?.rlOffBoardLiveAssistReady);
   const hasBeanContext = !!settings?.rlBeanContextId;
   const autoTuningMode = resolveAutoTuningMode({
     dialInEnabled,

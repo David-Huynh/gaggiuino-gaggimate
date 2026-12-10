@@ -337,6 +337,8 @@ function grinderPayload(form, { includeName = false, create = false } = {}) {
   const micronsPerStep = optionalNumber(form.micronsPerStep);
   if (micronsPerStep !== undefined) {
     payload.microns_per_step = micronsPerStep;
+  } else if (!create) {
+    payload.microns_per_step = null;
   }
   const currentAbsoluteStep = optionalNumber(form.currentAbsoluteStep);
   if (currentAbsoluteStep !== undefined) {
@@ -674,7 +676,7 @@ function GrinderFields({ form, setField, suggestions = [], searching = false, ap
             className='input input-bordered w-full'
             value={form.micronsPerStep}
             onInput={event => setField('micronsPerStep', event.currentTarget.value)}
-            placeholder='Optional'
+            placeholder='Optional — leave blank to auto-calibrate'
           />
         </label>
         <label className='form-control'>

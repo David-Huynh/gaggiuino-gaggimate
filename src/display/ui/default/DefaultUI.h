@@ -73,12 +73,12 @@ class DefaultUI {
     void setAutoTuningEnabled(bool enabled);
     void setAutoTuningProviderFromIndex(uint16_t index);
     void setAutoTuningLocalOptimization(bool enabled);
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     void setAutoTuningLiveAssist(bool enabled);
     void confirmLiveAssistEnable();
     void finishLiveAssistConfirmation(bool confirmed);
+    void setAutoTuningTasteLearning(bool enabled);
+    void clearAutoTuningTasteHistory();
     void setAutoTuningShadowLogging(bool enabled);
-#endif
     void setAutoTuningCommunityUpload(bool enabled);
     void setAutoTuningDoseTarget(float doseG);
     void showRecipeDomainSettings();
@@ -283,12 +283,14 @@ class DefaultUI {
     lv_obj_t *autoTuningEnabledSwitch = nullptr;
     lv_obj_t *autoTuningProviderDropdown = nullptr;
     lv_obj_t *autoTuningLocalSwitch = nullptr;
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     lv_obj_t *autoTuningLiveAssistSwitch = nullptr;
     lv_obj_t *autoTuningLiveAssistConfirmation = nullptr;
+    lv_obj_t *autoTuningTasteLearningSwitch = nullptr;
     lv_obj_t *recipeDomainShadowLogSwitch = nullptr;
+    lv_obj_t *recipeDomainClearTasteButton = nullptr;
     bool rlOffBoardLiveAssistReady = false;
-#endif
+    bool rlCpboConverged = false;
+    int rlActorHistoryPairs = 0;
     lv_obj_t *autoTuningCommunitySwitch = nullptr;
     lv_obj_t *autoTuningDoseTarget = nullptr;
     lv_obj_t *autoTuningTasteGoalButton = nullptr;

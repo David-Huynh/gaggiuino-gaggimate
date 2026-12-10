@@ -329,17 +329,25 @@ static void autoTuningLocalChanged(lv_event_t *event) {
     ui->setAutoTuningLocalOptimization(lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED));
 }
 
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
 static void autoTuningLiveAssistChanged(lv_event_t *event) {
     auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
     ui->setAutoTuningLiveAssist(lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED));
+}
+
+static void autoTuningTasteLearningChanged(lv_event_t *event) {
+    auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
+    ui->setAutoTuningTasteLearning(lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED));
 }
 
 static void recipeDomainShadowLogChanged(lv_event_t *event) {
     auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
     ui->setAutoTuningShadowLogging(lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED));
 }
-#endif
+
+static void recipeDomainClearTasteClicked(lv_event_t *event) {
+    auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
+    ui->clearAutoTuningTasteHistory();
+}
 
 static void autoTuningCommunityChanged(lv_event_t *event) {
     auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
@@ -448,17 +456,18 @@ void DefaultUI::init() {
     pluginManager->on("controller:grind:start", triggerRender);
     pluginManager->on("controller:process:end", triggerRender);
     pluginManager->on("controller:process:start", triggerRender);
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     pluginManager->on("rl:status:received", [this](Event const &event) {
         if (event.getInt("onboard_present") > 0) {
             rlOffBoardLiveAssistReady = false;
+            rlActorHistoryPairs = std::max(0, event.getInt("onboard_actor_history_pairs"));
         } else {
             rlOffBoardLiveAssistReady =
                 event.getInt("addon_online") > 0 && event.getInt("offboard_live_assist_ready") > 0;
+            rlActorHistoryPairs = std::max(0, event.getInt("offboard_actor_history_pairs"));
         }
+        rlCpboConverged = event.getInt("cpbo_locally_converged") > 0;
         rerender = true;
     });
-#endif
     pluginManager->on("boiler:steamHeater:activate", triggerRender);
     pluginManager->on("boiler:steamHeater:deactivate", triggerRender);
     pluginManager->on("controller:mode:change", [this](Event const &event) {
@@ -918,14 +927,19 @@ void DefaultUI::showAutoTuningSettings() {
     lv_obj_add_event_cb(autoTuningLocalSwitch, autoTuningLocalChanged, LV_EVENT_VALUE_CHANGED, this);
     y += 50;
 
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     createAutoTuningLabel(body, "Live Assist", 4, y + 9, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
     autoTuningLiveAssistSwitch = lv_switch_create(body);
     lv_obj_set_pos(autoTuningLiveAssistSwitch, bodyWidth - 66, y);
     lv_obj_set_size(autoTuningLiveAssistSwitch, 58, 32);
     lv_obj_add_event_cb(autoTuningLiveAssistSwitch, autoTuningLiveAssistChanged, LV_EVENT_VALUE_CHANGED, this);
     y += 50;
-#endif
+
+    createAutoTuningLabel(body, "Learn taste", 4, y + 9, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
+    autoTuningTasteLearningSwitch = lv_switch_create(body);
+    lv_obj_set_pos(autoTuningTasteLearningSwitch, bodyWidth - 66, y);
+    lv_obj_set_size(autoTuningTasteLearningSwitch, 58, 32);
+    lv_obj_add_event_cb(autoTuningTasteLearningSwitch, autoTuningTasteLearningChanged, LV_EVENT_VALUE_CHANGED, this);
+    y += 50;
 
     createAutoTuningLabel(body, "Community upload", 4, y + 9, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
     autoTuningCommunitySwitch = lv_switch_create(body);
@@ -1060,11 +1074,10 @@ void DefaultUI::resumeOptimization() {
 void DefaultUI::closeAutoTuningSettings() {
     if (autoTuningStopConfirmation) lv_obj_del(autoTuningStopConfirmation);
     autoTuningStopConfirmation = nullptr;
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     if (autoTuningLiveAssistConfirmation) lv_obj_del(autoTuningLiveAssistConfirmation);
     autoTuningLiveAssistConfirmation = nullptr;
     autoTuningLiveAssistSwitch = nullptr;
-#endif
+    autoTuningTasteLearningSwitch = nullptr;
     autoTuningStopButton = nullptr;
     autoTuningControlError = "";
     closeTasteGoalSettings();
@@ -1150,16 +1163,19 @@ void DefaultUI::setAutoTuningLocalOptimization(const bool enabled) {
     markDirty();
 }
 
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
 void DefaultUI::setAutoTuningLiveAssist(const bool enabled) {
     if (controller == nullptr) {
         return;
     }
     const Settings &settings = controller->getSettings();
     const AutoTuning::Router router(settings.getRLOptimizerConfiguration(), controller->getOptimizerTransport());
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     AutoTuning::OnBoardOptimizerPort *onBoard =
         router.useOnBoardOptimizer() ? controller->getOnBoardOptimizer() : nullptr;
     const bool onBoardReady = onBoard != nullptr && onBoard->ready();
+#else
+    const bool onBoardReady = false;
+#endif
     const bool offBoardReady = router.routeOffBoardTransport() && rlOffBoardLiveAssistReady;
     const bool liveAssistReady = onBoardReady || offBoardReady;
     if (enabled && !liveAssistReady) {
@@ -1178,9 +1194,11 @@ void DefaultUI::setAutoTuningLiveAssist(const bool enabled) {
     }
     autoTuningControlError = "";
     controller->getSettings().setRLOnBoardShadowOnly(true);
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     if (onBoardReady) {
         onBoard->setShadowModeOnly(true);
     }
+#endif
     controller->getSettings().save(true);
     if (pluginManager) {
         pluginManager->trigger("rl:settings:changed");
@@ -1238,18 +1256,24 @@ void DefaultUI::finishLiveAssistConfirmation(const bool confirmed) {
     if (confirmed && controller != nullptr) {
         const Settings &settings = controller->getSettings();
         const AutoTuning::Router router(settings.getRLOptimizerConfiguration(), controller->getOptimizerTransport());
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
         AutoTuning::OnBoardOptimizerPort *onBoard =
             router.useOnBoardOptimizer() ? controller->getOnBoardOptimizer() : nullptr;
         const bool onBoardReady = onBoard != nullptr && onBoard->ready();
+#else
+        const bool onBoardReady = false;
+#endif
         const bool offBoardReady = router.routeOffBoardTransport() && rlOffBoardLiveAssistReady;
         if (controller->isActive()) {
             autoTuningControlError = "Stop brewing before enabling Live Assist";
         } else if (onBoardReady || offBoardReady) {
             autoTuningControlError = "";
             controller->getSettings().setRLOnBoardShadowOnly(false);
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
             if (onBoardReady) {
                 onBoard->setShadowModeOnly(false);
             }
+#endif
             controller->getSettings().save(true);
             if (pluginManager) {
                 pluginManager->trigger("rl:settings:changed");
@@ -1261,14 +1285,66 @@ void DefaultUI::finishLiveAssistConfirmation(const bool confirmed) {
     markDirty();
 }
 
+void DefaultUI::setAutoTuningTasteLearning(const bool enabled) {
+    if (controller == nullptr) {
+        return;
+    }
+    if (controller->isActive()) {
+        autoTuningControlError = "Stop brewing before changing Learn taste";
+        updateAutoTuningSettingsModal();
+        return;
+    }
+    auto &settings = controller->getSettings();
+    const bool dialInOn = settings.isRLLocalOptimizationEnabled() && !settings.isRLOptimizationPaused();
+    const bool liveAssistOn = !settings.isRLOnBoardShadowOnly();
+    const bool hasBean = !settings.getRLBeanContextId().isEmpty();
+    if (enabled && (!liveAssistOn || dialInOn || !hasBean)) {
+        updateAutoTuningSettingsModal();
+        return;
+    }
+    autoTuningControlError = "";
+    settings.setRLOnBoardTasteLearning(enabled);
+    settings.save(true);
+    if (pluginManager) {
+        pluginManager->trigger("rl:settings:changed");
+        pluginManager->trigger("rl:restore:state");
+    }
+    updateAutoTuningSettingsModal();
+    markDirty();
+}
+
+void DefaultUI::clearAutoTuningTasteHistory() {
+    if (controller == nullptr) {
+        return;
+    }
+    if (controller->isActive()) {
+        if (recipeDomainStatusLabel != nullptr) {
+            lv_label_set_text(recipeDomainStatusLabel, "Stop brewing first");
+        }
+        return;
+    }
+    rlActorHistoryPairs = 0;
+    if (pluginManager != nullptr) {
+        pluginManager->trigger("rl:onboard:clear-taste-history");
+        pluginManager->trigger("rl:settings:changed");
+    }
+    if (recipeDomainStatusLabel != nullptr) {
+        lv_label_set_text(recipeDomainStatusLabel, "Taste history cleared");
+    }
+    updateAutoTuningSettingsModal();
+    markDirty();
+}
+
 void DefaultUI::setAutoTuningShadowLogging(const bool enabled) {
     if (controller == nullptr) {
         return;
     }
     controller->getSettings().setRLOnBoardShadowLogging(enabled);
+#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     if (AutoTuning::OnBoardOptimizerPort *onBoard = controller->getOnBoardOptimizer()) {
         onBoard->setShadowLoggingEnabled(enabled);
     }
+#endif
     controller->getSettings().save(true);
     if (pluginManager) {
         pluginManager->trigger("rl:settings:changed");
@@ -1277,7 +1353,6 @@ void DefaultUI::setAutoTuningShadowLogging(const bool enabled) {
     updateAutoTuningSettingsModal();
     markDirty();
 }
-#endif
 
 void DefaultUI::setAutoTuningCommunityUpload(const bool enabled) {
     Settings &settings = controller->getSettings();
@@ -1372,14 +1447,29 @@ void DefaultUI::showRecipeDomainSettings() {
     recipeDomainOutputMax =
         createRecipeDomainSpinbox(body, "Output max (g)", 196, bodyWidth, domain.targetOutputMaxG,
                                   AutoTuning::RECIPE_DOMAIN_OUTPUT_MIN_G, AutoTuning::RECIPE_DOMAIN_OUTPUT_MAX_G);
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     createAutoTuningLabel(body, "Shadow logging", 4, 255, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
     recipeDomainShadowLogSwitch = lv_switch_create(body);
     lv_obj_set_pos(recipeDomainShadowLogSwitch, bodyWidth - 66, 246);
     lv_obj_set_size(recipeDomainShadowLogSwitch, 58, 32);
     setAutoTuningSwitchState(recipeDomainShadowLogSwitch, controller->getSettings().isRLOnBoardShadowLogging(), true);
     lv_obj_add_event_cb(recipeDomainShadowLogSwitch, recipeDomainShadowLogChanged, LV_EVENT_VALUE_CHANGED, this);
-#endif
+
+    recipeDomainClearTasteButton = lv_btn_create(body);
+    lv_obj_set_pos(recipeDomainClearTasteButton, 4, 294);
+    lv_obj_set_size(recipeDomainClearTasteButton, bodyWidth - 12, 42);
+    lv_obj_set_style_radius(recipeDomainClearTasteButton, 8, 0);
+    lv_obj_set_style_bg_color(recipeDomainClearTasteButton, themeColor(0), 0);
+    lv_obj_add_event_cb(recipeDomainClearTasteButton, recipeDomainClearTasteClicked, LV_EVENT_CLICKED, this);
+    lv_obj_t *clearTasteLabel = lv_label_create(recipeDomainClearTasteButton);
+    const String clearText =
+        rlActorHistoryPairs > 0 ? (String("Clear taste history (") + String(rlActorHistoryPairs) + ")")
+                                : String("Clear taste history");
+    lv_label_set_text(clearTasteLabel, clearText.c_str());
+    lv_obj_set_style_text_color(clearTasteLabel, themeColor(1), 0);
+    lv_obj_center(clearTasteLabel);
+    if (rlActorHistoryPairs <= 0 || controller->isActive()) {
+        lv_obj_add_state(recipeDomainClearTasteButton, LV_STATE_DISABLED);
+    }
 
     recipeDomainStatusLabel =
         createAutoTuningLabel(card, "", 20, cardHeight - 78, cardWidth - 190, &lv_font_montserrat_14, themeColor(3));
@@ -1406,9 +1496,8 @@ void DefaultUI::closeRecipeDomainSettings() {
     recipeDomainOutputMin = nullptr;
     recipeDomainOutputMax = nullptr;
     recipeDomainStatusLabel = nullptr;
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     recipeDomainShadowLogSwitch = nullptr;
-#endif
+    recipeDomainClearTasteButton = nullptr;
 }
 
 void DefaultUI::saveRecipeDomainSettings() {
@@ -1690,19 +1779,32 @@ void DefaultUI::updateAutoTuningSettingsModal() {
     }
 
     const bool dialInOn = settings.isRLLocalOptimizationEnabled() && !settings.isRLOptimizationPaused();
-    const bool canEnableDialIn = providerEnabled && (!settings.getRLBeanContextId().isEmpty() || dialInOn);
+    const bool hasBean = !settings.getRLBeanContextId().isEmpty();
+    const bool canEnableDialIn = providerEnabled && (hasBean || dialInOn);
     setAutoTuningSwitchState(autoTuningLocalSwitch, dialInOn, canEnableDialIn);
 #if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
     const bool onBoardReady = router.useOnBoardOptimizer() && controller->getOnBoardOptimizer() != nullptr &&
                               controller->getOnBoardOptimizer()->ready();
+#else
+    const bool onBoardReady = false;
+#endif
     const bool offBoardLiveReady = router.routeOffBoardTransport() && rlOffBoardLiveAssistReady;
     const bool liveAssistReady = onBoardReady || offBoardLiveReady;
     const bool liveAssistOn = liveAssistReady && !settings.isRLOnBoardShadowOnly();
+    const bool tasteLearnOn = liveAssistOn && !dialInOn && hasBean && settings.isRLOnBoardTasteLearning();
+    const bool canToggleTasteLearn = liveAssistOn && !dialInOn && hasBean && !controller->isActive();
     setAutoTuningSwitchState(autoTuningLiveAssistSwitch, liveAssistOn, liveAssistReady && !controller->isActive());
+    setAutoTuningSwitchState(autoTuningTasteLearningSwitch, tasteLearnOn, canToggleTasteLearn);
     if (recipeDomainShadowLogSwitch != nullptr) {
         setAutoTuningSwitchState(recipeDomainShadowLogSwitch, settings.isRLOnBoardShadowLogging(), liveAssistReady);
     }
-#endif
+    if (recipeDomainClearTasteButton != nullptr) {
+        if (rlActorHistoryPairs > 0 && !controller->isActive()) {
+            lv_obj_clear_state(recipeDomainClearTasteButton, LV_STATE_DISABLED);
+        } else {
+            lv_obj_add_state(recipeDomainClearTasteButton, LV_STATE_DISABLED);
+        }
+    }
     setAutoTuningSwitchState(autoTuningCommunitySwitch, settings.isRLCommunityUploadEnabled(), true);
     if (autoTuningTasteGoalButtonLabel != nullptr) {
         const String summary = AutoTuning::activeTasteGoalSummary(settings);
@@ -1720,19 +1822,17 @@ void DefaultUI::updateAutoTuningSettingsModal() {
 
     String status = String(autoTuningProviderLabel(mode)) + " - " + router.providerStatus();
     if (providerEnabled) {
-        status += String("\nDial-In: ") + (dialInOn ? "On" : "Off");
-#if defined(GAGGIMATE_ENABLE_ONBOARD_ESPRESSORL)
+        status += String("\nDial-In: ") + (dialInOn ? "On" : (rlCpboConverged ? "Converged" : "Off"));
         if (liveAssistReady) {
-            status += String(" | Live Assist: ") + (liveAssistOn ? "On" : "Off");
+            status += String(" | Live Assist: ") + (tasteLearnOn ? "Learning" : (liveAssistOn ? "On" : "Off"));
         }
-        if (!dialInOn && settings.getRLBeanContextId().isEmpty()) {
+        if (dialInOn && liveAssistOn) {
+            status += "\nStage 1: Dial-In (Actor steady)";
+        } else if (tasteLearnOn) {
+            status += rlCpboConverged ? "\nStage 2: Learning taste (converged)" : "\nStage 2: Learning taste";
+        } else if (!dialInOn && !hasBean) {
             status += liveAssistOn ? "\nNo Learning (select bean to learn)" : "\nSelect a bean to enable Dial-In";
         }
-#else
-        if (!dialInOn && settings.getRLBeanContextId().isEmpty()) {
-            status += "\nSelect a bean to enable Dial-In";
-        }
-#endif
     }
     lv_label_set_text(autoTuningStatusLabel, status.c_str());
 
