@@ -50,6 +50,8 @@ export function ShotHistory() {
   const apiService = useContext(ApiServiceContext);
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [rebuilding, setRebuilding] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [sortBy, setSortBy] = useState('date'); // date, rating, profile, duration, volume
   const [sortOrder, setSortOrder] = useState('desc'); // asc, desc
@@ -73,24 +75,48 @@ export function ShotHistory() {
     },
     [],
   );
-  const loadHistory = async () => {
+  const loadHistory = useCallback(async () => {
     // Abort any in-flight fetch to prevent request pileup on the ESP32.
     loadHistoryAbortRef.current?.abort();
     const controller = new AbortController();
     loadHistoryAbortRef.current = controller;
 
     try {
-      // Fetch binary index instead of websocket request
-      const response = await fetch('/api/history/index.bin', { signal: controller.signal });
+      // Retry briefly on HTTP 503 ("Storage is busy" during post-shot persistence / auto-tuning writes).
+      let response = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        response = await fetch('/api/history/index.bin', {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (response.status !== 503 || attempt === 3) {
+          break;
+        }
+        await new Promise((resolve, reject) => {
+          const id = setTimeout(resolve, 600);
+          controller.signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(id);
+              reject(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true },
+          );
+        });
+      }
       if (!response.ok) {
         if (response.status === 404) {
-          // Index doesn't exist, show empty list with option to rebuild
           console.log('Shot index not found. You may need to rebuild it if shots exist.');
+          setLoadError('');
           setHistory([]);
           setLoading(false);
           return;
         }
-        throw new Error(`HTTP ${response.status}`);
+        throw new Error(
+          response.status === 503
+            ? 'Device storage is temporarily busy (HTTP 503)'
+            : `HTTP ${response.status}`,
+        );
       }
 
       const arrayBuffer = await response.arrayBuffer();
@@ -115,20 +141,51 @@ export function ShotHistory() {
           return newShot;
         });
       });
+      setLoadError('');
       setLoading(false);
     } catch (error) {
       if (error.name === 'AbortError') return; // Intentional abort, not an error.
       console.error('Failed to load shot history:', error);
-      setHistory([]);
+      setLoadError(error?.message || 'Unable to load shot history from device');
       setLoading(false);
     }
-  };
+  }, []);
   useEffect(() => {
     if (connected.value) {
       loadHistory();
     }
     return () => loadHistoryAbortRef.current?.abort();
-  }, [connected.value]);
+  }, [connected.value, loadHistory]);
+
+  useEffect(() => {
+    if (!apiService) return;
+    const savedId = apiService.on('evt:history-shot-saved', () => {
+      loadHistory();
+    });
+    const rebuildId = apiService.on('evt:history-rebuild-progress', msg => {
+      if (msg?.status === 'completed' || msg?.status === 'error') {
+        setRebuilding(false);
+        loadHistory();
+      }
+    });
+    return () => {
+      apiService.off('evt:history-shot-saved', savedId);
+      apiService.off('evt:history-rebuild-progress', rebuildId);
+    };
+  }, [apiService, loadHistory]);
+
+  const onRebuildIndex = useCallback(async () => {
+    if (!apiService || rebuilding) return;
+    setRebuilding(true);
+    setLoadError('');
+    try {
+      await apiService.request({ tp: 'req:history:rebuild' });
+    } catch (error) {
+      console.error('Failed to start index rebuild:', error);
+      setLoadError(error?.message || 'Could not start index rebuild');
+      setRebuilding(false);
+    }
+  }, [apiService, rebuilding]);
 
   // Filtered and sorted history with pagination; filteredHistory is the full match list the bulk actions use
   const { paginatedHistory, filteredHistory, totalPages, totalFilteredItems } = useMemo(() => {
@@ -504,6 +561,25 @@ export function ShotHistory() {
           </div>
         </div>
       </div>
+
+      {loadError && (
+        <div className='alert alert-warning mb-4 flex flex-wrap items-center justify-between gap-2 text-sm'>
+          <span>{loadError}</span>
+          <div className='flex gap-2'>
+            <button type='button' className='btn btn-xs btn-outline' onClick={loadHistory}>
+              <Trans>Retry</Trans>
+            </button>
+            <button
+              type='button'
+              className='btn btn-xs btn-primary'
+              disabled={rebuilding}
+              onClick={onRebuildIndex}
+            >
+              {rebuilding ? <Trans>Rebuilding...</Trans> : <Trans>Rebuild Index</Trans>}
+            </button>
+          </div>
+        </div>
+      )}
 
       {exporting && (
         <div className='border-base-content/10 bg-base-100 mb-4 rounded-lg border p-4 text-center'>

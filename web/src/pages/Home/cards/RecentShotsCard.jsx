@@ -44,8 +44,13 @@ function formatShotDateTime(timestamp, hour12) {
 
 async function loadRecentShots(recentShotCount) {
   // Same binary format as index.bin, truncated server-side to the newest entries.
-  const resp = await fetch(`/api/history/recent.bin?limit=${recentShotCount}`);
-  if (!resp.ok) return [];
+  let resp = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    resp = await fetch(`/api/history/recent.bin?limit=${recentShotCount}`, { cache: 'no-store' });
+    if (resp.status !== 503 || attempt === 2) break;
+    await new Promise(resolve => setTimeout(resolve, 600));
+  }
+  if (!resp || !resp.ok) return [];
   const buf = await resp.arrayBuffer();
   return indexToShotList(parseBinaryIndex(buf)).slice(0, recentShotCount);
 }

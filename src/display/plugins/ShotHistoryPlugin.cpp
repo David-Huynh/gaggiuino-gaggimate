@@ -151,7 +151,11 @@ void ShotHistoryPlugin::setup(Controller *c, PluginManager *pm) {
     if (recentIndexExists) {
         fs->remove("/h/recent.bin");
     }
-    xTaskCreatePinnedToCore(loopTask, "ShotHistoryPlugin::loop", configMINIMAL_STACK_SIZE * 6, this, 1, &taskHandle, 0);
+    if (xTaskCreatePinnedToCore(loopTask, "ShotHistoryPlugin::loop", configMINIMAL_STACK_SIZE * 6, this, 1, &taskHandle, 0) !=
+        pdPASS) {
+        taskHandle = nullptr;
+        ESP_LOGE("ShotHistoryPlugin", "CRITICAL: Failed to create ShotHistoryPlugin::loop task");
+    }
 }
 
 void ShotHistoryPlugin::loop() {}
@@ -586,7 +590,10 @@ void ShotHistoryPlugin::record() {
             if (!shotLogValid) {
                 ESP_LOGE("ShotHistoryPlugin", "Shot %s log is incomplete; expected %u bytes", currentId.c_str(),
                          static_cast<unsigned>(expectedSize));
-                fs->remove(shotPath);
+                auto lease = StorageCoordinator::instance().acquireFlash();
+                if (fs->exists(shotPath)) {
+                    fs->remove(shotPath);
+                }
             }
             cleanupHistory();
 
@@ -947,10 +954,14 @@ void ShotHistoryPlugin::cleanupHistory() {
 
     sort(slogFiles.begin(), slogFiles.end(), [](const String &a, const String &b) { return a < b; });
 
-    // Remove oldest files one at a time until we have enough free space
+    // Remove oldest files one at a time until we have enough free space, never deleting the just-saved shot.
+    const String protectedShotPath = currentId.isEmpty() ? String("") : ("/h/" + currentId + ".slog");
     size_t removed = 0;
     for (size_t i = 0; i < slogFiles.size() && getFreeSpace() <= MIN_FREE_SPACE_BYTES; i++) {
         String fname = slogFiles[i];
+        if (!protectedShotPath.isEmpty() && (fname == protectedShotPath || fname.endsWith("/" + currentId + ".slog"))) {
+            continue;
+        }
         int start = fname.lastIndexOf('/') + 1;
         int end = fname.lastIndexOf('.');
         String rlShotId;
@@ -963,8 +974,11 @@ void ShotHistoryPlugin::cleanupHistory() {
                 continue;
             }
             markIndexDeleted(shotId);
-            fs->remove(notesPath(shotId));
-            fs->remove(legacyNotesPath(shotId));
+            {
+                auto lease = StorageCoordinator::instance().acquireFlash();
+                fs->remove(notesPath(shotId));
+                fs->remove(legacyNotesPath(shotId));
+            }
         }
         if (!rlShotId.isEmpty()) {
             LocalAutoTuningStore.removeShotData(rlShotId);
@@ -1312,6 +1326,12 @@ bool ShotHistoryPlugin::ensureIndexExists() {
             ESP_LOGW("ShotHistoryPlugin", "Corrupt index file detected (bad magic), recreating");
             fs->remove("/h/index.bin");
         }
+    }
+
+    // Ensure /h exists before creating a fresh index file
+    if (!fs->exists("/h") && !fs->mkdir("/h")) {
+        ESP_LOGE("ShotHistoryPlugin", "Failed to create /h history directory");
+        return false;
     }
 
     // Create new empty index

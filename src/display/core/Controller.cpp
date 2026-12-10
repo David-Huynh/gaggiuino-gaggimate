@@ -1279,7 +1279,7 @@ void Controller::startBrewProcess() {
         startedEvent.id = "controller:brew:start";
         startedEvent.setInt("utility", startedUtility ? 1 : 0);
         if (!startedUtility) {
-            const int historyId = std::max(0, settings.getHistoryIndex());
+            const int historyId = std::max(1, settings.getHistoryIndex());
             startedEvent.setInt("history_id", historyId);
             if (historyId < std::numeric_limits<int>::max()) {
                 settings.setHistoryIndex(historyId + 1);
