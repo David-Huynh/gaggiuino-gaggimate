@@ -390,6 +390,37 @@ float resolveTargetYieldHintG(bool isAdaptiveProfile, float profileVolumetricTar
     return stylePrior.suggestedYieldG(safeDose, safeMin, safeMax);
 }
 
+InitialLiveTargets resolveInitialLiveTargets(bool isAdaptiveProfile, const BrewStylePrior &stylePrior,
+                                             const PolicySafetyConfig &safetyConfig, PumpMode basePumpMode,
+                                             float basePressureTargetBar, float baseFlowTargetMlS) {
+    const BrewStylePrior safePrior = stylePrior.isValid() ? stylePrior : BrewStylePrior::openAdaptive();
+    const PolicySafetyConfig safeCfg = safetyConfig.isValid() ? safetyConfig : PolicySafetyConfig{};
+
+    float pLo = 0.0f, pHi = 0.0f, qLo = 0.0f, qHi = 0.0f;
+    safeCfg.effectivePressureCorridor(&safePrior, pLo, pHi);
+    safeCfg.effectiveFlowCorridor(&safePrior, qLo, qHi);
+
+    InitialLiveTargets out;
+    out.pressureTargetBar = std::clamp(safePrior.minPressureBar + 0.5f, pLo, pHi);
+    out.flowTargetMlS = std::clamp(safePrior.maxFlowMlS * 0.6f, qLo, qHi);
+    out.pumpMode = (safePrior.primaryPumpMode == StylePumpMode::Flow) ? PumpMode::FLOW : PumpMode::PRESSURE;
+
+    if (isAdaptiveProfile) {
+        return out;
+    }
+
+    if (std::isfinite(basePressureTargetBar) && basePressureTargetBar > 0.0f) {
+        out.pressureTargetBar = std::clamp(basePressureTargetBar, pLo, pHi);
+    }
+    if (std::isfinite(baseFlowTargetMlS) && baseFlowTargetMlS > 0.0f) {
+        out.flowTargetMlS = std::clamp(baseFlowTargetMlS, qLo, qHi);
+    }
+    if (basePumpMode == PumpMode::PRESSURE || basePumpMode == PumpMode::FLOW) {
+        out.pumpMode = basePumpMode;
+    }
+    return out;
+}
+
 bool shouldUseActorPreferenceHistory(bool hasMatchingBeanContext, bool cpboDialInActive, bool cpboLocallyConverged,
                                      bool tasteLearningEnabled) {
     if (!hasMatchingBeanContext) {

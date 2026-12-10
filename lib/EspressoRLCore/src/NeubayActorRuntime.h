@@ -138,6 +138,24 @@ struct NeubayActorWorkspace {
 float resolveTargetYieldHintG(bool isAdaptiveProfile, float profileVolumetricTargetG, float doseG,
                               const BrewStylePrior &stylePrior, float minYieldG = 15.0f, float maxYieldG = 85.0f);
 
+/// Initial slew-limiter and observation targets seeded on the first valve-open tick.
+struct InitialLiveTargets {
+    float pressureTargetBar = 1.0f;
+    float flowTargetMlS = 4.0f;
+    PumpMode pumpMode = PumpMode::PRESSURE;
+};
+
+/// Resolve initial slew-state targets on the first valve-open tick (`valve_open: 0 -> 1`).
+/// - On `[RL] Adaptive Espresso` (`isAdaptiveProfile == true`), always preserve the neutral
+///   training initialization (`minPressureBar + 0.5`, `maxFlowMlS * 0.6`, style primary mode)
+///   so deadman fallback preview curves never bias the Actor's starting state.
+/// - On standard profiles (`isAdaptiveProfile == false`), seed any explicitly positive finite
+///   Phase-0 base target clamped to the effective safety corridor and seed `PRESSURE` / `FLOW`
+///   mode so high-pressure or low-flow starting phases do not experience an artificial slew dip.
+InitialLiveTargets resolveInitialLiveTargets(bool isAdaptiveProfile, const BrewStylePrior &stylePrior,
+                                             const PolicySafetyConfig &safetyConfig, PumpMode basePumpMode,
+                                             float basePressureTargetBar, float baseFlowTargetMlS);
+
 /// Staged Dial-In -> Actor Fine-Tuning gate for per-bean preference history `H_bean`.
 /// - Returns false when no matching bean is active (Live Assist — No Learning / bean switch).
 /// - Returns false during Stage 1 active CPBO Dial-In (`cpboDialInActive && !cpboLocallyConverged`)

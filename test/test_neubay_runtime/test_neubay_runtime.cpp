@@ -739,6 +739,103 @@ void test_staged_actor_history_gating_rules() {
 }
 
 // ---------------------------------------------------------------------------
+// Test 4c: Initial Phase-0 Target Seeding & Slew-Dip Prevention
+// ---------------------------------------------------------------------------
+
+void test_resolve_initial_live_targets_and_phase0_slew() {
+    const PolicySafetyConfig safety{};
+
+    // 1. [RL] Adaptive Espresso MUST ignore fallback curve targets and keep neutral training seed.
+    const BrewStylePrior adaptive = BrewStylePrior::openAdaptive();
+    const InitialLiveTargets adaptiveInit =
+        resolveInitialLiveTargets(true, adaptive, safety, PumpMode::PRESSURE, 10.0f, 1.8f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.0f, adaptiveInit.pressureTargetBar); // 0.5 + 0.5
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 4.8f, adaptiveInit.flowTargetMlS);     // 8.0 * 0.6
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(PumpMode::PRESSURE), static_cast<int>(adaptiveInit.pumpMode));
+
+    // 2. Standard high-pressure Phase-0 profile (Sir Lancelot's Lever: 10 bar, unconstrained flow=0).
+    BrewStylePrior lancelot;
+    lancelot.minPressureBar = 1.0f;
+    lancelot.maxPressureBar = 10.5f;
+    lancelot.minFlowMlS = 0.4f;
+    lancelot.maxFlowMlS = 6.5f;
+    lancelot.defaultBrewRatio = 51.0f / 20.5f;
+    lancelot.primaryPumpMode = StylePumpMode::Adaptive;
+    lancelot.defaultTemperatureC = 82.0f;
+
+    const InitialLiveTargets lancelotInit =
+        resolveInitialLiveTargets(false, lancelot, safety, PumpMode::PRESSURE, 10.0f, 0.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 10.0f, lancelotInit.pressureTargetBar);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 3.9f, lancelotInit.flowTargetMlS); // unconstrained flow -> 6.5 * 0.6
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(PumpMode::PRESSURE), static_cast<int>(lancelotInit.pumpMode));
+
+    // 3. Standard Flow-mode Phase-0 profile (SOUP: flow=6.0 mL/s, unconstrained pressure=0).
+    const BrewStylePrior soup = BrewStylePrior::soup();
+    const InitialLiveTargets soupInit =
+        resolveInitialLiveTargets(false, soup, safety, PumpMode::FLOW, 0.0f, 6.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.0f, soupInit.pressureTargetBar); // unconstrained P -> minP + 0.5
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 6.0f, soupInit.flowTargetMlS);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(PumpMode::FLOW), static_cast<int>(soupInit.pumpMode));
+
+    // 4. SIMPLE pump phase falls back cleanly to neutral defaults.
+    const InitialLiveTargets simpleInit =
+        resolveInitialLiveTargets(false, lancelot, safety, PumpMode::SIMPLE, 0.0f, 0.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.5f, simpleInit.pressureTargetBar);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 3.9f, simpleInit.flowTargetMlS);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(PumpMode::PRESSURE), static_cast<int>(simpleInit.pumpMode));
+
+    // 5. Boundary & invalid-input clamping: NaN, Inf, negative, and out-of-corridor values.
+    const float qNan = std::numeric_limits<float>::quiet_NaN();
+    const float posInf = std::numeric_limits<float>::infinity();
+    const InitialLiveTargets nanInit =
+        resolveInitialLiveTargets(false, lancelot, safety, PumpMode::PRESSURE, qNan, -1.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.5f, nanInit.pressureTargetBar);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 3.9f, nanInit.flowTargetMlS);
+
+    const InitialLiveTargets infInit =
+        resolveInitialLiveTargets(false, soup, safety, PumpMode::FLOW, posInf, 25.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.0f, infInit.pressureTargetBar); // +Inf rejected -> neutral
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 8.0f, infInit.flowTargetMlS);     // clamped to soup maxFlowMlS=8.0
+
+    const InitialLiveTargets extremeInit =
+        resolveInitialLiveTargets(false, soup, safety, PumpMode::PRESSURE, 99.0f, 0.1f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 3.5f, extremeInit.pressureTargetBar); // clamped to soup maxP=3.5
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.5f, extremeInit.flowTargetMlS);     // clamped to soup minQ=1.5
+
+    // 6. Production v6_deepsets ACT1 tick-0 check: seeded Sir Lancelot's Lever has no artificial slew dip!
+    std::vector<std::uint8_t> actorBin, h3Bin;
+    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, h3Bin));
+    NeubayActorRuntime actor;
+    PreferenceH3Encoder h3;
+    TEST_ASSERT_TRUE(actor.loadFromBinary(actorBin.data(), actorBin.size()));
+    TEST_ASSERT_TRUE(h3.loadFromBinary(h3Bin.data(), h3Bin.size()));
+    NeubayActorWorkspace ws;
+    TEST_ASSERT_TRUE(actor.initWorkspace(ws));
+    std::vector<float> beanCtx;
+    TEST_ASSERT_TRUE(actor.buildRuntimeBeanContext(h3, BeanPreferenceHistory{}, 20.5f, 51.0f, 0.0f, &lancelot, beanCtx));
+
+    LivePolicyTelemetry tel;
+    tel.pressureBar = 4.1f;
+    tel.pumpFlowMlS = 0.78f;
+    tel.beverageFlowGS = 0.0f;
+    tel.weightG = 0.0f;
+    tel.waterPumpedMl = 0.0f;
+    tel.temperatureC = 84.3f;
+    tel.elapsedS = 0.276f;
+    tel.prevPressureTargetBar = lancelotInit.pressureTargetBar;
+    tel.prevFlowTargetMlS = lancelotInit.flowTargetMlS;
+    tel.prevYieldStopG = 51.0f;
+    tel.targetYieldHintG = 51.0f;
+    tel.prevPumpMode = lancelotInit.pumpMode;
+
+    ControlCommand cmd{};
+    TEST_ASSERT_TRUE(actor.actSafe(tel, beanCtx.data(), beanCtx.size(), &lancelot, ws, cmd, 0.25f));
+    TEST_ASSERT_FALSE(cmd.fallbackUsed);
+    TEST_ASSERT_TRUE(cmd.pressureTargetBar >= 9.0f);
+    TEST_ASSERT_TRUE(cmd.pressureTargetBar <= 10.5f);
+}
+
+// ---------------------------------------------------------------------------
 // Test 5: Safety Clamping, Style Corridors, Slew Limits & Non-Finite Rejection
 // ---------------------------------------------------------------------------
 
@@ -842,5 +939,6 @@ int main() {
     RUN_TEST(test_paired_loader_override_and_bundled_fallback);
     RUN_TEST(test_resolve_target_yield_hint_adaptive_vs_standard_profiles);
     RUN_TEST(test_staged_actor_history_gating_rules);
+    RUN_TEST(test_resolve_initial_live_targets_and_phase0_slew);
     return UNITY_END();
 }

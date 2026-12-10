@@ -113,6 +113,18 @@ LiveLeasePumpMode mapCoreToLeaseMode(EspressoRL::PumpMode m) {
     }
 }
 
+EspressoRL::PumpMode mapLeaseToCoreMode(LiveLeasePumpMode m) {
+    switch (m) {
+    case LiveLeasePumpMode::PRESSURE:
+        return EspressoRL::PumpMode::PRESSURE;
+    case LiveLeasePumpMode::FLOW:
+        return EspressoRL::PumpMode::FLOW;
+    case LiveLeasePumpMode::SIMPLE:
+    default:
+        return EspressoRL::PumpMode::SIMPLE;
+    }
+}
+
 std::string makeRecommendationId() {
     char buf[40];
     std::snprintf(buf, sizeof(buf), "obrec_%08lx%08lx", static_cast<unsigned long>(esp_random()),
@@ -927,11 +939,36 @@ bool OnBoardEspressoRLPlugin::onLiveShotSample(AutoTuning::LiveShotSample const 
     }
 
     // Step only once brew valve opens (`valve_open: 0 -> 1`).
-    if (!liveValveLatchStarted_) {
-        if (!smp.valveOpen) {
-            return true;
+    if (!liveValveLatchStarted_ && !smp.valveOpen) {
+        return true;
+    }
+
+    LiveLeasePumpMode phaseBaseMode = LiveLeasePumpMode::SIMPLE;
+    float basePressureBar = 0.0f;
+    float baseFlowMlS = 0.0f;
+    {
+        std::lock_guard<std::recursive_mutex> pLock(controller_->getProcessLock());
+        Process *proc = controller_->getProcess();
+        if (proc != nullptr && proc->getType() == MODE_BREW) {
+            auto *bp = static_cast<BrewProcess *>(proc);
+            if (bp->isAdvancedPump()) {
+                phaseBaseMode = (bp->getBasePumpTarget() == PumpTarget::PUMP_TARGET_FLOW)
+                                    ? LiveLeasePumpMode::FLOW
+                                    : LiveLeasePumpMode::PRESSURE;
+                basePressureBar = bp->getBasePumpPressure();
+                baseFlowMlS = bp->getBasePumpFlow();
+            }
         }
+    }
+
+    if (!liveValveLatchStarted_) {
         liveValveLatchStarted_ = true;
+        const EspressoRL::InitialLiveTargets initTargets = EspressoRL::resolveInitialLiveTargets(
+            liveIsAdaptiveProfile_, workspace_->activeStylePrior, workspace_->actor.safetyConfig(),
+            mapLeaseToCoreMode(phaseBaseMode), basePressureBar, baseFlowMlS);
+        livePrevPressureTargetBar_ = initTargets.pressureTargetBar;
+        livePrevFlowTargetMlS_ = initTargets.flowTargetMlS;
+        livePrevPumpMode_ = static_cast<std::uint8_t>(initTargets.pumpMode);
     }
 
     EspressoRL::LivePolicyTelemetry tel;
@@ -967,23 +1004,6 @@ bool OnBoardEspressoRLPlugin::onLiveShotSample(AutoTuning::LiveShotSample const 
     ++liveSampleCount_;
 
     const bool shadow = shadowModeOnly_.load(std::memory_order_acquire);
-    LiveLeasePumpMode phaseBaseMode = LiveLeasePumpMode::SIMPLE;
-    float basePressureBar = smp.targetPressure;
-    float baseFlowMlS = smp.targetFlow;
-    {
-        std::lock_guard<std::recursive_mutex> pLock(controller_->getProcessLock());
-        Process *proc = controller_->getProcess();
-        if (proc != nullptr && proc->getType() == MODE_BREW) {
-            auto *bp = static_cast<BrewProcess *>(proc);
-            if (bp->isAdvancedPump()) {
-                phaseBaseMode = (bp->getBasePumpTarget() == PumpTarget::PUMP_TARGET_FLOW)
-                                    ? LiveLeasePumpMode::FLOW
-                                    : LiveLeasePumpMode::PRESSURE;
-                basePressureBar = bp->getBasePumpPressure();
-                baseFlowMlS = bp->getBasePumpFlow();
-            }
-        }
-    }
 
     LiveBrewLeaseCommand leaseCmd;
     leaseCmd.mode =
