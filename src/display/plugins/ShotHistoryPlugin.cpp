@@ -1508,16 +1508,16 @@ bool ShotHistoryPlugin::deleteAllHistory(size_t &deleted) {
     }
     // Collect first: removing entries while iterating a directory can skip files
     std::vector<String> shotFiles;
-    File file = directory.openNextFile();
-    while (file) {
-        auto name = String(file.name());
-        file.close();
-        // file.name() is a bare name on some filesystems and a full path on others
+    bool isDir = false;
+    for (String name = directory.getNextFileName(&isDir); !name.isEmpty(); name = directory.getNextFileName(&isDir)) {
+        if (isDir) {
+            continue;
+        }
+        // getNextFileName() returns a bare name on some filesystems and a full path on others
         String path = name.startsWith("/") ? name : "/h/" + name;
         if (path.endsWith(".slog") || path.endsWith(".json")) {
             shotFiles.push_back(path);
         }
-        file = directory.openNextFile();
     }
     directory.close();
 
@@ -1735,24 +1735,14 @@ bool ShotHistoryPlugin::rebuildIndex() {
         return true;
     }
 
-    // Collect all .slog files
+    // Collect all .slog files without opening each file during directory iteration.
+    // getNextFileName() returns a full path ("/h/000001.slog") on ESP32 LittleFS
+    // and may return a bare name on other filesystems — normalize every entry to "/h/...".
     std::vector<String> slogFiles;
-    File file = directory.openNextFile();
-    size_t scanned = 0;
-    while (file) {
-        String fname = String(file.name());
-        if (fname.endsWith(".slog") && !fs_util::isHiddenPath(fname)) {
-            slogFiles.push_back(fname);
-        }
-        file.close();
-        file = directory.openNextFile();
-        if (++scanned % 8 == 0 && !yieldForProcess()) {
-            if (file) {
-                file.close();
-            }
-            directory.close();
-            publishPaused();
-            return false;
+    bool isDir = false;
+    for (String fname = directory.getNextFileName(&isDir); !fname.isEmpty(); fname = directory.getNextFileName(&isDir)) {
+        if (!isDir && fname.endsWith(".slog") && !fs_util::isHiddenPath(fname)) {
+            slogFiles.push_back(LittleFSUtil::pathFromEntry("/h", fname));
         }
     }
     directory.close();
@@ -1778,9 +1768,9 @@ bool ShotHistoryPlugin::rebuildIndex() {
 
     int currentIndex = 0;
     uint32_t maxId = controller->getSettings().getHistoryIndex();
-    for (const String &fileName : slogFiles) {
+    for (const String &filePath : slogFiles) {
         currentIndex++;
-        File shotFile = fs->open("/h/" + fileName, "r");
+        File shotFile = fs->open(filePath, "r");
         if (!shotFile) {
             if (!yieldForProcess()) {
                 publishPaused();
@@ -1802,9 +1792,9 @@ bool ShotHistoryPlugin::rebuildIndex() {
         }
 
         // Extract shot ID from filename
-        int start = fileName.lastIndexOf('/') + 1;
-        int end = fileName.lastIndexOf('.');
-        uint32_t shotId = fileName.substring(start, end).toInt();
+        int start = filePath.lastIndexOf('/') + 1;
+        int end = filePath.lastIndexOf('.');
+        uint32_t shotId = filePath.substring(start, end).toInt();
         if (shotId >= maxId) {
             maxId = shotId + 1;
         }

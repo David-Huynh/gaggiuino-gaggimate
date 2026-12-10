@@ -53,11 +53,13 @@ class File : public Stream {
         return count;
     }
     File openNextFile();
+    String getNextFileName(bool *isDir = nullptr);
 };
 class MemoryFS {
   public:
     std::map<std::string, std::shared_ptr<MemoryNode>> nodes;
     size_t mutations = 0;
+    size_t opens = 0;
     bool exists(const String &path) const { return nodes.count(path.c_str()); }
     bool mkdir(const String &path) {
         auto node = std::make_shared<MemoryNode>();
@@ -80,6 +82,7 @@ class MemoryFS {
         return true;
     }
     File open(const String &path, const char *mode = FILE_READ) {
+        ++opens;
         auto found = nodes.find(path.c_str());
         if (mode[0] == 'w' || (mode[0] == 'a' && found == nodes.end())) {
             nodes[path.c_str()] = std::make_shared<MemoryNode>();
@@ -104,4 +107,16 @@ class MemoryFS {
 inline MemoryFS LittleFS;
 inline File File::openNextFile() {
     return entryCursor < entries.size() ? LittleFS.open(entries[entryCursor++].c_str()) : File{};
+}
+inline String File::getNextFileName(bool *isDir) {
+    if (entryCursor >= entries.size()) {
+        if (isDir) *isDir = false;
+        return String("");
+    }
+    const std::string &nextPath = entries[entryCursor++];
+    if (isDir) {
+        auto found = LittleFS.nodes.find(nextPath);
+        *isDir = found != LittleFS.nodes.end() && found->second && found->second->directory;
+    }
+    return String(nextPath.c_str());
 }

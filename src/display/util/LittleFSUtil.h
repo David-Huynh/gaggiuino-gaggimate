@@ -13,6 +13,10 @@ String pathFromEntry(const char *directory, const String &entryName);
 // Keep expected missing recovery files out of the error log.
 bool existsQuietly(const String &path);
 
+// Query a regular file's byte size without opening a VFS file descriptor or
+// allocating a LittleFS file cache buffer.
+bool fileSizeQuietly(const String &path, size_t &sizeOut);
+
 // Missing temporary and backup files are an expected atomic-write state.
 bool removeIfExists(const String &path);
 

@@ -487,50 +487,57 @@ bool CompletedShotArtifactStore::listShotIds(std::vector<String> &shotIds) const
     auto lease = StorageCoordinator::instance().acquireFlash();
     File directory = LittleFS.open(ARTIFACT_DIR);
     if (!directory || !directory.isDirectory()) {
+        if (directory) {
+            directory.close();
+        }
         return false;
     }
-    File entry = directory.openNextFile();
-    size_t scanned = 0;
-    while (entry) {
-        String path = LittleFSUtil::pathFromEntry(ARTIFACT_DIR, entry.name());
-        const bool regular = !entry.isDirectory();
-        entry.close();
-        if (regular && path.endsWith(".mpk")) {
+    bool isDir = false;
+    for (String name = directory.getNextFileName(&isDir); !name.isEmpty(); name = directory.getNextFileName(&isDir)) {
+        if (isDir) {
+            continue;
+        }
+        String path = LittleFSUtil::pathFromEntry(ARTIFACT_DIR, name);
+        if (path.endsWith(".mpk")) {
             const int slash = path.lastIndexOf('/');
             shotIds.push_back(path.substring(slash + 1, path.length() - 4));
         }
-        if (++scanned % 8 == 0) {
-            lease.checkpoint();
-        }
-        entry = directory.openNextFile();
     }
     directory.close();
+    lease.checkpoint();
     return true;
 }
 
 size_t CompletedShotArtifactStore::bytes() const {
     auto lease = StorageCoordinator::instance().acquireFlash();
-    size_t total = 0;
+    std::vector<String> paths;
     File directory = LittleFS.open(ARTIFACT_DIR);
     if (!directory || !directory.isDirectory()) {
+        if (directory) {
+            directory.close();
+        }
         return 0;
     }
-    File entry = directory.openNextFile();
-    size_t scanned = 0;
-    while (entry) {
-        if (!entry.isDirectory()) {
-            String name = entry.name();
-            if (name.endsWith(".mpk")) {
-                total += entry.size();
-            }
+    bool isDir = false;
+    for (String name = directory.getNextFileName(&isDir); !name.isEmpty(); name = directory.getNextFileName(&isDir)) {
+        if (!isDir && name.endsWith(".mpk")) {
+            paths.push_back(LittleFSUtil::pathFromEntry(ARTIFACT_DIR, name));
         }
-        entry.close();
+    }
+    directory.close();
+    lease.checkpoint();
+
+    size_t total = 0;
+    size_t scanned = 0;
+    for (const String &path : paths) {
+        size_t fileBytes = 0;
+        if (LittleFSUtil::fileSizeQuietly(path, fileBytes)) {
+            total += fileBytes;
+        }
         if (++scanned % 8 == 0) {
             lease.checkpoint();
         }
-        entry = directory.openNextFile();
     }
-    directory.close();
     return total;
 }
 
@@ -541,23 +548,22 @@ bool CompletedShotArtifactStore::recover() {
         auto lease = StorageCoordinator::instance().acquireFlash();
         File directory = LittleFS.open(ARTIFACT_DIR);
         if (!directory || !directory.isDirectory()) {
+            if (directory) {
+                directory.close();
+            }
             return false;
         }
-        File entry = directory.openNextFile();
-        size_t scanned = 0;
-        while (entry) {
-            const String path = LittleFSUtil::pathFromEntry(ARTIFACT_DIR, entry.name());
-            const bool regular = !entry.isDirectory();
-            entry.close();
-            if (regular && path.endsWith(".mpk.tmp")) {
+        bool isDir = false;
+        for (String name = directory.getNextFileName(&isDir); !name.isEmpty(); name = directory.getNextFileName(&isDir)) {
+            if (isDir) {
+                continue;
+            }
+            const String path = LittleFSUtil::pathFromEntry(ARTIFACT_DIR, name);
+            if (path.endsWith(".mpk.tmp")) {
                 temporary.push_back(path);
-            } else if (regular && path.endsWith(".mpk.bak")) {
+            } else if (path.endsWith(".mpk.bak")) {
                 backup.push_back(path);
             }
-            if (++scanned % 8 == 0) {
-                lease.checkpoint();
-            }
-            entry = directory.openNextFile();
         }
         directory.close();
     }

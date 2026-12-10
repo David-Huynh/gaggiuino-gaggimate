@@ -588,5 +588,40 @@ int main(int argc, char **argv) {
     String error;
     assert(!AutoTuningJsonCodec::parseShotRecord(shot.as<JsonVariantConst>(), decoded, error));
     assert(!error.isEmpty());
-    puts("PASS artifacts: 240 samples, repeated pending-write recovery, invalid temp/backup recovery, revision and input validation");
+
+    // Directory listing must enumerate names without opening every child file,
+    // and fileSizeQuietly must reject missing paths and directories.
+    {
+        assert(LocalAutoTuningFiles::ensureDirectory("/rll"));
+        assert(LocalAutoTuningFiles::ensureDirectory("/rll/s"));
+        size_t missingSize = 999;
+        assert(!LittleFSUtil::fileSizeQuietly("/rll/s/does-not-exist.json", missingSize) && missingSize == 0);
+        size_t dirSize = 999;
+        assert(!LittleFSUtil::fileSizeQuietly("/rll/s", dirSize) && dirSize == 0);
+        assert(LocalAutoTuningFiles::ensureDirectory("/rll/s/subdir"));
+        for (int i = 0; i < 6; ++i) {
+            JsonDocument item;
+            item["shot_id"] = String("scan-") + String(i);
+            item["updated_at"] = 1720000100 + i;
+            assert(LocalAutoTuningFiles::writeJson(LocalAutoTuningFiles::recordPath("/rll/s", String("scan-") + String(i)), item));
+        }
+        std::vector<String> listed;
+        const size_t opensBeforeList = LittleFS.opens;
+        assert(LocalAutoTuningFiles::listRecordPaths("/rll/s", listed));
+        assert(listed.size() >= 6);
+        assert(LittleFS.opens == opensBeforeList + 1); // directory handle only, zero child opens
+        const auto dirStats = LocalAutoTuningFiles::directoryStats("/rll/s");
+        assert(dirStats.count == listed.size() && dirStats.bytes > 0);
+        std::vector<String> artifactIds;
+        const size_t opensBeforeArtifacts = LittleFS.opens;
+        assert(store.listShotIds(artifactIds));
+        assert(!artifactIds.empty());
+        assert(LittleFS.opens == opensBeforeArtifacts + 1);
+        assert(store.bytes() > 4096);
+        // pathFromEntry must normalize both full VFS paths (ESP32 getNextFileName) and bare names.
+        assert(LittleFSUtil::pathFromEntry("/h", "/h/000191.slog") == "/h/000191.slog");
+        assert(LittleFSUtil::pathFromEntry("/h", "000191.slog") == "/h/000191.slog");
+        assert(LittleFSUtil::pathFromEntry("/h", "h/000191.slog") == "/h/000191.slog");
+    }
+    puts("PASS artifacts: 240 samples, repeated pending-write recovery, invalid temp/backup recovery, O(N) dir listing, revision and input validation");
 }

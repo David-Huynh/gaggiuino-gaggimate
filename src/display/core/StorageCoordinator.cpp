@@ -69,6 +69,13 @@ bool StorageCoordinator::FlashLease::checkpoint() {
     }
     StorageCoordinator *coordinator = owner;
     reset();
+#if defined(ARDUINO_ARCH_ESP32)
+    // Only yield when the outer lease was actually released; nested checkpoints
+    // still hold flash and must not sleep while blocking other flash callers.
+    if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING && !coordinator->currentThreadOwnsFlash()) {
+        vTaskDelay(1);
+    }
+#endif
     *this = coordinator->acquireFlash();
     return owner != nullptr;
 }

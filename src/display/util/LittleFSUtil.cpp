@@ -41,6 +41,33 @@ bool existsQuietly(const String &path) {
 #endif
 }
 
+bool fileSizeQuietly(const String &path, size_t &sizeOut) {
+    sizeOut = 0;
+    auto flashLease = StorageCoordinator::instance().acquireFlash();
+#ifdef GAGGIMATE_SIM
+    File file = LittleFS.open(path, FILE_READ);
+    if (!file || file.isDirectory()) {
+        if (file) {
+            file.close();
+        }
+        return false;
+    }
+    sizeOut = file.size();
+    file.close();
+    return true;
+#else
+    const String vfsPath = path.startsWith("/littlefs/") || path == "/littlefs"
+                               ? path
+                               : (path.startsWith("/") ? "/littlefs" + path : "/littlefs/" + path);
+    struct stat info {};
+    if (::stat(vfsPath.c_str(), &info) != 0 || S_ISDIR(info.st_mode)) {
+        return false;
+    }
+    sizeOut = info.st_size > 0 ? static_cast<size_t>(info.st_size) : 0;
+    return true;
+#endif
+}
+
 bool removeIfExists(const String &path) {
     auto flashLease = StorageCoordinator::instance().acquireFlash();
     return !existsQuietly(path) || LittleFS.remove(path);

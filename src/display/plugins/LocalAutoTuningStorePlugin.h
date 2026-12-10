@@ -179,6 +179,7 @@ class LocalAutoTuningStorePlugin : public Plugin,
     unsigned long lastDeliverySweepMs = 0;
     std::atomic_bool pendingDoseRecoveryChecked{false};
     std::atomic_bool deliveryWorkPending{true};
+    std::atomic_bool communityWorkPending{true};
     std::atomic<std::int64_t> nextDeliveryCheckAt{0};
     int deliveryPendingCount = 0;
     int deliveryRetryCount = 0;

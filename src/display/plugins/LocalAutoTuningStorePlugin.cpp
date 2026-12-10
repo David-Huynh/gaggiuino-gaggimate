@@ -223,6 +223,7 @@ void LocalAutoTuningStorePlugin::setup(Controller *ctrl, PluginManager *pm) {
     });
     pm->on("rl:shot:correction", [this](Event const &event) { handleShotCorrection(event); });
     pm->on("rl:community-upload:ready", [this](Event const &) {
+        communityWorkPending.store(true, std::memory_order_release);
         WorkItem work;
         work.kind = WorkKind::CommunitySweep;
         enqueueWork(std::move(work));
@@ -244,8 +245,6 @@ void LocalAutoTuningStorePlugin::setup(Controller *ctrl, PluginManager *pm) {
             pluginManager->trigger(invalidated);
         }
     });
-
-    requestStatusRefresh();
 }
 
 bool LocalAutoTuningStorePlugin::enqueueShot(AutoTuning::ShotRecord const &shot,
@@ -310,6 +309,9 @@ bool LocalAutoTuningStorePlugin::persistShot(AutoTuning::ShotRecord const &shot,
     if (!disposition.doseConfirmationRequired) {
         deliveryWorkPending = true;
         nextDeliveryCheckAt = 0;
+    }
+    if (disposition.communityUploadRequired) {
+        communityWorkPending.store(true, std::memory_order_release);
     }
     requestStatusRefresh();
     return true;
@@ -503,6 +505,7 @@ bool LocalAutoTuningStorePlugin::correctShot(AutoTuning::ShotCorrection const &c
     replay["updated_at"] = now;
     if (replay["community_required"] | false) {
         replay["community_dispatched"] = false;
+        communityWorkPending.store(true, std::memory_order_release);
     }
     if (!LocalAutoTuningFiles::writeJson(LocalAutoTuningFiles::recordPath(REPLAY_DIR, shotId), envelope)) {
         reason = "Unable to persist the corrected shot replay";
@@ -554,24 +557,31 @@ void LocalAutoTuningStorePlugin::loop() {
     }
     if (millis() - lastDeliverySweepMs >= DELIVERY_SWEEP_INTERVAL_MS) {
         lastDeliverySweepMs = millis();
-        WorkItem delivery;
-        delivery.kind = WorkKind::DeliverySweep;
-        enqueueWork(std::move(delivery));
-        if (controller && controller->getSettings().isRLCommunityUploadEnabled() && nowEpoch() >= EpochTime::MIN_VALID) {
+        const EpochSeconds now = nowEpoch();
+        const EpochSeconds scheduledRetry = nextDeliveryCheckAt.load(std::memory_order_acquire);
+        if (now >= EpochTime::MIN_VALID && deliveryWorkPending.load(std::memory_order_acquire) &&
+            (scheduledRetry <= 0 || now >= scheduledRetry)) {
+            WorkItem delivery;
+            delivery.kind = WorkKind::DeliverySweep;
+            enqueueWork(std::move(delivery));
+        }
+        if (controller && controller->getSettings().isRLCommunityUploadEnabled() && now >= EpochTime::MIN_VALID &&
+            communityWorkPending.load(std::memory_order_acquire)) {
             WorkItem community;
             community.kind = WorkKind::CommunitySweep;
             enqueueWork(std::move(community));
         }
-    }
-    if (millis() - lastStatusMs >= STATUS_INTERVAL_MS) {
-        requestStatusRefresh();
     }
 #if defined(GAGGIMATE_SIM)
     if (workerTaskHandle == nullptr) {
         processOneWorkItem();
     }
 #endif
-    if (statusPublishRequested.exchange(false, std::memory_order_acq_rel)) {
+    // Republish cached in-memory status on the periodic heartbeat without
+    // rescanning LittleFS; mutations and explicit rl:status:refresh events
+    // trigger background refreshes on demand.
+    if (statusPublishRequested.exchange(false, std::memory_order_acq_rel) ||
+        millis() - lastStatusMs >= STATUS_INTERVAL_MS) {
         publishStatus();
     }
 }
@@ -622,6 +632,7 @@ bool LocalAutoTuningStorePlugin::reset() {
         claimablePrompts.clear();
     }
     deliveryWorkPending = false;
+    communityWorkPending = false;
     nextDeliveryCheckAt = 0;
     requestStatusRefresh();
     return ok;
@@ -862,6 +873,9 @@ void LocalAutoTuningStorePlugin::processDoseConfirmation(
     queuePromptEvent(std::move(resolved));
     deliveryWorkPending = true;
     nextDeliveryCheckAt = 0;
+    if (root["community_required"] | false) {
+        communityWorkPending.store(true, std::memory_order_release);
+    }
     WorkItem work;
     work.kind = WorkKind::Dispatch;
     work.shotId = shotId;
@@ -951,6 +965,9 @@ bool LocalAutoTuningStorePlugin::prepareShotReprocess(const String &shotId) {
     }
     deliveryWorkPending = true;
     nextDeliveryCheckAt = 0;
+    if (root["community_required"] | false) {
+        communityWorkPending.store(true, std::memory_order_release);
+    }
     WorkItem work;
     work.kind = WorkKind::Dispatch;
     work.shotId = shotId;
@@ -1320,34 +1337,48 @@ bool LocalAutoTuningStorePlugin::recoverCommittedArtifacts() {
 }
 
 void LocalAutoTuningStorePlugin::dispatchPendingCommunityUploads() {
-    if (!pluginManager) {
+    if (!pluginManager || !communityWorkPending.load(std::memory_order_acquire)) {
         return;
     }
     std::vector<String> paths;
     if (!LocalAutoTuningFiles::listRecordPaths(REPLAY_DIR, paths)) {
+        communityWorkPending.store(false, std::memory_order_release);
         return;
     }
+    bool anyRemaining = false;
     for (const String &path : paths) {
         String shotId;
         auto artifactStorage = makePsramUnique<AutoTuning::CompletedShotArtifact>();
         auto &artifact = *artifactStorage;
         bool due = false;
+        bool pendingLater = false;
         JsonDocument envelope(&psramAllocator);
         {
             LocalStoreLock lock(storeMutex);
             if (LocalAutoTuningFiles::readJson(path, envelope)) {
                 JsonObjectConst root = envelope.as<JsonObjectConst>();
                 shotId = root["shot_id"].as<String>();
-                due = (root["community_required"] | false) &&
-                      !(root["community_dispatched"] | false) &&
-                      deliveryState(root).status !=
-                          AutoTuning::DeliveryStatus::AwaitingDoseConfirmation &&
-                      loadCommittedShot(shotId, artifact);
+                const bool communityRequired =
+                    (root["community_required"] | false) && !(root["community_dispatched"] | false);
+                if (communityRequired) {
+                    if (deliveryState(root).status == AutoTuning::DeliveryStatus::AwaitingDoseConfirmation) {
+                        pendingLater = true;
+                    } else {
+                        due = loadCommittedShot(shotId, artifact);
+                        pendingLater = !due;
+                    }
+                }
             }
         }
-        if (due) dispatchStoredShot(shotId, false);
-
+        if (due) {
+            if (!dispatchStoredShot(shotId, false)) {
+                anyRemaining = true;
+            }
+        } else if (pendingLater) {
+            anyRemaining = true;
+        }
     }
+    communityWorkPending.store(anyRemaining, std::memory_order_release);
 }
 
 void LocalAutoTuningStorePlugin::handleShotDeliveryAck(Event const &event) {

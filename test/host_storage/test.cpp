@@ -12,6 +12,8 @@
 #include <freertos/task.h>
 static std::atomic<BaseType_t> schedulerState{taskSCHEDULER_NOT_STARTED};
 static std::atomic<unsigned> taskQueries{0};
+static std::atomic<unsigned> delayCalls{0};
+static std::atomic<TickType_t> lastDelayTicks{0};
 static thread_local int taskToken;
 static thread_local TaskHandle_t currentTask = &taskToken;
 BaseType_t xTaskGetSchedulerState() { return schedulerState.load(); }
@@ -21,6 +23,11 @@ TaskHandle_t xTaskGetCurrentTaskHandle() {
     return currentTask;
 }
 const char *pcTaskGetName(TaskHandle_t task) { return task ? "testTask" : nullptr; }
+void vTaskDelay(TickType_t ticks) {
+    assert(schedulerState.load() == taskSCHEDULER_RUNNING);
+    lastDelayTicks.store(ticks);
+    ++delayCalls;
+}
 #endif
 
 // Match Settings: acquire/release during global construction, before main.
@@ -46,12 +53,15 @@ struct BootProbe {
             inner.reset();
             assert(storage.flashActive());
             assert(storage.flashDepthCount() == 1);
+            assert(outer.checkpoint());
+            assert(storage.flashDepthCount() == 1);
         }
         assert(!storage.flashActive());
         assert(storage.flashDepthCount() == 0);
         assert(std::strcmp(storage.flashOwnerName(), "") == 0);
 #if defined(ARDUINO_ARCH_ESP32)
         assert(taskQueries.load() == 0);
+        assert(delayCalls.load() == 0);
 #endif
         bootPassed = true;
     }
@@ -61,11 +71,23 @@ static void testNesting() {
     auto &storage = StorageCoordinator::instance();
     auto outer = storage.acquireFlash();
     auto inner = storage.acquireFlash();
+#if defined(ARDUINO_ARCH_ESP32)
+    const unsigned delaysBeforeNested = delayCalls.load();
+    assert(inner.checkpoint());
+    assert(delayCalls.load() == delaysBeforeNested);
+#endif
     auto moved = std::move(inner);
     assert(!inner && moved);
     outer.reset();
     assert(storage.flashActive() && storage.currentThreadOwnsFlash());
+#if defined(ARDUINO_ARCH_ESP32)
+    const unsigned delaysBeforeOuter = delayCalls.load();
+#endif
     assert(moved.checkpoint());
+#if defined(ARDUINO_ARCH_ESP32)
+    assert(delayCalls.load() == delaysBeforeOuter + 1);
+    assert(lastDelayTicks.load() == 1);
+#endif
     moved.reset();
     assert(!storage.flashActive() && !storage.currentThreadOwnsFlash());
     assert(!moved.checkpoint());

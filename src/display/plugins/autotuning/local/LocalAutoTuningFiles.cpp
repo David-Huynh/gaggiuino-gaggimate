@@ -35,23 +35,21 @@ static bool listRegularPaths(const char *directory, std::vector<String> &paths,
     }
     File root = LittleFS.open(directory);
     if (!root || !root.isDirectory()) {
+        if (root) {
+            root.close();
+        }
         return false;
     }
-    File file = root.openNextFile();
-    size_t scanned = 0;
-    while (file) {
-        const String path = LittleFSUtil::pathFromEntry(directory, file.name());
-        const bool regularFile = !file.isDirectory();
-        file.close();
-        if (regularFile) {
-            paths.push_back(path);
+    // Names only: openNextFile() opens every entry in O(N^2) on LittleFS and
+    // allocates per-file cache buffers. Close the directory handle before yielding.
+    bool isDir = false;
+    for (String name = root.getNextFileName(&isDir); !name.isEmpty(); name = root.getNextFileName(&isDir)) {
+        if (!isDir) {
+            paths.push_back(LittleFSUtil::pathFromEntry(directory, name));
         }
-        if (++scanned % 8 == 0) {
-            flashLease.checkpoint();
-        }
-        file = root.openNextFile();
     }
     root.close();
+    flashLease.checkpoint();
     return true;
 }
 
@@ -203,11 +201,10 @@ DirectoryStats directoryStats(const char *directory) {
     }
     size_t scanned = 0;
     for (const String &path : paths) {
-        File file = LittleFS.open(path, FILE_READ);
-        if (file) {
+        size_t fileBytes = 0;
+        if (LittleFSUtil::fileSizeQuietly(path, fileBytes)) {
             ++result.count;
-            result.bytes += file.size();
-            file.close();
+            result.bytes += fileBytes;
         }
         if (++scanned % 8 == 0) {
             flashLease.checkpoint();
