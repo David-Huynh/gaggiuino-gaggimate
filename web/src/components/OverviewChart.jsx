@@ -78,6 +78,9 @@ function getChartData(data) {
   let pressureFlowValues = filteredData.map(i => i.currentPressure);
   pressureFlowValues = pressureFlowValues.concat(filteredData.map(i => i.targetPressure));
   pressureFlowValues = pressureFlowValues.concat(filteredData.map(i => i.currentFlow));
+  pressureFlowValues = pressureFlowValues.concat(filteredData.map(i => i.targetFlow || 0));
+  pressureFlowValues = pressureFlowValues.concat(filteredData.map(i => i.baseTargetPressure || 0));
+  pressureFlowValues = pressureFlowValues.concat(filteredData.map(i => i.baseTargetFlow || 0));
 
   // Calculate ranges with some padding and round to integers for clean scales
   const tempMin = tempValues.length > 0 ? Math.max(0, Math.floor(Math.min(...tempValues) - 5)) : 0;
@@ -206,6 +209,25 @@ function getChartData(data) {
   const windowSeconds = Math.round(timeWindowMs / 1000);
   const latestData = data[data.length - 1];
   const showWeights = latestData && latestData.volumetricAvailable && latestData.brewTarget;
+  const hasLiveAssistActive = filteredData.some(i => i.rlLiveState === 2);
+  const hasLiveAssistShadow = !hasLiveAssistActive && filteredData.some(i => i.rlLiveState === 1);
+  const hasTargetFlow = filteredData.some(i => (i.targetFlow || 0) > 0.05);
+  const hasBasePressureDelta =
+    hasLiveAssistActive &&
+    filteredData.some(
+      i =>
+        i.rlLiveState === 2 &&
+        (i.baseTargetPressure || 0) > 0.05 &&
+        Math.abs((i.targetPressure || 0) - (i.baseTargetPressure || 0)) > 0.05,
+    );
+  const hasBaseFlowDelta =
+    hasLiveAssistActive &&
+    filteredData.some(
+      i =>
+        i.rlLiveState === 2 &&
+        (i.baseTargetFlow || 0) > 0.05 &&
+        Math.abs((i.targetFlow || 0) - (i.baseTargetFlow || 0)) > 0.05,
+    );
   const datasets = [
     {
       label: t`Current Temperature`,
@@ -229,14 +251,30 @@ function getChartData(data) {
       data: data.map(i => ({ x: i.timestamp.toISOString(), y: i.currentPressure })),
     },
     {
-      label: t`Target Pressure`,
+      label: hasLiveAssistActive ? t`RL Target Pressure` : t`Target Pressure`,
       fill: true,
-      borderColor: '#003366',
+      borderColor: hasLiveAssistActive ? '#06B6D4' : '#003366',
       borderDash: [6, 6],
       pointStyle: false,
       yAxisID: 'y1',
       data: data.map(i => ({ x: i.timestamp.toISOString(), y: i.targetPressure })),
     },
+    ...(hasBasePressureDelta
+      ? [
+          {
+            label: t`Base Profile Pressure`,
+            borderColor: 'rgba(0, 51, 102, 0.5)',
+            borderDash: [2, 4],
+            borderWidth: 1.5,
+            pointStyle: false,
+            yAxisID: 'y1',
+            data: data.map(i => ({
+              x: i.timestamp.toISOString(),
+              y: i.rlLiveState === 2 ? i.baseTargetPressure || 0 : null,
+            })),
+          },
+        ]
+      : []),
     {
       label: t`Current Flow`,
       borderColor: '#63993D',
@@ -244,6 +282,34 @@ function getChartData(data) {
       yAxisID: 'y1',
       data: data.map(i => ({ x: i.timestamp.toISOString(), y: i.currentFlow })),
     },
+    ...(hasTargetFlow
+      ? [
+          {
+            label: hasLiveAssistActive ? t`RL Target Flow` : t`Target Flow`,
+            borderColor: hasLiveAssistActive ? '#10B981' : '#2D6A4F',
+            borderDash: [6, 6],
+            pointStyle: false,
+            yAxisID: 'y1',
+            data: data.map(i => ({ x: i.timestamp.toISOString(), y: i.targetFlow || 0 })),
+          },
+        ]
+      : []),
+    ...(hasBaseFlowDelta
+      ? [
+          {
+            label: t`Base Profile Flow`,
+            borderColor: 'rgba(45, 106, 79, 0.5)',
+            borderDash: [2, 4],
+            borderWidth: 1.5,
+            pointStyle: false,
+            yAxisID: 'y1',
+            data: data.map(i => ({
+              x: i.timestamp.toISOString(),
+              y: i.rlLiveState === 2 ? i.baseTargetFlow || 0 : null,
+            })),
+          },
+        ]
+      : []),
   ];
   if (showWeights) {
     datasets.push({
@@ -303,7 +369,11 @@ function getChartData(data) {
         title: {
           display: true,
           text: isBrewActive
-            ? t`Brew Progress - ${windowSeconds}s View`
+            ? hasLiveAssistActive
+              ? t`Brew Progress - ${windowSeconds}s View · Live Assist Active`
+              : hasLiveAssistShadow
+                ? t`Brew Progress - ${windowSeconds}s View · Live Assist Shadow`
+                : t`Brew Progress - ${windowSeconds}s View`
             : phaseTransitions.length > 0
               ? t`Metrics - Recent Brew`
               : t`Live Metrics`,

@@ -13,6 +13,26 @@ enum class LiveLeasePumpMode : uint8_t {
     FLOW = 2,
 };
 
+/// Resolve the pump mode submitted to LiveBrewLease for a dual-limit RL actor output.
+///
+/// - On `[RL] Adaptive Espresso` (`fullEnvelopeMode == true`), the actor freely chooses
+///   between PRESSURE and FLOW within the full hardware envelope.
+/// - On standard profiles (`fullEnvelopeMode == false`, including mixed Flow + Pressure
+///   lever profiles), the dual-limit actor emits both safe pressure and safe flow targets
+///   every tick; aligning to the current phase's `baseMode` lets `LiveBrewLease` corridor-
+///   bound the active channel without rejecting mode transitions, while keeping SIMPLE
+///   (soak/pause/open-loop) phases completely untouched.
+inline LiveLeasePumpMode resolveStandardProfileLeaseMode(LiveLeasePumpMode proposedMode, LiveLeasePumpMode baseMode,
+                                                         bool fullEnvelopeMode) {
+    if (fullEnvelopeMode) {
+        return proposedMode;
+    }
+    if (baseMode == LiveLeasePumpMode::SIMPLE || proposedMode == LiveLeasePumpMode::SIMPLE) {
+        return LiveLeasePumpMode::SIMPLE;
+    }
+    return baseMode;
+}
+
 struct LiveBrewLeaseConfig {
     uint32_t maxLeaseMs = 1000;
     uint32_t hardLeaseCapMs = 1500;

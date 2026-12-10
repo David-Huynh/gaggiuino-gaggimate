@@ -1645,7 +1645,18 @@ void WebUIPlugin::loop() {
             statusDoc["tf"] = controller->getTargetFlow();
             if (process->getType() == MODE_BREW) {
                 auto *brew = static_cast<BrewProcess *>(process);
-                unsigned long ts = brew->isActive() && controller->isActive() ? millis() : brew->finished;
+                const bool brewActiveNow = brew->isActive() && controller->isActive();
+                if (brewActiveNow && brew->isAdvancedPump()) {
+                    statusDoc["bp"] = brew->getBasePumpPressure();
+                    statusDoc["bf"] = brew->getBasePumpFlow();
+                    const auto &ld = brew->getLiveLeaseDiagnostics();
+                    statusDoc["rla"] = ld.currentlyActive ? 2 : ((ld.evaluatedCount > 0 && ld.lastWasShadow) ? 1 : 0);
+                } else {
+                    statusDoc["bp"] = 0.0f;
+                    statusDoc["bf"] = 0.0f;
+                    statusDoc["rla"] = 0;
+                }
+                unsigned long ts = brewActiveNow ? millis() : brew->finished;
                 pObj["s"] = brew->currentPhase.phase == PhaseType::PHASE_TYPE_BREW ? "brew" : "infusion";
                 pObj["l"] = brew->isActive() ? brew->currentPhase.name.c_str() : "Finished";
                 pObj["e"] = ts - brew->processStarted;

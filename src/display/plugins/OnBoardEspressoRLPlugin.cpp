@@ -973,8 +973,27 @@ bool OnBoardEspressoRLPlugin::onLiveShotSample(AutoTuning::LiveShotSample const 
     ++liveSampleCount_;
 
     const bool shadow = shadowModeOnly_.load(std::memory_order_acquire);
+    LiveLeasePumpMode phaseBaseMode = LiveLeasePumpMode::SIMPLE;
+    float basePressureBar = smp.targetPressure;
+    float baseFlowMlS = smp.targetFlow;
+    {
+        std::lock_guard<std::recursive_mutex> pLock(controller_->getProcessLock());
+        Process *proc = controller_->getProcess();
+        if (proc != nullptr && proc->getType() == MODE_BREW) {
+            auto *bp = static_cast<BrewProcess *>(proc);
+            if (bp->isAdvancedPump()) {
+                phaseBaseMode = (bp->getBasePumpTarget() == PumpTarget::PUMP_TARGET_FLOW)
+                                    ? LiveLeasePumpMode::FLOW
+                                    : LiveLeasePumpMode::PRESSURE;
+                basePressureBar = bp->getBasePumpPressure();
+                baseFlowMlS = bp->getBasePumpFlow();
+            }
+        }
+    }
+
     LiveBrewLeaseCommand leaseCmd;
-    leaseCmd.mode = mapCoreToLeaseMode(cmd.pumpMode);
+    leaseCmd.mode =
+        resolveStandardProfileLeaseMode(mapCoreToLeaseMode(cmd.pumpMode), phaseBaseMode, liveIsAdaptiveProfile_);
     leaseCmd.pressureTargetBar = cmd.pressureTargetBar;
     leaseCmd.flowTargetMlS = cmd.flowTargetMlS;
     leaseCmd.leaseDurationMs = LIVE_LEASE_DURATION_MS;
@@ -986,15 +1005,26 @@ bool OnBoardEspressoRLPlugin::onLiveShotSample(AutoTuning::LiveShotSample const 
 
     if ((liveSampleCount_ % 4u) == 0u) {
         ESP_LOGI(LOG_TAG, "[%s] t=%.1fs mode=%u rlP=%.2f rlQ=%.2f rlY=%.1f dt=%luus",
-                 shadow ? "SHADOW" : "LIVE", tel.elapsedS, static_cast<unsigned>(cmd.pumpMode), cmd.pressureTargetBar,
+                 shadow ? "SHADOW" : "LIVE", tel.elapsedS, static_cast<unsigned>(leaseCmd.mode), cmd.pressureTargetBar,
                  cmd.flowTargetMlS, cmd.yieldStopG, static_cast<unsigned long>(workspace_->lastActorTickUs));
 
         LiveBrewLeaseDiagnostics leaseDiag{};
+        float effectiveP = cmd.pressureTargetBar;
+        float effectiveQ = cmd.flowTargetMlS;
         {
             std::lock_guard<std::recursive_mutex> pLock(controller_->getProcessLock());
             Process *proc = controller_->getProcess();
             if (proc != nullptr && proc->getType() == MODE_BREW) {
-                leaseDiag = static_cast<BrewProcess *>(proc)->getLiveLeaseDiagnostics();
+                auto *bp = static_cast<BrewProcess *>(proc);
+                leaseDiag = bp->getLiveLeaseDiagnostics();
+                if (bp->isAdvancedPump()) {
+                    basePressureBar = bp->getBasePumpPressure();
+                    baseFlowMlS = bp->getBasePumpFlow();
+                    if (leaseDiag.currentlyActive) {
+                        effectiveP = bp->getPumpPressure();
+                        effectiveQ = bp->getPumpFlow();
+                    }
+                }
             }
         }
         AutoTuning::OnBoardRuntimeTelemetry tele;
@@ -1010,11 +1040,11 @@ bool OnBoardEspressoRLPlugin::onLiveShotSample(AutoTuning::LiveShotSample const 
         tele.lastMpcFitUs = workspace_->lastActorTickUs;
         tele.lastCpboFitMs = workspace_->lastCpboFitMs;
         tele.lastLiveActive = true;
-        tele.lastLiveMode = static_cast<std::uint8_t>(cmd.pumpMode);
-        tele.lastBasePressureBar = smp.targetPressure;
-        tele.lastMpcPressureBar = cmd.pressureTargetBar;
-        tele.lastBaseFlowMlS = smp.targetFlow;
-        tele.lastMpcFlowMlS = cmd.flowTargetMlS;
+        tele.lastLiveMode = static_cast<std::uint8_t>(leaseCmd.mode);
+        tele.lastBasePressureBar = basePressureBar;
+        tele.lastMpcPressureBar = shadow ? cmd.pressureTargetBar : effectiveP;
+        tele.lastBaseFlowMlS = baseFlowMlS;
+        tele.lastMpcFlowMlS = shadow ? cmd.flowTargetMlS : effectiveQ;
         tele.lastKfOffset = cmd.yieldStopG;
         tele.leaseEvaluatedCount = leaseDiag.evaluatedCount;
         tele.leaseShadowCount = leaseDiag.shadowCount;

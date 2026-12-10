@@ -248,6 +248,9 @@ export default class ApiService {
     map('chc', 'controllerHeatingConfigured');
     map('pr', 'currentPressure');
     map('pt', 'targetPressure');
+    map('bp', 'baseTargetPressure', v => v || 0);
+    map('bf', 'baseTargetFlow', v => v || 0);
+    map('rla', 'rlLiveState', v => v || 0);
     map('tw', 'targetWeight', v => v || 0);
     map('fl', 'currentFlow');
     map('awl', 'albaWaterLevelAvailable');

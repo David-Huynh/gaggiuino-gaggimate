@@ -1359,11 +1359,26 @@ void MQTTPlugin::handleLiveControlCommand(const String &payload) {
     const int actorInferenceUs = std::max(0, doc["actor_inference_us"] | 0);
     const bool forceShadow = controller->getSettings().isRLOnBoardShadowOnly() || cmdShadowMode;
 
+    LiveLeasePumpMode phaseBaseMode = LiveLeasePumpMode::SIMPLE;
+    {
+        std::lock_guard<std::recursive_mutex> processGuard(controller->getProcessLock());
+        Process *process = controller->getProcess();
+        if (process && process->getType() == MODE_BREW) {
+            auto *brew = static_cast<BrewProcess *>(process);
+            if (brew->isAdvancedPump()) {
+                phaseBaseMode = (brew->getBasePumpTarget() == PumpTarget::PUMP_TARGET_FLOW)
+                                    ? LiveLeasePumpMode::FLOW
+                                    : LiveLeasePumpMode::PRESSURE;
+            }
+        }
+    }
+
+    const LiveLeasePumpMode proposedMode = (pumpModeRaw == 2) ? LiveLeasePumpMode::FLOW : LiveLeasePumpMode::PRESSURE;
     LiveBrewLeaseCommand leaseCmd;
-    leaseCmd.mode = (pumpModeRaw == 2) ? LiveLeasePumpMode::FLOW : LiveLeasePumpMode::PRESSURE;
+    leaseCmd.mode = resolveStandardProfileLeaseMode(proposedMode, phaseBaseMode, fullEnvelope);
     leaseCmd.pressureTargetBar = pressureTarget;
     leaseCmd.flowTargetMlS = flowTarget;
-    leaseCmd.hasYieldStopTarget = true;
+    leaseCmd.hasYieldStopTarget = fullEnvelope;
     leaseCmd.yieldStopTargetG = yieldStop;
     leaseCmd.leaseDurationMs = leaseMs;
     leaseCmd.shadowOnly = forceShadow;
@@ -1382,6 +1397,8 @@ void MQTTPlugin::handleLiveControlCommand(const String &payload) {
     if (pluginManager && (tickCount == 1 || (tickCount % 4) == 0)) {
         float baseP = pressureTarget;
         float baseQ = flowTarget;
+        float effectiveP = pressureTarget;
+        float effectiveQ = flowTarget;
         LiveBrewLeaseDiagnostics diag;
         bool leaseActive = false;
         {
@@ -1389,21 +1406,27 @@ void MQTTPlugin::handleLiveControlCommand(const String &payload) {
             Process *process = controller->getProcess();
             if (process && process->getType() == MODE_BREW) {
                 auto *brew = static_cast<BrewProcess *>(process);
-                baseP = brew->currentPhase.pumpAdvanced.pressure;
-                baseQ = brew->currentPhase.pumpAdvanced.flow;
+                if (brew->isAdvancedPump()) {
+                    baseP = brew->getBasePumpPressure();
+                    baseQ = brew->getBasePumpFlow();
+                }
                 diag = brew->getLiveLeaseDiagnostics();
                 leaseActive = diag.currentlyActive;
+                if (leaseActive && brew->isAdvancedPump()) {
+                    effectiveP = brew->getPumpPressure();
+                    effectiveQ = brew->getPumpFlow();
+                }
             }
         }
         Event liveEv;
         liveEv.id = "rl:onboard:live";
         liveEv.setInt("shadow_only", forceShadow ? 1 : 0);
         liveEv.setInt("active", (accepted && leaseActive && !forceShadow) ? 1 : 0);
-        liveEv.setInt("mode", pumpModeRaw);
+        liveEv.setInt("mode", static_cast<int>(leaseCmd.mode));
         liveEv.setFloat("base_p", baseP);
-        liveEv.setFloat("mpc_p", pressureTarget);
+        liveEv.setFloat("mpc_p", forceShadow ? pressureTarget : effectiveP);
         liveEv.setFloat("base_q", baseQ);
-        liveEv.setFloat("mpc_q", flowTarget);
+        liveEv.setFloat("mpc_q", forceShadow ? flowTarget : effectiveQ);
         liveEv.setFloat("kf_offset", yieldStop);
         liveEv.setInt("mpc_us", actorInferenceUs);
         liveEv.setInt("eval_count", static_cast<int>(tickCount));

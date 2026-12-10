@@ -216,6 +216,59 @@ static void test_live_lease_full_envelope_adaptive_mode_and_deadman_fallback() {
     TEST_ASSERT_FALSE(lease.isActive());
 }
 
+static void test_live_lease_standard_mixed_lever_profile_mode_alignment() {
+    // Verify resolveStandardProfileLeaseMode keeps full-envelope switching on [RL] Adaptive Espresso,
+    // aligns dual-limit actor commands to the active phase's mode on mixed Flow+Pressure standard
+    // profiles (e.g., Sir Lancelot's Lever), and never actuates SIMPLE soak/pause phases.
+    TEST_ASSERT_EQUAL_UINT8(
+        static_cast<uint8_t>(LiveLeasePumpMode::FLOW),
+        static_cast<uint8_t>(
+            resolveStandardProfileLeaseMode(LiveLeasePumpMode::FLOW, LiveLeasePumpMode::PRESSURE, true)));
+    TEST_ASSERT_EQUAL_UINT8(
+        static_cast<uint8_t>(LiveLeasePumpMode::PRESSURE),
+        static_cast<uint8_t>(
+            resolveStandardProfileLeaseMode(LiveLeasePumpMode::FLOW, LiveLeasePumpMode::PRESSURE, false)));
+    TEST_ASSERT_EQUAL_UINT8(
+        static_cast<uint8_t>(LiveLeasePumpMode::FLOW),
+        static_cast<uint8_t>(
+            resolveStandardProfileLeaseMode(LiveLeasePumpMode::PRESSURE, LiveLeasePumpMode::FLOW, false)));
+    TEST_ASSERT_EQUAL_UINT8(
+        static_cast<uint8_t>(LiveLeasePumpMode::SIMPLE),
+        static_cast<uint8_t>(
+            resolveStandardProfileLeaseMode(LiveLeasePumpMode::PRESSURE, LiveLeasePumpMode::SIMPLE, false)));
+
+    LiveBrewLease lease;
+    LiveBrewLeaseCommand cmd;
+    cmd.pressureTargetBar = 7.2f;
+    cmd.flowTargetMlS = 3.0f;
+    cmd.leaseDurationMs = 500u;
+    cmd.shadowOnly = false;
+    cmd.fullEnvelopeMode = false;
+
+    // Phase 1 (Flow fill, base = 4.0 ml/s): Actor proposes PRESSURE mode, aligned to FLOW -> accepted inside +/-1.2 ml/s!
+    cmd.mode = resolveStandardProfileLeaseMode(LiveLeasePumpMode::PRESSURE, LiveLeasePumpMode::FLOW, false);
+    TEST_ASSERT_TRUE(lease.submit(cmd, LiveLeasePumpMode::FLOW, 2.0f, 4.0f, 1000u, false, false));
+    LiveLeasePumpMode outMode = LiveLeasePumpMode::SIMPLE;
+    float outP = 0.0f, outQ = 0.0f;
+    TEST_ASSERT_TRUE(lease.resolve(1100u, LiveLeasePumpMode::FLOW, 2.0f, 4.0f, outMode, outP, outQ));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(LiveLeasePumpMode::FLOW), static_cast<uint8_t>(outMode));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 3.0f, outQ);
+
+    // Phase 2 (SIMPLE soak/pause): aligned to SIMPLE -> cleanly rejected, base pump untouched!
+    lease.clear();
+    cmd.mode = resolveStandardProfileLeaseMode(LiveLeasePumpMode::PRESSURE, LiveLeasePumpMode::SIMPLE, false);
+    TEST_ASSERT_FALSE(lease.submit(cmd, LiveLeasePumpMode::SIMPLE, 0.0f, 0.0f, 5000u, false, false));
+    TEST_ASSERT_FALSE(lease.isActive());
+
+    // Phase 3 (Pressure decline, base = 8.5 bar): Actor proposes FLOW mode, aligned to PRESSURE -> accepted & slew-clamped!
+    cmd.mode = resolveStandardProfileLeaseMode(LiveLeasePumpMode::FLOW, LiveLeasePumpMode::PRESSURE, false);
+    TEST_ASSERT_TRUE(lease.submit(cmd, LiveLeasePumpMode::PRESSURE, 8.5f, 4.0f, 8000u, false, false));
+    TEST_ASSERT_TRUE(lease.resolve(8100u, LiveLeasePumpMode::PRESSURE, 8.5f, 4.0f, outMode, outP, outQ));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(LiveLeasePumpMode::PRESSURE), static_cast<uint8_t>(outMode));
+    // First 250ms tick slew from 8.5 bar toward 7.2 bar: max step = 3.0 * 0.25 = 0.75 -> 7.75 bar!
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 7.75f, outP);
+}
+
 // ---------------------------------------------------------------------------
 // Group C — AutoTuning::Router On-Board vs Off-Board Boundary Isolation
 // ---------------------------------------------------------------------------
@@ -845,6 +898,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_live_lease_corridor_slew_and_deadman_expiry);
     RUN_TEST(test_live_lease_uint32_wraparound_and_invalid_inputs);
     RUN_TEST(test_live_lease_full_envelope_adaptive_mode_and_deadman_fallback);
+    RUN_TEST(test_live_lease_standard_mixed_lever_profile_mode_alignment);
     RUN_TEST(test_router_onboard_and_offboard_isolation);
     RUN_TEST(test_onboard_state_codec_roundtrip_and_zero_trust_corruption);
     RUN_TEST(test_event_set_overwrites_in_place_without_shadowing);
