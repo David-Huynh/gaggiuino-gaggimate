@@ -15,6 +15,7 @@ constexpr std::uint32_t BIN_FORMAT_VERSION = 1u;
 constexpr std::size_t BIN_HEADER_SIZE = 20u;
 constexpr std::uint32_t BIN_FLAG_SIGNED = 0x0001u;
 constexpr std::uint32_t H3_FLAG_USE_LOCAL_OVERRIDE = 0x0002u;
+constexpr std::uint32_t H3_FLAG_HAS_INTERACTION_PRIOR = 0x0004u;
 constexpr std::size_t MAX_H3_BIN_BYTES = 512u * 1024u;
 
 constexpr std::size_t REWARD_FEATURE_DIM = 22u;
@@ -76,6 +77,8 @@ class PreferenceH3Encoder {
     std::size_t embDim() const { return embDim_; }
     std::size_t maxHistoryPairs() const { return maxHistoryPairs_; }
     bool useLocalOverride() const { return useLocalOverride_; }
+    bool hasInteractionPrior() const { return hasInteractionPrior_; }
+    std::size_t interactionHiddenDim() const { return interactionHiddenDim_; }
     float logLengthscale() const { return logLengthscale_; }
     float kernelWeight() const { return kernelWeight_; }
     float temperature() const { return temperature_; }
@@ -107,6 +110,8 @@ class PreferenceH3Encoder {
     std::size_t embDim_ = 0;
     std::size_t maxHistoryPairs_ = 10;
     bool useLocalOverride_ = false;
+    bool hasInteractionPrior_ = false;
+    std::size_t interactionHiddenDim_ = 0;
     float logLengthscale_ = 0.0f;
     float kernelWeight_ = 1.0f;
     float temperature_ = 1.0f;
@@ -125,6 +130,13 @@ class PreferenceH3Encoder {
     std::vector<float> phiLnB_;  // [H]
     std::vector<float> phiFc2W_; // [E * H]
     std::vector<float> phiFc2B_; // [E]
+
+    std::vector<float> gIntFc1W_; // [H_int * 22]
+    std::vector<float> gIntFc1B_; // [H_int]
+    std::vector<float> gIntLnW_;  // [H_int]
+    std::vector<float> gIntLnB_;  // [H_int]
+    std::vector<float> gIntFc2W_; // [H_int]
+    float gIntFc2B_ = 0.0f;
 };
 
 } // namespace EspressoRL

@@ -358,6 +358,8 @@ void PreferenceH3Encoder::clear() {
     embDim_ = 0;
     maxHistoryPairs_ = 10;
     useLocalOverride_ = false;
+    hasInteractionPrior_ = false;
+    interactionHiddenDim_ = 0;
     logLengthscale_ = 0.0f;
     kernelWeight_ = 1.0f;
     temperature_ = 1.0f;
@@ -374,6 +376,12 @@ void PreferenceH3Encoder::clear() {
     phiLnB_.clear();
     phiFc2W_.clear();
     phiFc2B_.clear();
+    gIntFc1W_.clear();
+    gIntFc1B_.clear();
+    gIntLnW_.clear();
+    gIntLnB_.clear();
+    gIntFc2W_.clear();
+    gIntFc2B_ = 0.0f;
 }
 
 bool PreferenceH3Encoder::loadFromBinary(const std::uint8_t *data, std::size_t size, const std::uint8_t *publicKey,
@@ -394,7 +402,7 @@ bool PreferenceH3Encoder::loadFromBinary(const std::uint8_t *data, std::size_t s
     if (magic != H3_BIN_MAGIC || version != BIN_FORMAT_VERSION) {
         return false;
     }
-    const std::uint32_t knownFlags = BIN_FLAG_SIGNED | H3_FLAG_USE_LOCAL_OVERRIDE;
+    const std::uint32_t knownFlags = BIN_FLAG_SIGNED | H3_FLAG_USE_LOCAL_OVERRIDE | H3_FLAG_HAS_INTERACTION_PRIOR;
     if ((flags & ~knownFlags) != 0u) {
         return false;
     }
@@ -476,6 +484,31 @@ bool PreferenceH3Encoder::loadFromBinary(const std::uint8_t *data, std::size_t s
         !h3ReadF32ArrayLE(payload, payloadBytes, off, b2.data(), b2.size())) {
         return false;
     }
+
+    const bool hasInt = (flags & H3_FLAG_HAS_INTERACTION_PRIOR) != 0u;
+    std::size_t hInt = 0u;
+    std::vector<float> iw1, ib1, ilnW, ilnB, iw2;
+    float ib2 = 0.0f;
+    if (hasInt) {
+        std::uint32_t intDim = 0u;
+        if (!h3ReadU32LE(payload, payloadBytes, off, intDim) || intDim < 4u || intDim > 256u) {
+            return false;
+        }
+        hInt = static_cast<std::size_t>(intDim);
+        iw1.resize(hInt * REWARD_FEATURE_DIM);
+        ib1.resize(hInt);
+        ilnW.resize(hInt);
+        ilnB.resize(hInt);
+        iw2.resize(hInt);
+        if (!h3ReadF32ArrayLE(payload, payloadBytes, off, iw1.data(), iw1.size()) ||
+            !h3ReadF32ArrayLE(payload, payloadBytes, off, ib1.data(), ib1.size()) ||
+            !h3ReadF32ArrayLE(payload, payloadBytes, off, ilnW.data(), ilnW.size()) ||
+            !h3ReadF32ArrayLE(payload, payloadBytes, off, ilnB.data(), ilnB.size()) ||
+            !h3ReadF32ArrayLE(payload, payloadBytes, off, iw2.data(), iw2.size()) ||
+            !h3ReadF32LE(payload, payloadBytes, off, ib2)) {
+            return false;
+        }
+    }
     if (off != payloadBytes) {
         return false; // Reject trailing unread bytes.
     }
@@ -484,6 +517,8 @@ bool PreferenceH3Encoder::loadFromBinary(const std::uint8_t *data, std::size_t s
     embDim_ = e;
     maxHistoryPairs_ = static_cast<std::size_t>(maxHist);
     useLocalOverride_ = (flags & H3_FLAG_USE_LOCAL_OVERRIDE) != 0u;
+    hasInteractionPrior_ = hasInt;
+    interactionHiddenDim_ = hInt;
     logLengthscale_ = logLs;
     kernelWeight_ = kw;
     temperature_ = temp;
@@ -500,6 +535,12 @@ bool PreferenceH3Encoder::loadFromBinary(const std::uint8_t *data, std::size_t s
     phiLnB_ = std::move(lnB);
     phiFc2W_ = std::move(w2);
     phiFc2B_ = std::move(b2);
+    gIntFc1W_ = std::move(iw1);
+    gIntFc1B_ = std::move(ib1);
+    gIntLnW_ = std::move(ilnW);
+    gIntLnB_ = std::move(ilnB);
+    gIntFc2W_ = std::move(iw2);
+    gIntFc2B_ = ib2;
     loaded_ = true;
     return true;
 }
@@ -662,6 +703,37 @@ bool PreferenceH3Encoder::scoreRaw(const RewardShotFeatures22 &features, const B
     for (std::size_t i = 0; i < REWARD_FEATURE_DIM; ++i) {
         gVal += xStd[i] * static_cast<double>(gLin_[i]) + (xStd[i] * xStd[i]) * static_cast<double>(gQuad_[i]) +
                 (relStd[i] * relStd[i]) * static_cast<double>(gRelQuad_[i]);
+    }
+    if (hasInteractionPrior_) {
+        const std::size_t hInt = interactionHiddenDim_;
+        std::vector<double> pre(hInt, 0.0);
+        double mean = 0.0;
+        for (std::size_t j = 0; j < hInt; ++j) {
+            const float *row = gIntFc1W_.data() + j * REWARD_FEATURE_DIM;
+            double acc = static_cast<double>(gIntFc1B_[j]);
+            for (std::size_t k = 0; k < REWARD_FEATURE_DIM; ++k) {
+                acc += xStd[k] * static_cast<double>(row[k]);
+            }
+            pre[j] = acc;
+            mean += acc;
+        }
+        mean /= static_cast<double>(hInt);
+        double var = 0.0;
+        for (std::size_t j = 0; j < hInt; ++j) {
+            const double d = pre[j] - mean;
+            var += d * d;
+        }
+        var /= static_cast<double>(hInt);
+        const double invStd = 1.0 / std::sqrt(var + 1e-5);
+        double gIntAcc = static_cast<double>(gIntFc2B_);
+        for (std::size_t j = 0; j < hInt; ++j) {
+            const double ln =
+                (pre[j] - mean) * invStd * static_cast<double>(gIntLnW_[j]) + static_cast<double>(gIntLnB_[j]);
+            const double xc = std::clamp(ln, -60.0, 60.0);
+            const double act = xc / (1.0 + std::exp(-xc)); // SiLU
+            gIntAcc += act * static_cast<double>(gIntFc2W_[j]);
+        }
+        gVal += gIntAcc;
     }
 
     if (history.comparisons.empty()) {

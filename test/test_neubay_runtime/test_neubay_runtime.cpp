@@ -924,6 +924,163 @@ void test_paired_loader_override_and_bundled_fallback() {
     TEST_ASSERT_FALSE(h3.isLoaded());
 }
 
+// ---------------------------------------------------------------------------
+// Test 10: H3-v2 Interaction Prior Binary Loading, Exact Scoring & Zero-Trust Rejection
+// ---------------------------------------------------------------------------
+
+void test_h3_v2_interaction_prior_load_scoring_and_tamper() {
+    std::vector<std::uint8_t> actorBin, h3V1Bin;
+    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, h3V1Bin));
+
+    PreferenceH3Encoder h3V1;
+    TEST_ASSERT_TRUE(h3V1.loadFromBinary(h3V1Bin.data(), h3V1Bin.size()));
+    TEST_ASSERT_FALSE(h3V1.hasInteractionPrior());
+    TEST_ASSERT_EQUAL_UINT32(0u, static_cast<std::uint32_t>(h3V1.interactionHiddenDim()));
+
+    auto appendU32 = [](std::vector<std::uint8_t> &buf, std::uint32_t v) {
+        buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+    };
+    auto appendF32 = [&](std::vector<std::uint8_t> &buf, float v) {
+        std::uint32_t bits = 0u;
+        std::memcpy(&bits, &v, sizeof(float));
+        appendU32(buf, bits);
+    };
+    auto finalizeH3Header = [](std::vector<std::uint8_t> &buf, std::uint32_t flags) {
+        const std::uint32_t payloadLen = static_cast<std::uint32_t>(buf.size() - BIN_HEADER_SIZE);
+        const std::uint32_t crc = computeBinaryCrc32(buf.data() + BIN_HEADER_SIZE, payloadLen);
+        auto writeU32 = [&](std::size_t off, std::uint32_t v) {
+            buf[off + 0u] = static_cast<std::uint8_t>(v & 0xFFu);
+            buf[off + 1u] = static_cast<std::uint8_t>((v >> 8u) & 0xFFu);
+            buf[off + 2u] = static_cast<std::uint8_t>((v >> 16u) & 0xFFu);
+            buf[off + 3u] = static_cast<std::uint8_t>((v >> 24u) & 0xFFu);
+        };
+        writeU32(8u, flags);
+        writeU32(12u, payloadLen);
+        writeU32(16u, crc);
+    };
+
+    const std::uint32_t baseFlags = static_cast<std::uint32_t>(h3V1Bin[8]) |
+                                    (static_cast<std::uint32_t>(h3V1Bin[9]) << 8u) |
+                                    (static_cast<std::uint32_t>(h3V1Bin[10]) << 16u) |
+                                    (static_cast<std::uint32_t>(h3V1Bin[11]) << 24u);
+    const std::uint32_t v2Flags = baseFlags | H3_FLAG_HAS_INTERACTION_PRIOR;
+
+    // Build a deterministic H3-v2 binary (hInt = 4) appending g_int weights to the production H3R1 payload.
+    constexpr std::size_t kHInt = 4u;
+    std::vector<float> iw1(kHInt * REWARD_FEATURE_DIM, 0.0f);
+    for (std::size_t j = 0; j < kHInt; ++j) {
+        for (std::size_t k = 0; k < REWARD_FEATURE_DIM; ++k) {
+            iw1[j * REWARD_FEATURE_DIM + k] = 0.05f * static_cast<float>(static_cast<int>((j + 1u) * (k % 5u)) - 4);
+        }
+    }
+    const std::array<float, kHInt> ib1 = {0.10f, -0.20f, 0.05f, 0.15f};
+    const std::array<float, kHInt> ilnW = {1.10f, 0.90f, 1.05f, 0.95f};
+    const std::array<float, kHInt> ilnB = {0.02f, -0.04f, 0.03f, -0.01f};
+    const std::array<float, kHInt> iw2 = {0.35f, -0.25f, 0.40f, -0.15f};
+    const float ib2 = 0.12f;
+
+    std::vector<std::uint8_t> h3V2Bin = h3V1Bin;
+    appendU32(h3V2Bin, static_cast<std::uint32_t>(kHInt));
+    for (float v : iw1) appendF32(h3V2Bin, v);
+    for (float v : ib1) appendF32(h3V2Bin, v);
+    for (float v : ilnW) appendF32(h3V2Bin, v);
+    for (float v : ilnB) appendF32(h3V2Bin, v);
+    for (float v : iw2) appendF32(h3V2Bin, v);
+    appendF32(h3V2Bin, ib2);
+    finalizeH3Header(h3V2Bin, v2Flags);
+
+    PreferenceH3Encoder h3V2;
+    TEST_ASSERT_TRUE(h3V2.loadFromBinary(h3V2Bin.data(), h3V2Bin.size()));
+    TEST_ASSERT_TRUE(h3V2.isLoaded());
+    TEST_ASSERT_TRUE(h3V2.hasInteractionPrior());
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(kHInt),
+                             static_cast<std::uint32_t>(h3V2.interactionHiddenDim()));
+
+    // Verify exact closed-form cold score delta g_int(x_std) / temperature.
+    const RewardShotFeatures22 feat = {
+        2.4f, 18.5f, 28.0f, 6.2f, 1.8f, 1.2f, 1.9f, 2.3f, 1.1f, 8.8f, 6.9f,
+        2.1f, 0.25f, 93.0f, 0.62f, 0.88f, 0.18f, 1.15f, 0.09f, 0.14f, 0.35f, 0.0f,
+    };
+    std::array<double, REWARD_FEATURE_DIM> xStd{};
+    TEST_ASSERT_TRUE(h3V2.standardize(feat, xStd));
+    std::array<double, kHInt> pre{};
+    double mean = 0.0;
+    for (std::size_t j = 0; j < kHInt; ++j) {
+        double acc = static_cast<double>(ib1[j]);
+        for (std::size_t k = 0; k < REWARD_FEATURE_DIM; ++k) {
+            acc += xStd[k] * static_cast<double>(iw1[j * REWARD_FEATURE_DIM + k]);
+        }
+        pre[j] = acc;
+        mean += acc;
+    }
+    mean /= static_cast<double>(kHInt);
+    double var = 0.0;
+    for (std::size_t j = 0; j < kHInt; ++j) {
+        const double d = pre[j] - mean;
+        var += d * d;
+    }
+    var /= static_cast<double>(kHInt);
+    const double invStd = 1.0 / std::sqrt(var + 1e-5);
+    double expectedGInt = static_cast<double>(ib2);
+    for (std::size_t j = 0; j < kHInt; ++j) {
+        const double ln = (pre[j] - mean) * invStd * static_cast<double>(ilnW[j]) + static_cast<double>(ilnB[j]);
+        const double silu = ln / (1.0 + std::exp(-ln));
+        expectedGInt += silu * static_cast<double>(iw2[j]);
+    }
+
+    double sV1 = 0.0, sV2 = 0.0;
+    TEST_ASSERT_TRUE(h3V1.scoreRaw(feat, BeanPreferenceHistory{}, sV1));
+    TEST_ASSERT_TRUE(h3V2.scoreRaw(feat, BeanPreferenceHistory{}, sV2));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, expectedGInt, sV2 - sV1);
+    TEST_ASSERT_TRUE(std::fabs(expectedGInt) > 1e-3);
+
+    double sV1Cal = 0.0, sV2Cal = 0.0;
+    TEST_ASSERT_TRUE(h3V1.score(feat, BeanPreferenceHistory{}, sV1Cal));
+    TEST_ASSERT_TRUE(h3V2.score(feat, BeanPreferenceHistory{}, sV2Cal));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, expectedGInt / static_cast<double>(h3V2.temperature()), sV2Cal - sV1Cal);
+
+    // Zero-trust rejections: flag set without payload, hInt out of [4, 256], truncated, trailing, and NaN weight.
+    {
+        auto flagOnly = h3V1Bin;
+        finalizeH3Header(flagOnly, v2Flags);
+        PreferenceH3Encoder bad;
+        TEST_ASSERT_FALSE(bad.loadFromBinary(flagOnly.data(), flagOnly.size()));
+    }
+    {
+        auto badSmall = h3V2Bin;
+        const std::size_t metaOff = h3V1Bin.size();
+        badSmall[metaOff] = 3u; // hInt = 3 < 4
+        finalizeH3Header(badSmall, v2Flags);
+        PreferenceH3Encoder bad;
+        TEST_ASSERT_FALSE(bad.loadFromBinary(badSmall.data(), badSmall.size()));
+    }
+    {
+        auto truncated = h3V2Bin;
+        truncated.resize(truncated.size() - 4u);
+        finalizeH3Header(truncated, v2Flags);
+        PreferenceH3Encoder bad;
+        TEST_ASSERT_FALSE(bad.loadFromBinary(truncated.data(), truncated.size()));
+    }
+    {
+        auto trailing = h3V2Bin;
+        appendF32(trailing, 0.0f);
+        finalizeH3Header(trailing, v2Flags);
+        PreferenceH3Encoder bad;
+        TEST_ASSERT_FALSE(bad.loadFromBinary(trailing.data(), trailing.size()));
+    }
+    {
+        auto nanWeight = h3V2Bin;
+        const float qNan = std::numeric_limits<float>::quiet_NaN();
+        std::memcpy(nanWeight.data() + nanWeight.size() - 4u, &qNan, sizeof(float));
+        finalizeH3Header(nanWeight, v2Flags);
+        PreferenceH3Encoder bad;
+        TEST_ASSERT_FALSE(bad.loadFromBinary(nanWeight.data(), nanWeight.size()));
+    }
+}
+
 extern "C" {
 void setUp(void) {}
 void tearDown(void) {}
@@ -940,5 +1097,6 @@ int main() {
     RUN_TEST(test_resolve_target_yield_hint_adaptive_vs_standard_profiles);
     RUN_TEST(test_staged_actor_history_gating_rules);
     RUN_TEST(test_resolve_initial_live_targets_and_phase0_slew);
+    RUN_TEST(test_h3_v2_interaction_prior_load_scoring_and_tamper);
     return UNITY_END();
 }
