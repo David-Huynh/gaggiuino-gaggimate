@@ -10,5 +10,6 @@
 #include "OnBoardOptimizationMode.h"
 #include "OnBoardStateCodec.h"
 #include "PreferenceH3Encoder.h"
+#include "SequenceRbRLEncoder.h"
 
 #endif // ESPRESSORL_CORE_H

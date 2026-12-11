@@ -3,6 +3,7 @@
 
 #include "HydraulicControl.h"
 #include "PreferenceH3Encoder.h"
+#include "SequenceRbRLEncoder.h"
 
 #include <array>
 #include <cstddef>
@@ -18,6 +19,7 @@ constexpr std::uint32_t ACTOR_FLAG_WINNER_SUMMARY = 0x0008u;
 constexpr std::uint32_t ACTOR_FLAG_DEEPSETS = 0x0010u;
 constexpr std::uint32_t ACTOR_FLAG_DEEPSETS_H3_ONLY = 0x0020u;
 constexpr std::uint32_t ACTOR_FLAG_INT8_PER_CHANNEL = 0x0040u;
+constexpr std::uint32_t ACTOR_FLAG_ENCODER_SEQUENCE_A3 = 0x0080u;
 constexpr float MAX_INT8_ROW_SCALE = 1.0e6f;
 constexpr std::size_t MAX_ACTOR_BIN_BYTES = 2u * 1024u * 1024u;
 
@@ -37,6 +39,11 @@ enum class HistoryEncodingMode : std::uint8_t {
     WinnerSummary = 1,
     DeepSetsAttention = 2,
     DeepSetsH3Only = 3,
+};
+
+enum class HistoryEncoderType : std::uint8_t {
+    H3V2 = 0,
+    SequenceRbRLA3 = 1,
 };
 
 enum class StylePumpMode : std::uint8_t {
@@ -195,6 +202,8 @@ class NeubayActorRuntime {
     bool skipBeanContext() const { return skipBeanContext_; }
     bool dualLimit() const { return dualLimit_; }
     HistoryEncodingMode historyEncodingMode() const { return historyEncodingMode_; }
+    HistoryEncoderType historyEncoderType() const { return historyEncoderType_; }
+    bool usesSequenceA3Encoder() const { return historyEncoderType_ == HistoryEncoderType::SequenceRbRLA3; }
     std::size_t historySetHiddenDim() const { return historySetHiddenDim_; }
     std::size_t historySetOutDim() const { return historySetOutDim_; }
     bool hasHistorySetEncoder() const {
@@ -206,11 +215,17 @@ class NeubayActorRuntime {
     /// Size a reusable scratch workspace once after loading so all subsequent 4 Hz ticks are zero-heap.
     bool initWorkspace(NeubayActorWorkspace &workspace) const;
 
-    /// Compute the fixed-size pre-shot `BeanTasteContext` vector (including DeepSets Attention pooling when enabled).
+    /// Compute the fixed-size pre-shot `BeanTasteContext` vector using a legacy `H3R1` encoder.
     /// Call once between shots / pre-shot (not inside the 4 Hz loop).
     bool buildRuntimeBeanContext(const PreferenceH3Encoder &h3, const BeanPreferenceHistory &history, float doseInG,
                                  float targetYieldHintG, float roastLevelCode, const BrewStylePrior *stylePrior,
                                  std::vector<float> &outBeanContext) const;
+
+    /// Compute the fixed-size pre-shot `BeanTasteContext` vector using an `A3E1` Sequence RbRL encoder
+    /// from pre-encoded per-shot base embeddings (zero raw trajectory reads at brew start).
+    bool buildRuntimeBeanContextSequence(const SequenceRbRLEncoder &a3, const SequencePrecomputedHistory &history,
+                                         float doseInG, float targetYieldHintG, float roastLevelCode,
+                                         const BrewStylePrior *stylePrior, std::vector<float> &outBeanContext) const;
 
     /// Build the full `obsDim()` live observation vector into `workspace.obs` (zero heap allocation).
     bool buildLiveObservation(const LivePolicyTelemetry &telemetry, const float *beanContext,
@@ -267,6 +282,7 @@ class NeubayActorRuntime {
     bool skipBeanContext_ = false;
     bool dualLimit_ = false;
     HistoryEncodingMode historyEncodingMode_ = HistoryEncodingMode::LegacyMeanDiff;
+    HistoryEncoderType historyEncoderType_ = HistoryEncoderType::H3V2;
     std::size_t historySetHiddenDim_ = 0;
     std::size_t historySetOutDim_ = 0;
     std::size_t pairFeatureDim_ = 0;
@@ -301,19 +317,26 @@ struct NeubayPairLoadResult {
     bool loaded = false;
     bool usedActorOverride = false;
     bool usedH3Override = false;
+    bool usedSequenceA3 = false;
     std::size_t activeActorBytes = 0;
     std::size_t activeH3Bytes = 0;
 };
 
-/// Zero-trust paired loader: prefers valid override buffers (e.g., LittleFS `/rll/*.bin`)
-/// when present, falls back independently to bundled firmware defaults when an override is
-/// missing or corrupted, and atomically falls back to the paired bundled defaults if an
-/// override causes an Actor <-> H3 embedding dimension mismatch.
+/// Zero-trust paired loader for legacy `ACT1(H3) + H3R1` pairs.
 bool loadVerifiedNeubayPair(const NeubayModelSource &actorOverride, const NeubayModelSource &actorBundled,
                             const NeubayModelSource &h3Override, const NeubayModelSource &h3Bundled,
                             NeubayActorRuntime &outActor, PreferenceH3Encoder &outH3,
                             NeubayPairLoadResult &outResult, const std::uint8_t *publicKey = nullptr,
                             bool requireSignature = false);
+
+/// Zero-trust unified paired loader supporting BOTH `ACT1(A3) + A3E1` and legacy `ACT1(H3) + H3R1`.
+/// Enforces strict magic + encoder-type + embedding-dimension pairing and falls back atomically to the
+/// bundled pair if an override is missing, corrupted, tampered, or mismatched.
+bool loadVerifiedNeubayWithEncoder(const NeubayModelSource &actorOverride, const NeubayModelSource &actorBundled,
+                                   const NeubayModelSource &encoderOverride, const NeubayModelSource &encoderBundled,
+                                   NeubayActorRuntime &outActor, PreferenceH3Encoder &outH3,
+                                   SequenceRbRLEncoder &outA3, NeubayPairLoadResult &outResult,
+                                   const std::uint8_t *publicKey = nullptr, bool requireSignature = false);
 
 } // namespace EspressoRL
 

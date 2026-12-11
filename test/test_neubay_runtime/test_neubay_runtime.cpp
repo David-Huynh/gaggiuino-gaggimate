@@ -22,6 +22,7 @@
 #include "Ed25519Verify.cpp"
 #include "NeubayActorRuntime.cpp"
 #include "PreferenceH3Encoder.cpp"
+#include "SequenceRbRLEncoder.cpp"
 
 using namespace EspressoRL;
 
@@ -275,15 +276,99 @@ bool loadGoldenFixture(JsonVal &out) {
     return false;
 }
 
+bool loadA3GoldenFixture(JsonVal &out) {
+    const std::vector<std::string> paths = {
+        "../espressorl/tests/fixtures/esp32_neubay_a3_golden_v1.json",
+        "../../espressorl/tests/fixtures/esp32_neubay_a3_golden_v1.json",
+        "espressorl/tests/fixtures/esp32_neubay_a3_golden_v1.json",
+    };
+    std::string text;
+    for (const auto &p : paths) {
+        if (readFileText(p, text)) {
+            JsonParser parser(text);
+            return parser.parse(out);
+        }
+    }
+    return false;
+}
+
 bool loadProductionBinaries(std::vector<std::uint8_t> &actorBin, std::vector<std::uint8_t> &h3Bin) {
     const bool okA = loadFirstExistingBytes(
-        {"../espressorl/data/export/actor.bin", "../../espressorl/data/export/actor.bin",
-         "espressorl/data/export/actor.bin"},
+        {"models/rl/actor.bin", "../models/rl/actor.bin", "../espressorl/data/export/actor.bin",
+         "../../espressorl/data/export/actor.bin", "espressorl/data/export/actor.bin"},
         actorBin);
     const bool okH = loadFirstExistingBytes(
-        {"../espressorl/data/export/h3.bin", "../../espressorl/data/export/h3.bin", "espressorl/data/export/h3.bin"},
+        {"models/rl/h3.bin", "../models/rl/h3.bin", "../espressorl/data/export/h3.bin",
+         "../../espressorl/data/export/h3.bin", "espressorl/data/export/h3.bin"},
         h3Bin);
     return okA && okH;
+}
+
+std::vector<RewardTrajectorySample> parseTrajectorySamples(const JsonVal &raw) {
+    const std::size_t n = raw.at("elapsed_s").arr.size();
+    std::vector<RewardTrajectorySample> samples(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        samples[i].elapsedS = static_cast<float>(raw.at("elapsed_s").arr[i].num);
+        samples[i].pressureBar = static_cast<float>(raw.at("pressure_bar").arr[i].num);
+        samples[i].pressureTargetBar =
+            raw.has("pressure_target_bar") ? static_cast<float>(raw.at("pressure_target_bar").arr[i].num) : 0.0f;
+        samples[i].beverageFlowGS = static_cast<float>(raw.at("beverage_flow_gs").arr[i].num);
+        samples[i].weightG = static_cast<float>(raw.at("weight_g").arr[i].num);
+        samples[i].temperatureC = static_cast<float>(raw.at("temperature_c").arr[i].num);
+        samples[i].valveOpen = (raw.at("valve_open").arr[i].num > 0.5);
+        samples[i].systemInfo = static_cast<std::uint8_t>(raw.at("system_info").arr[i].num);
+    }
+    return samples;
+}
+
+std::vector<std::uint8_t> makeSyntheticH3V1Binary(std::size_t h = 8u, std::size_t e = 32u) {
+    std::vector<std::uint8_t> buf(BIN_HEADER_SIZE, 0u);
+    auto appendU32 = [&](std::uint32_t v) {
+        buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 8u) & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 16u) & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 24u) & 0xFFu));
+    };
+    auto appendF32 = [&](float v) {
+        std::uint32_t bits = 0u;
+        std::memcpy(&bits, &v, sizeof(float));
+        appendU32(bits);
+    };
+    appendU32(static_cast<std::uint32_t>(REWARD_FEATURE_DIM));
+    appendU32(static_cast<std::uint32_t>(h));
+    appendU32(static_cast<std::uint32_t>(e));
+    appendU32(10u);
+    appendF32(0.0f);  // log_lengthscale
+    appendF32(1.0f);  // kernel_weight
+    appendF32(1.4f);  // temperature
+    appendF32(2.0f);  // prior_strength
+    appendF32(0.25f); // local_prior_decay
+    for (std::size_t i = 0; i < REWARD_FEATURE_DIM; ++i) appendF32(0.0f); // median
+    for (std::size_t i = 0; i < REWARD_FEATURE_DIM; ++i) appendF32(1.0f); // scale
+    for (std::size_t i = 0; i < REWARD_FEATURE_DIM; ++i) appendF32(0.02f * static_cast<float>(i % 5u)); // g_lin
+    for (std::size_t i = 0; i < REWARD_FEATURE_DIM; ++i) appendF32(-0.01f); // g_quad
+    for (std::size_t i = 0; i < REWARD_FEATURE_DIM; ++i) appendF32(-0.005f); // g_rel_quad
+    for (std::size_t i = 0; i < h * 2u * REWARD_FEATURE_DIM; ++i) appendF32(0.02f * static_cast<float>(static_cast<int>(i % 7u) - 3));
+    for (std::size_t i = 0; i < h; ++i) appendF32(0.01f); // b1
+    for (std::size_t i = 0; i < h; ++i) appendF32(1.0f);  // ln_w
+    for (std::size_t i = 0; i < h; ++i) appendF32(0.0f);  // ln_b
+    for (std::size_t i = 0; i < e * h; ++i) appendF32(0.03f * static_cast<float>(static_cast<int>(i % 5u) - 2));
+    for (std::size_t i = 0; i < e; ++i) appendF32(0.0f);  // b2
+
+    const std::uint32_t payloadLen = static_cast<std::uint32_t>(buf.size() - BIN_HEADER_SIZE);
+    const std::uint32_t crc = computeBinaryCrc32(buf.data() + BIN_HEADER_SIZE, payloadLen);
+    auto writeU32 = [&](std::size_t off, std::uint32_t v) {
+        buf[off + 0u] = static_cast<std::uint8_t>(v & 0xFFu);
+        buf[off + 1u] = static_cast<std::uint8_t>((v >> 8u) & 0xFFu);
+        buf[off + 2u] = static_cast<std::uint8_t>((v >> 16u) & 0xFFu);
+        buf[off + 3u] = static_cast<std::uint8_t>((v >> 24u) & 0xFFu);
+    };
+    writeU32(0u, H3_BIN_MAGIC);
+    writeU32(4u, BIN_FORMAT_VERSION);
+    writeU32(8u, H3_FLAG_USE_LOCAL_OVERRIDE);
+    writeU32(12u, payloadLen);
+    writeU32(16u, crc);
+    return buf;
 }
 
 RewardShotFeatures22 parseVec22(const JsonVal &arrVal) {
@@ -389,40 +474,101 @@ void test_feature_extraction_22d_matches_python_golden() {
 }
 
 // ---------------------------------------------------------------------------
-// Test 2: Production H3R1 Binary Load + Cold/Multi-Pair Warm Score Parity
+// Test 2: Production A3E1 Binary Load, Trajectory Extraction & Cold/Warm Score Parity
 // ---------------------------------------------------------------------------
 
-void test_h3_production_binary_load_and_golden_scores() {
+void test_a3_sequence_trajectory_extraction_and_golden_scores() {
     JsonVal fixture;
-    TEST_ASSERT_TRUE(loadGoldenFixture(fixture));
-    std::vector<std::uint8_t> actorBin, h3Bin;
-    TEST_ASSERT_TRUE_MESSAGE(loadProductionBinaries(actorBin, h3Bin), "failed to load data/export/actor.bin or h3.bin");
+    TEST_ASSERT_TRUE_MESSAGE(loadA3GoldenFixture(fixture), "failed to load esp32_neubay_a3_golden_v1.json");
+    std::vector<std::uint8_t> actorBin, a3Bin;
+    TEST_ASSERT_TRUE_MESSAGE(loadProductionBinaries(actorBin, a3Bin), "failed to load models/rl/actor.bin or h3.bin");
 
-    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(fixture.at("h3_bin_bytes").num),
-                             static_cast<std::uint32_t>(h3Bin.size()));
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(fixture.at("a3_bin_bytes").num),
+                             static_cast<std::uint32_t>(a3Bin.size()));
 
-    PreferenceH3Encoder h3;
-    TEST_ASSERT_TRUE(h3.loadFromBinary(h3Bin.data(), h3Bin.size()));
-    TEST_ASSERT_TRUE(h3.isLoaded());
-    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(fixture.at("h3_meta").at("hidden_dim").num),
-                             static_cast<std::uint32_t>(h3.hiddenDim()));
-    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(fixture.at("h3_meta").at("emb_dim").num),
-                             static_cast<std::uint32_t>(h3.embDim()));
-    TEST_ASSERT_EQUAL(fixture.at("h3_meta").at("use_local_override").b, h3.useLocalOverride());
+    SequenceRbRLEncoder a3;
+    TEST_ASSERT_TRUE(a3.loadFromBinary(a3Bin.data(), a3Bin.size()));
+    TEST_ASSERT_TRUE(a3.isLoaded());
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(fixture.at("a3_meta").at("step_hidden_dim").num),
+                             static_cast<std::uint32_t>(a3.stepHiddenDim()));
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(fixture.at("a3_meta").at("emb_dim").num),
+                             static_cast<std::uint32_t>(a3.embDim()));
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(fixture.at("a3_meta").at("phi_hidden_dim").num),
+                             static_cast<std::uint32_t>(a3.phiHiddenDim()));
 
-    double maxDiff = 0.0;
+    // 1. Verify raw jittered-cadence trajectory extraction + filtering + encodeTrajectory parity.
+    const auto &tc = fixture.at("trajectory_extraction_case");
+    const auto tcSamples = parseTrajectorySamples(tc);
+    SequenceShotObservation obs{};
+    TEST_ASSERT_TRUE(extractSequenceTrajectory(tcSamples.data(), tcSamples.size(),
+                                               static_cast<float>(tc.at("dose_g").num), obs,
+                                               static_cast<float>(tc.at("roast_level_code").num)));
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(tc.at("expected_step_count").num),
+                             static_cast<std::uint32_t>(obs.stepCount));
+
+    const auto &expTerm = tc.at("expected_term").arr;
+    double maxTermDiff = 0.0;
+    for (std::size_t i = 0; i < SEQ_REWARD_TERM_DIM; ++i) {
+        const double d = std::fabs(static_cast<double>(obs.term[i]) - expTerm[i].num);
+        maxTermDiff = std::max(maxTermDiff, d);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, expTerm[i].num, static_cast<double>(obs.term[i]));
+    }
+
+    SequencePrecomputedShot encoded{};
+    TEST_ASSERT_TRUE(a3.encodeTrajectory(obs, encoded));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-4, tc.at("expected_r_curve").num, static_cast<double>(encoded.rCurve));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-4, tc.at("expected_r_term").num, static_cast<double>(encoded.rTerm));
+
+    const auto &expPhys = tc.at("expected_phys_8d").arr;
+    double maxPhysDiff = 0.0;
+    for (std::size_t i = 0; i < A3_PHYS_SUMMARY_DIM; ++i) {
+        const double d = std::fabs(static_cast<double>(encoded.phys8d[i]) - expPhys[i].num);
+        maxPhysDiff = std::max(maxPhysDiff, d);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, expPhys[i].num, static_cast<double>(encoded.phys8d[i]));
+    }
+
+    const auto &expBase = tc.at("expected_base_emb").arr;
+    double maxEmbDiff = 0.0;
+    for (std::size_t i = 0; i < a3.embDim(); ++i) {
+        const double d = std::fabs(static_cast<double>(encoded.baseEmb[i]) - expBase[i].num);
+        maxEmbDiff = std::max(maxEmbDiff, d);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, expBase[i].num, static_cast<double>(encoded.baseEmb[i]));
+    }
+
+    // 2. Encode the 3 catalog shots from raw telemetry and verify cold + warm score parity!
+    std::map<std::string, SequencePrecomputedShot> encodedShots;
+    for (const auto &kv : fixture.at("shots").obj) {
+        const auto &tel = kv.second.at("telemetry");
+        const auto smps = parseTrajectorySamples(tel);
+        SequenceShotObservation sObs{};
+        TEST_ASSERT_TRUE(extractSequenceTrajectory(smps.data(), smps.size(),
+                                                   static_cast<float>(tel.at("dose_g").num), sObs,
+                                                   static_cast<float>(tel.at("roast_level_code").num)));
+        SequencePrecomputedShot pre{};
+        TEST_ASSERT_TRUE(a3.encodeTrajectory(sObs, pre));
+        encodedShots[kv.first] = std::move(pre);
+    }
+
+    double maxScoreDiff = 0.0;
     double warmSoupScore = 0.0;
     double warmClassicScore = 0.0;
-    for (const auto &c : fixture.at("h3_cases").arr) {
-        const RewardShotFeatures22 feat = parseVec22(c.at("features"));
-        const BeanPreferenceHistory hist = parseHistory(c);
-        double score = 0.0;
-        TEST_ASSERT_TRUE(h3.score(feat, hist, score));
-        const double expected = c.at("expected_score").num;
-        const double diff = std::fabs(score - expected);
-        if (diff > maxDiff) {
-            maxDiff = diff;
+    for (const auto &c : fixture.at("a3_cases").arr) {
+        const auto &qShot = encodedShots.at(c.at("query").str);
+        SequencePrecomputedHistory hist;
+        for (const auto &p : c.at("history_pairs").arr) {
+            hist.comparisons.push_back(SequencePrecomputedPair{
+                encodedShots.at(p.at("winner").str),
+                encodedShots.at(p.at("loser").str),
+                static_cast<float>(p.at("confidence").num),
+            });
         }
+        for (const auto &ps : c.at("prior_shots").arr) {
+            hist.priorShots.push_back(encodedShots.at(ps.str));
+        }
+        double score = 0.0;
+        TEST_ASSERT_TRUE(a3.scoreFromPrecomputed(qShot, hist, score));
+        const double expected = c.at("expected_score").num;
+        maxScoreDiff = std::max(maxScoreDiff, std::fabs(score - expected));
         TEST_ASSERT_DOUBLE_WITHIN(1e-4, expected, score);
         if (c.at("name").str == "warm_soup_given_soup_history") {
             warmSoupScore = score;
@@ -431,29 +577,33 @@ void test_h3_production_binary_load_and_golden_scores() {
         }
     }
     TEST_ASSERT_TRUE(warmSoupScore > warmClassicScore);
-    std::printf("  [Parity] H3R1 scores max_abs_diff = %.3e (warm_soup=%.4f > warm_classic=%.4f)\n", maxDiff,
-                warmSoupScore, warmClassicScore);
+    std::printf("  [Parity] A3E1 (%u B): term=%.3e phys=%.3e emb=%.3e score=%.3e (warm_soup=%.4f > classic=%.4f)\n",
+                static_cast<unsigned>(a3Bin.size()), maxTermDiff, maxPhysDiff, maxEmbDiff, maxScoreDiff, warmSoupScore,
+                warmClassicScore);
 }
 
 // ---------------------------------------------------------------------------
-// Test 3: Production v6_deepsets ACT1 End-to-End Parity + DeepSets Permutation Invariance + Latency
+// Test 3: Production v9_single ACT1(A3) End-to-End Parity + DeepSets Permutation Invariance + Latency
 // ---------------------------------------------------------------------------
 
-void test_v6_deepsets_production_actor_full_pipeline_parity() {
+void test_v9_single_production_actor_full_pipeline_parity() {
     JsonVal fixture;
-    TEST_ASSERT_TRUE(loadGoldenFixture(fixture));
-    std::vector<std::uint8_t> actorBin, h3Bin;
-    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, h3Bin));
+    TEST_ASSERT_TRUE(loadA3GoldenFixture(fixture));
+    std::vector<std::uint8_t> actorBin, a3Bin;
+    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, a3Bin));
 
     TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(fixture.at("actor_bin_bytes").num),
                              static_cast<std::uint32_t>(actorBin.size()));
 
-    PreferenceH3Encoder h3;
-    TEST_ASSERT_TRUE(h3.loadFromBinary(h3Bin.data(), h3Bin.size()));
+    SequenceRbRLEncoder a3;
+    TEST_ASSERT_TRUE(a3.loadFromBinary(a3Bin.data(), a3Bin.size()));
 
     NeubayActorRuntime actor;
     TEST_ASSERT_TRUE(actor.loadFromBinary(actorBin.data(), actorBin.size()));
     TEST_ASSERT_TRUE(actor.isLoaded());
+    TEST_ASSERT_TRUE(actor.usesSequenceA3Encoder());
+    TEST_ASSERT_EQUAL(static_cast<int>(HistoryEncoderType::SequenceRbRLA3),
+                      static_cast<int>(actor.historyEncoderType()));
 
     const auto &meta = fixture.at("actor_meta");
     TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(meta.at("obs_dim").num),
@@ -475,6 +625,20 @@ void test_v6_deepsets_production_actor_full_pipeline_parity() {
     TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(meta.at("history_set_out_dim").num),
                              static_cast<std::uint32_t>(actor.historySetOutDim()));
 
+    // Encode catalog shots from raw telemetry through C++17 A3E1.
+    std::map<std::string, SequencePrecomputedShot> encodedShots;
+    for (const auto &kv : fixture.at("shots").obj) {
+        const auto &tel = kv.second.at("telemetry");
+        const auto smps = parseTrajectorySamples(tel);
+        SequenceShotObservation sObs{};
+        TEST_ASSERT_TRUE(extractSequenceTrajectory(smps.data(), smps.size(),
+                                                   static_cast<float>(tel.at("dose_g").num), sObs,
+                                                   static_cast<float>(tel.at("roast_level_code").num)));
+        SequencePrecomputedShot pre{};
+        TEST_ASSERT_TRUE(a3.encodeTrajectory(sObs, pre));
+        encodedShots[kv.first] = std::move(pre);
+    }
+
     NeubayActorWorkspace ws;
     TEST_ASSERT_TRUE(actor.initWorkspace(ws));
 
@@ -485,13 +649,23 @@ void test_v6_deepsets_production_actor_full_pipeline_parity() {
 
     for (const auto &sc : fixture.at("actor_scenarios").arr) {
         const BrewStylePrior sp = parseStylePrior(sc.at("style_prior"));
-        const BeanPreferenceHistory hist = parseHistory(sc);
+        SequencePrecomputedHistory hist;
+        for (const auto &p : sc.at("history_pairs").arr) {
+            hist.comparisons.push_back(SequencePrecomputedPair{
+                encodedShots.at(p.at("winner").str),
+                encodedShots.at(p.at("loser").str),
+                static_cast<float>(p.at("confidence").num),
+            });
+        }
+        for (const auto &ps : sc.at("prior_shots").arr) {
+            hist.priorShots.push_back(encodedShots.at(ps.str));
+        }
         const float dose = static_cast<float>(sc.at("dose_in_g").num);
         const float yHint = static_cast<float>(sc.at("target_yield_hint_g").num);
         const float roast = static_cast<float>(sc.at("roast_level_code").num);
 
         std::vector<float> beanCtx;
-        TEST_ASSERT_TRUE(actor.buildRuntimeBeanContext(h3, hist, dose, yHint, roast, &sp, beanCtx));
+        TEST_ASSERT_TRUE(actor.buildRuntimeBeanContextSequence(a3, hist, dose, yHint, roast, &sp, beanCtx));
 
         const auto &expCtx = sc.at("bean_context_vector").arr;
         TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(expCtx.size()),
@@ -506,10 +680,10 @@ void test_v6_deepsets_production_actor_full_pipeline_parity() {
 
         // Verify exact DeepSets permutation invariance when >= 2 pairs exist!
         if (hist.comparisons.size() >= 2u) {
-            BeanPreferenceHistory revHist = hist;
+            SequencePrecomputedHistory revHist = hist;
             std::reverse(revHist.comparisons.begin(), revHist.comparisons.end());
             std::vector<float> revCtx;
-            TEST_ASSERT_TRUE(actor.buildRuntimeBeanContext(h3, revHist, dose, yHint, roast, &sp, revCtx));
+            TEST_ASSERT_TRUE(actor.buildRuntimeBeanContextSequence(a3, revHist, dose, yHint, roast, &sp, revCtx));
             for (std::size_t i = 0; i < beanCtx.size(); ++i) {
                 TEST_ASSERT_DOUBLE_WITHIN(1e-5, static_cast<double>(beanCtx[i]), static_cast<double>(revCtx[i]));
             }
@@ -573,14 +747,13 @@ void test_v6_deepsets_production_actor_full_pipeline_parity() {
         TEST_ASSERT_TRUE(actor.stepRaw(ws));
     }
     const auto t1 = std::chrono::steady_clock::now();
-    const double usPerTick =
-        std::chrono::duration<double, std::micro>(t1 - t0).count() / 200.0;
+    const double usPerTick = std::chrono::duration<double, std::micro>(t1 - t0).count() / 200.0;
     TEST_ASSERT_TRUE(usPerTick < 5000.0);
     if (meta.has("quantize") && meta.at("quantize").str == "int8_per_channel") {
         TEST_ASSERT_TRUE(actor.isQuantizedInt8());
     }
     std::printf(
-        "  [Parity] v6_deepsets ACT1 (%s, %u B): ctx=%.3e obs=%.3e raw_act=%.3e cmd=%.3e | native_tick=%.1f us\n",
+        "  [Parity] v9_single ACT1(A3) (%s, %u B): ctx=%.3e obs=%.3e raw_act=%.3e cmd=%.3e | native_tick=%.1f us\n",
         actor.isQuantizedInt8() ? "int8_pc" : "fp32", static_cast<unsigned>(actorBin.size()),
         maxCtxDiff, maxObsDiff, maxActDiff, maxCmdDiff, usPerTick);
 }
@@ -590,8 +763,8 @@ void test_v6_deepsets_production_actor_full_pipeline_parity() {
 // ---------------------------------------------------------------------------
 
 void test_zero_trust_binary_validation_and_ed25519_signing() {
-    std::vector<std::uint8_t> actorBin, h3Bin;
-    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, h3Bin));
+    std::vector<std::uint8_t> actorBin, a3Bin;
+    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, a3Bin));
 
     std::uint8_t seed[ED25519_SEED_BYTES]{};
     std::uint8_t wrongSeed[ED25519_SEED_BYTES]{};
@@ -605,29 +778,32 @@ void test_zero_trust_binary_validation_and_ed25519_signing() {
     TEST_ASSERT_TRUE(ed25519DerivePublicKey(wrongSeed, wrongPubKey));
 
     const auto signedActor = signUnsignedBinary(actorBin, seed);
-    const auto signedH3 = signUnsignedBinary(h3Bin, seed);
+    const auto signedA3 = signUnsignedBinary(a3Bin, seed);
 
     NeubayActorRuntime actor;
-    PreferenceH3Encoder h3;
+    SequenceRbRLEncoder a3;
 
-    // 1. Valid Ed25519 signature succeeds.
+    // 1. Valid Ed25519 signature succeeds for both ACT1(A3) and A3E1.
     TEST_ASSERT_TRUE(actor.loadFromBinary(signedActor.data(), signedActor.size(), pubKey, true));
-    TEST_ASSERT_TRUE(h3.loadFromBinary(signedH3.data(), signedH3.size(), pubKey, true));
+    TEST_ASSERT_TRUE(a3.loadFromBinary(signedA3.data(), signedA3.size(), pubKey, true));
 
     // 2. Wrong public key rejected.
     TEST_ASSERT_FALSE(actor.loadFromBinary(signedActor.data(), signedActor.size(), wrongPubKey, true));
     TEST_ASSERT_FALSE(actor.isLoaded());
-    TEST_ASSERT_FALSE(h3.loadFromBinary(signedH3.data(), signedH3.size(), wrongPubKey, true));
-    TEST_ASSERT_FALSE(h3.isLoaded());
+    TEST_ASSERT_FALSE(a3.loadFromBinary(signedA3.data(), signedA3.size(), wrongPubKey, true));
+    TEST_ASSERT_FALSE(a3.isLoaded());
 
     // 3. Unsigned rejected when signature is required.
     TEST_ASSERT_FALSE(actor.loadFromBinary(actorBin.data(), actorBin.size(), pubKey, true));
-    TEST_ASSERT_FALSE(h3.loadFromBinary(h3Bin.data(), h3Bin.size(), pubKey, true));
+    TEST_ASSERT_FALSE(a3.loadFromBinary(a3Bin.data(), a3Bin.size(), pubKey, true));
 
-    // 4. 1-bit payload tamper rejected (CRC32 + Ed25519).
+    // 4. 1-bit payload tamper rejected (CRC32 + Ed25519) on both Actor and A3E1.
     auto badPayload = signedActor;
     badPayload[badPayload.size() / 2u] ^= 0x01u;
     TEST_ASSERT_FALSE(actor.loadFromBinary(badPayload.data(), badPayload.size(), pubKey, true));
+    auto badA3Payload = signedA3;
+    badA3Payload[badA3Payload.size() / 2u] ^= 0x02u;
+    TEST_ASSERT_FALSE(a3.loadFromBinary(badA3Payload.data(), badA3Payload.size(), pubKey, true));
 
     // 5. 1-bit signature tamper rejected.
     auto badSig = signedActor;
@@ -636,13 +812,16 @@ void test_zero_trust_binary_validation_and_ed25519_signing() {
 
     // 6. Truncated and trailing-byte buffers rejected.
     TEST_ASSERT_FALSE(actor.loadFromBinary(signedActor.data(), signedActor.size() - 8u, pubKey, true));
+    TEST_ASSERT_FALSE(a3.loadFromBinary(signedA3.data(), signedA3.size() - 8u, pubKey, true));
     auto trailing = signedActor;
     trailing.push_back(0x00u);
     TEST_ASSERT_FALSE(actor.loadFromBinary(trailing.data(), trailing.size(), pubKey, true));
 
-    // 7. Wrong magic rejected (feeding H3 binary to Actor loader and vice versa).
-    TEST_ASSERT_FALSE(actor.loadFromBinary(h3Bin.data(), h3Bin.size()));
-    TEST_ASSERT_FALSE(h3.loadFromBinary(actorBin.data(), actorBin.size()));
+    // 7. Wrong magic rejected (feeding A3E1 to Actor/H3 loaders and ACT1 to A3 loader).
+    PreferenceH3Encoder h3;
+    TEST_ASSERT_FALSE(actor.loadFromBinary(a3Bin.data(), a3Bin.size()));
+    TEST_ASSERT_FALSE(h3.loadFromBinary(a3Bin.data(), a3Bin.size()));
+    TEST_ASSERT_FALSE(a3.loadFromBinary(actorBin.data(), actorBin.size()));
 
     // 8. Mutually exclusive history flags rejected.
     auto badFlags = actorBin;
@@ -802,17 +981,18 @@ void test_resolve_initial_live_targets_and_phase0_slew() {
     TEST_ASSERT_FLOAT_WITHIN(1e-5f, 3.5f, extremeInit.pressureTargetBar); // clamped to soup maxP=3.5
     TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.5f, extremeInit.flowTargetMlS);     // clamped to soup minQ=1.5
 
-    // 6. Production v6_deepsets ACT1 tick-0 check: seeded Sir Lancelot's Lever has no artificial slew dip!
-    std::vector<std::uint8_t> actorBin, h3Bin;
-    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, h3Bin));
+    // 6. Production v9_single ACT1(A3) tick-0 check: seeded Sir Lancelot's Lever has no artificial slew dip!
+    std::vector<std::uint8_t> actorBin, a3Bin;
+    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, a3Bin));
     NeubayActorRuntime actor;
-    PreferenceH3Encoder h3;
+    SequenceRbRLEncoder a3;
     TEST_ASSERT_TRUE(actor.loadFromBinary(actorBin.data(), actorBin.size()));
-    TEST_ASSERT_TRUE(h3.loadFromBinary(h3Bin.data(), h3Bin.size()));
+    TEST_ASSERT_TRUE(a3.loadFromBinary(a3Bin.data(), a3Bin.size()));
     NeubayActorWorkspace ws;
     TEST_ASSERT_TRUE(actor.initWorkspace(ws));
     std::vector<float> beanCtx;
-    TEST_ASSERT_TRUE(actor.buildRuntimeBeanContext(h3, BeanPreferenceHistory{}, 20.5f, 51.0f, 0.0f, &lancelot, beanCtx));
+    TEST_ASSERT_TRUE(actor.buildRuntimeBeanContextSequence(a3, SequencePrecomputedHistory{}, 20.5f, 51.0f, 0.0f,
+                                                           &lancelot, beanCtx));
 
     LivePolicyTelemetry tel;
     tel.pressureBar = 4.1f;
@@ -877,29 +1057,37 @@ void test_safety_clamping_slew_limits_and_nan_rejection() {
 // ---------------------------------------------------------------------------
 
 void test_paired_loader_override_and_bundled_fallback() {
-    std::vector<std::uint8_t> actorBin, h3Bin;
-    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, h3Bin));
+    std::vector<std::uint8_t> actorBin, a3Bin;
+    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, a3Bin));
+    const std::vector<std::uint8_t> legacyH3Bin = makeSyntheticH3V1Binary(8u, 32u);
 
     const NeubayModelSource emptySrc{nullptr, 0u};
     const NeubayModelSource bundledActor{actorBin.data(), actorBin.size()};
-    const NeubayModelSource bundledH3{h3Bin.data(), h3Bin.size()};
+    const NeubayModelSource bundledA3{a3Bin.data(), a3Bin.size()};
+    const NeubayModelSource legacyH3Src{legacyH3Bin.data(), legacyH3Bin.size()};
 
     NeubayActorRuntime actor;
     PreferenceH3Encoder h3;
+    SequenceRbRLEncoder a3;
     NeubayPairLoadResult res;
 
-    // 1. No LittleFS overrides -> loads cleanly from bundled firmware defaults.
-    TEST_ASSERT_TRUE(loadVerifiedNeubayPair(emptySrc, bundledActor, emptySrc, bundledH3, actor, h3, res));
+    // 1. No LittleFS overrides -> loads cleanly from bundled firmware defaults (v9_single + A3E1).
+    TEST_ASSERT_TRUE(
+        loadVerifiedNeubayWithEncoder(emptySrc, bundledActor, emptySrc, bundledA3, actor, h3, a3, res));
     TEST_ASSERT_TRUE(res.loaded);
+    TEST_ASSERT_TRUE(res.usedSequenceA3);
+    TEST_ASSERT_TRUE(a3.isLoaded());
+    TEST_ASSERT_FALSE(h3.isLoaded());
     TEST_ASSERT_FALSE(res.usedActorOverride);
     TEST_ASSERT_FALSE(res.usedH3Override);
     TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(actorBin.size()),
                              static_cast<std::uint32_t>(res.activeActorBytes));
-    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(h3Bin.size()),
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(a3Bin.size()),
                              static_cast<std::uint32_t>(res.activeH3Bytes));
 
     // 2. Valid LittleFS override takes precedence over bundled default.
-    TEST_ASSERT_TRUE(loadVerifiedNeubayPair(bundledActor, bundledActor, emptySrc, bundledH3, actor, h3, res));
+    TEST_ASSERT_TRUE(
+        loadVerifiedNeubayWithEncoder(bundledActor, bundledActor, emptySrc, bundledA3, actor, h3, a3, res));
     TEST_ASSERT_TRUE(res.loaded);
     TEST_ASSERT_TRUE(res.usedActorOverride);
     TEST_ASSERT_FALSE(res.usedH3Override);
@@ -907,21 +1095,38 @@ void test_paired_loader_override_and_bundled_fallback() {
     // 3. Corrupted LittleFS override is rejected and seamlessly falls back to bundled default.
     std::vector<std::uint8_t> badActor = actorBin;
     badActor[badActor.size() / 2] ^= 0x04u;
-    std::vector<std::uint8_t> badH3 = h3Bin;
-    badH3[badH3.size() / 2] ^= 0x08u;
+    std::vector<std::uint8_t> badA3 = a3Bin;
+    badA3[badA3.size() / 2] ^= 0x08u;
     const NeubayModelSource badActorSrc{badActor.data(), badActor.size()};
-    const NeubayModelSource badH3Src{badH3.data(), badH3.size()};
+    const NeubayModelSource badA3Src{badA3.data(), badA3.size()};
 
-    TEST_ASSERT_TRUE(loadVerifiedNeubayPair(badActorSrc, bundledActor, badH3Src, bundledH3, actor, h3, res));
+    TEST_ASSERT_TRUE(
+        loadVerifiedNeubayWithEncoder(badActorSrc, bundledActor, badA3Src, bundledA3, actor, h3, a3, res));
     TEST_ASSERT_TRUE(res.loaded);
+    TEST_ASSERT_TRUE(res.usedSequenceA3);
     TEST_ASSERT_FALSE(res.usedActorOverride);
     TEST_ASSERT_FALSE(res.usedH3Override);
 
-    // 4. Both missing/corrupted -> fails cleanly (leaves runtimes unloaded for 3D static BO fallback).
-    TEST_ASSERT_FALSE(loadVerifiedNeubayPair(badActorSrc, emptySrc, badH3Src, emptySrc, actor, h3, res));
+    // 4. Zero-trust Actor(A3) <-> H3R1 type mismatch MUST be rejected & fall back atomically to bundled A3E1!
+    TEST_ASSERT_TRUE(
+        loadVerifiedNeubayWithEncoder(emptySrc, bundledActor, legacyH3Src, bundledA3, actor, h3, a3, res));
+    TEST_ASSERT_TRUE(res.loaded);
+    TEST_ASSERT_TRUE(res.usedSequenceA3);
+    TEST_ASSERT_FALSE(res.usedH3Override);
+    // And with no bundled fallback, mismatched (ACT1(A3), H3R1) MUST fail cleanly!
+    TEST_ASSERT_FALSE(
+        loadVerifiedNeubayWithEncoder(bundledActor, emptySrc, legacyH3Src, emptySrc, actor, h3, a3, res));
     TEST_ASSERT_FALSE(res.loaded);
     TEST_ASSERT_FALSE(actor.isLoaded());
     TEST_ASSERT_FALSE(h3.isLoaded());
+    TEST_ASSERT_FALSE(a3.isLoaded());
+
+    // 5. Both missing/corrupted -> fails cleanly (leaves runtimes unloaded for 3D static BO fallback).
+    TEST_ASSERT_FALSE(loadVerifiedNeubayWithEncoder(badActorSrc, emptySrc, badA3Src, emptySrc, actor, h3, a3, res));
+    TEST_ASSERT_FALSE(res.loaded);
+    TEST_ASSERT_FALSE(actor.isLoaded());
+    TEST_ASSERT_FALSE(h3.isLoaded());
+    TEST_ASSERT_FALSE(a3.isLoaded());
 }
 
 // ---------------------------------------------------------------------------
@@ -929,8 +1134,7 @@ void test_paired_loader_override_and_bundled_fallback() {
 // ---------------------------------------------------------------------------
 
 void test_h3_v2_interaction_prior_load_scoring_and_tamper() {
-    std::vector<std::uint8_t> actorBin, h3V1Bin;
-    TEST_ASSERT_TRUE(loadProductionBinaries(actorBin, h3V1Bin));
+    const std::vector<std::uint8_t> h3V1Bin = makeSyntheticH3V1Binary(8u, 32u);
 
     PreferenceH3Encoder h3V1;
     TEST_ASSERT_TRUE(h3V1.loadFromBinary(h3V1Bin.data(), h3V1Bin.size()));
@@ -1089,8 +1293,8 @@ void tearDown(void) {}
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_feature_extraction_22d_matches_python_golden);
-    RUN_TEST(test_h3_production_binary_load_and_golden_scores);
-    RUN_TEST(test_v6_deepsets_production_actor_full_pipeline_parity);
+    RUN_TEST(test_a3_sequence_trajectory_extraction_and_golden_scores);
+    RUN_TEST(test_v9_single_production_actor_full_pipeline_parity);
     RUN_TEST(test_zero_trust_binary_validation_and_ed25519_signing);
     RUN_TEST(test_safety_clamping_slew_limits_and_nan_rejection);
     RUN_TEST(test_paired_loader_override_and_bundled_fallback);

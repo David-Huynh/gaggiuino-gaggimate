@@ -29,6 +29,7 @@
 #include "OnBoardOptimizationMode.h"
 #include "OnBoardStateCodec.h"
 #include "PreferenceH3Encoder.cpp"
+#include "SequenceRbRLEncoder.cpp"
 
 using namespace EspressoRL;
 

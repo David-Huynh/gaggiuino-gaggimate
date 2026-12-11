@@ -24,20 +24,29 @@ import zlib
 
 ACT1_MAGIC = 0x31544341  # "ACT1" little-endian
 H3R1_MAGIC = 0x31523348  # "H3R1" little-endian
+A3E1_MAGIC = 0x31453341  # "A3E1" little-endian
 BIN_VERSION = 1
 BIN_HEADER_SIZE = 20
 BIN_FLAG_SIGNED = 0x0001
+ACTOR_FLAG_ENCODER_SEQUENCE_A3 = 0x0080
 ED25519_SIG_BYTES = 64
 MAX_ACTOR_BYTES = 2 * 1024 * 1024
 MAX_H3_BYTES = 512 * 1024
 
 
-def validate_rl_binary(data: bytes, expected_magic: int, max_bytes: int, label: str) -> dict[str, int | str]:
+def validate_rl_binary(
+    data: bytes,
+    expected_magic: int | tuple[int, ...],
+    max_bytes: int,
+    label: str,
+) -> dict[str, int | str]:
     if len(data) < BIN_HEADER_SIZE or len(data) > max_bytes:
         raise ValueError(f"{label}: size {len(data)} out of bounds [{BIN_HEADER_SIZE}, {max_bytes}]")
     magic, version, flags, payload_bytes, expected_crc = struct.unpack_from("<IIIII", data, 0)
-    if magic != expected_magic:
-        raise ValueError(f"{label}: invalid magic 0x{magic:08x} (expected 0x{expected_magic:08x})")
+    allowed = (expected_magic,) if isinstance(expected_magic, int) else tuple(expected_magic)
+    if magic not in allowed:
+        allowed_hex = ", ".join(f"0x{m:08x}" for m in allowed)
+        raise ValueError(f"{label}: invalid magic 0x{magic:08x} (expected {allowed_hex})")
     if version != BIN_VERSION:
         raise ValueError(f"{label}: unsupported version {version} (expected {BIN_VERSION})")
     sig_bytes = ED25519_SIG_BYTES if (flags & BIN_FLAG_SIGNED) else 0
@@ -48,6 +57,7 @@ def validate_rl_binary(data: bytes, expected_magic: int, max_bytes: int, label: 
     if actual_crc != expected_crc:
         raise ValueError(f"{label}: CRC32 mismatch (0x{actual_crc:08x} != 0x{expected_crc:08x})")
     return {
+        "magic": magic,
         "bytes": len(data),
         "flags": flags,
         "crc32": actual_crc,
@@ -74,7 +84,15 @@ def generate_embedded_rl_models(models_dir: Path, out_dir: Path, stub_only: bool
 
     if not stub_only and actor_path.is_file() and h3_path.is_file():
         actor_meta = validate_rl_binary(actor_path.read_bytes(), ACT1_MAGIC, MAX_ACTOR_BYTES, "actor.bin")
-        h3_meta = validate_rl_binary(h3_path.read_bytes(), H3R1_MAGIC, MAX_H3_BYTES, "h3.bin")
+        h3_meta = validate_rl_binary(h3_path.read_bytes(), (H3R1_MAGIC, A3E1_MAGIC), MAX_H3_BYTES, "h3.bin")
+        actor_expects_a3 = bool(int(actor_meta["flags"]) & ACTOR_FLAG_ENCODER_SEQUENCE_A3)
+        h3_is_a3 = int(h3_meta["magic"]) == A3E1_MAGIC
+        if actor_expects_a3 != h3_is_a3:
+            raise ValueError(
+                f"Actor/Encoder pair mismatch under {models_dir}: "
+                f"actor expects {'A3E1' if actor_expects_a3 else 'H3R1'}, "
+                f"but h3.bin is {'A3E1' if h3_is_a3 else 'H3R1'}"
+            )
         bundled = True
     elif not stub_only and (actor_path.is_file() != h3_path.is_file()):
         raise ValueError(

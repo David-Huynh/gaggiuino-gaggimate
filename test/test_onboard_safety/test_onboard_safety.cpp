@@ -494,6 +494,15 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
             pt.rewardFeatures[k] = -0.5f + 0.05f * static_cast<float>(k + p);
         }
         pt.recipeConfirmedForCpbo = (p < 2); // Point 2 simulates a Stage-2 manual/unconfirmed shot
+        pt.hasA3Embedding = (p > 0);
+        if (pt.hasA3Embedding) {
+            for (std::size_t k = 0; k < OnBoardStateCodec::A3_EMB_DIM; ++k) {
+                pt.a3BaseEmb[k] = 0.25f * static_cast<float>(p) - 0.03f * static_cast<float>(k);
+            }
+            for (std::size_t k = 0; k < OnBoardStateCodec::A3_PHYS_DIM; ++k) {
+                pt.a3Phys8d[k] = 0.1f * static_cast<float>(k + p);
+            }
+        }
         src.points.push_back(pt);
     }
     src.comparisons.push_back({1u, 0u, 0u, false}); // Stage 1 CPBO Dial-In comparison (excluded from H_bean)
@@ -535,6 +544,10 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
     TEST_ASSERT_FLOAT_WITHIN(1e-5f, src.points[2].rewardFeatures[21], dst.points[2].rewardFeatures[21]);
     TEST_ASSERT_TRUE(dst.points[0].recipeConfirmedForCpbo);
     TEST_ASSERT_FALSE(dst.points[2].recipeConfirmedForCpbo);
+    TEST_ASSERT_FALSE(dst.points[0].hasA3Embedding);
+    TEST_ASSERT_TRUE(dst.points[2].hasA3Embedding);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, src.points[2].a3BaseEmb[31], dst.points[2].a3BaseEmb[31]);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, src.points[2].a3Phys8d[7], dst.points[2].a3Phys8d[7]);
     TEST_ASSERT_EQUAL_UINT32(2u, static_cast<uint32_t>(dst.comparisons.size()));
     TEST_ASSERT_FALSE(dst.comparisons[0].forActorHistory);
     TEST_ASSERT_TRUE(dst.comparisons[1].forActorHistory);
@@ -581,6 +594,12 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
     badState.points[0].rewardFeatures[5] = std::numeric_limits<float>::quiet_NaN();
     TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
     badState = src;
+    badState.points[2].a3BaseEmb[7] = std::numeric_limits<float>::quiet_NaN();
+    TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
+    badState = src;
+    badState.points[2].a3Phys8d[3] = std::numeric_limits<float>::infinity();
+    TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
+    badState = src;
     badState.comparisons.push_back({0u, 0u, 0u, false}); // self-comparison invalid
     TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
 
@@ -617,6 +636,35 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
             OnBoardStateCodec::crc32(badFlagBytes.data() + OnBoardStateCodec::HEADER_SIZE, payloadLen);
         std::memcpy(badFlagBytes.data() + 12, &crc, sizeof(crc));
         TEST_ASSERT_FALSE(OnBoardStateCodec::decode(badFlagBytes.data(), badFlagBytes.size(), dst));
+    }
+
+    // 7. Backward compatibility: valid V5 binary state WITH points (omitting V6 A3 fields) decodes cleanly!
+    {
+        OnBoardStateCodec::PersistedState v5OnePt = src;
+        v5OnePt.points.resize(1);
+        v5OnePt.points[0].hasA3Embedding = false;
+        v5OnePt.comparisons.clear();
+        v5OnePt.bestPointIndex = 0u;
+        v5OnePt.hasLatestRecommendation = false;
+        std::vector<std::uint8_t> v6Bytes;
+        TEST_ASSERT_TRUE(OnBoardStateCodec::encode(v5OnePt, v6Bytes));
+        // Layout tail for 1 point + 0 comparisons + no rec: [recipeConfirmed(1), hasA3Embedding(1), cmpCount(2), hasRec(1)].
+        // Removing the single `hasA3Embedding` byte at size()-4 yields an exact V5 payload!
+        std::vector<std::uint8_t> v5Bytes = v6Bytes;
+        v5Bytes.erase(v5Bytes.end() - 4);
+        const std::uint16_t v5Ver = 5u;
+        const std::uint32_t v5PayloadLen = static_cast<std::uint32_t>(v5Bytes.size() - OnBoardStateCodec::HEADER_SIZE);
+        const std::uint32_t v5Crc =
+            OnBoardStateCodec::crc32(v5Bytes.data() + OnBoardStateCodec::HEADER_SIZE, v5PayloadLen);
+        std::memcpy(v5Bytes.data() + 4, &v5Ver, sizeof(v5Ver));
+        std::memcpy(v5Bytes.data() + 8, &v5PayloadLen, sizeof(v5PayloadLen));
+        std::memcpy(v5Bytes.data() + 12, &v5Crc, sizeof(v5Crc));
+        OnBoardStateCodec::PersistedState v5Dst;
+        TEST_ASSERT_TRUE(OnBoardStateCodec::decode(v5Bytes.data(), v5Bytes.size(), v5Dst));
+        TEST_ASSERT_EQUAL_UINT32(1u, static_cast<uint32_t>(v5Dst.points.size()));
+        TEST_ASSERT_EQUAL_STRING("shot_001", v5Dst.points[0].shotId.c_str());
+        TEST_ASSERT_FALSE(v5Dst.points[0].hasA3Embedding);
+        TEST_ASSERT_TRUE(v5Dst.points[0].hasRewardFeatures);
     }
 }
 

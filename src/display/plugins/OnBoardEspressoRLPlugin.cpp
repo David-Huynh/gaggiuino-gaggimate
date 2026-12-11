@@ -416,6 +416,7 @@ bool parsePinnedPubKeyHex(const char *hexPub, std::uint8_t out[EspressoRL::ED255
 
 struct OnBoardEspressoRLPlugin::Workspace {
     EspressoRL::PreferenceH3Encoder h3;
+    EspressoRL::SequenceRbRLEncoder a3;
     EspressoRL::NeubayActorRuntime actor;
     EspressoRL::NeubayActorWorkspace actorWs;
     EspressoRL::BrewStylePrior activeStylePrior = EspressoRL::BrewStylePrior::openAdaptive();
@@ -434,6 +435,9 @@ struct OnBoardEspressoRLPlugin::Workspace {
         std::string shotId;
         AutoTuning::Timestamp timestamp = 0;
         bool recipeConfirmedForCpbo = true;
+        bool hasA3Embedding = false;
+        std::array<float, OnBoardStateCodec::A3_EMB_DIM> a3BaseEmb{};
+        std::array<float, OnBoardStateCodec::A3_PHYS_DIM> a3Phys8d{};
     };
 
     struct StoredComparison {
@@ -478,6 +482,48 @@ struct OnBoardEspressoRLPlugin::Workspace {
             }
         }
         return n;
+    }
+
+    bool hasActiveEncoder() const {
+        return actor.isLoaded() && (actor.usesSequenceA3Encoder() ? a3.isLoaded() : h3.isLoaded());
+    }
+
+    EspressoRL::SequencePrecomputedHistory buildSequencePreferenceHistory() const {
+        EspressoRL::SequencePrecomputedHistory hist;
+        std::vector<bool> includedPoint(points.size(), false);
+        auto toPreShot = [](const CpboPoint &pt) {
+            EspressoRL::SequencePrecomputedShot s;
+            s.baseEmb.assign(pt.a3BaseEmb.begin(), pt.a3BaseEmb.end());
+            s.phys8d = pt.a3Phys8d;
+            return s;
+        };
+        for (const auto &cmp : comparisons) {
+            if (!cmp.forActorHistory || cmp.newIdx >= points.size() || cmp.anchorIdx >= points.size()) {
+                continue;
+            }
+            const auto &pNew = points[cmp.newIdx];
+            const auto &pAnc = points[cmp.anchorIdx];
+            if (!pNew.hasA3Embedding || !pAnc.hasA3Embedding) {
+                continue;
+            }
+            if (cmp.label == EspressoRL::PreferenceLabel::NEW_BETTER) {
+                hist.comparisons.push_back(EspressoRL::SequencePrecomputedPair{toPreShot(pNew), toPreShot(pAnc), 1.0f});
+                includedPoint[cmp.newIdx] = true;
+                includedPoint[cmp.anchorIdx] = true;
+            } else if (cmp.label == EspressoRL::PreferenceLabel::ANCHOR_BETTER) {
+                hist.comparisons.push_back(EspressoRL::SequencePrecomputedPair{toPreShot(pAnc), toPreShot(pNew), 1.0f});
+                includedPoint[cmp.newIdx] = true;
+                includedPoint[cmp.anchorIdx] = true;
+            }
+        }
+        // Only include Stage 2 shots in priorShots so A3's e_mean anchor is never pulled
+        // toward coarse/fine Stage 1 grind-exploration outliers.
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            if (includedPoint[i] && points[i].hasA3Embedding) {
+                hist.priorShots.push_back(toPreShot(points[i]));
+            }
+        }
+        return hist;
     }
 
     EspressoRL::BeanPreferenceHistory buildBeanPreferenceHistory() const {
@@ -892,7 +938,7 @@ bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted cons
     }
 
     std::unique_lock<std::mutex> lock(workspaceMutex_, std::try_to_lock);
-    if (lock.owns_lock() && workspace_->actor.isLoaded() && workspace_->h3.isLoaded()) {
+    if (lock.owns_lock() && workspace_->hasActiveEncoder()) {
         workspace_->activeStylePrior = stylePrior;
         workspace_->actorWs.resetHidden();
         // Zero-trust staged bean history gating:
@@ -903,10 +949,21 @@ bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted cons
         const bool hasMatchingBean = !activeBeanId.empty() && workspace_->activeBeanContextId == activeBeanId;
         const bool useBeanHistory = EspressoRL::shouldUseActorPreferenceHistory(
             hasMatchingBean, cpboDialInActive, workspace_->trustRegion.locallyConverged, tasteLearningEnabled);
-        const EspressoRL::BeanPreferenceHistory hist =
-            useBeanHistory ? workspace_->buildBeanPreferenceHistory() : EspressoRL::BeanPreferenceHistory{};
-        if (!workspace_->actor.buildRuntimeBeanContext(workspace_->h3, hist, liveDoseG_, liveTargetYieldG_, 0.0f,
-                                                       &workspace_->activeStylePrior, workspace_->activeBeanContext)) {
+        bool ctxOk = false;
+        if (workspace_->actor.usesSequenceA3Encoder()) {
+            const EspressoRL::SequencePrecomputedHistory seqHist =
+                useBeanHistory ? workspace_->buildSequencePreferenceHistory() : EspressoRL::SequencePrecomputedHistory{};
+            ctxOk = workspace_->actor.buildRuntimeBeanContextSequence(
+                workspace_->a3, seqHist, liveDoseG_, liveTargetYieldG_, 0.0f, &workspace_->activeStylePrior,
+                workspace_->activeBeanContext);
+        } else {
+            const EspressoRL::BeanPreferenceHistory hist =
+                useBeanHistory ? workspace_->buildBeanPreferenceHistory() : EspressoRL::BeanPreferenceHistory{};
+            ctxOk = workspace_->actor.buildRuntimeBeanContext(workspace_->h3, hist, liveDoseG_, liveTargetYieldG_, 0.0f,
+                                                              &workspace_->activeStylePrior,
+                                                              workspace_->activeBeanContext);
+        }
+        if (!ctxOk) {
             workspace_->activeBeanContext.clear();
             return false;
         }
@@ -1291,8 +1348,9 @@ void OnBoardEspressoRLPlugin::loadNeuralModels() {
     const EspressoRL::NeubayModelSource bundledH3Src{RlModelBundle::h3Data(), RlModelBundle::h3Size()};
 
     auto decodedH3 = makePsramUnique<EspressoRL::PreferenceH3Encoder>();
+    auto decodedA3 = makePsramUnique<EspressoRL::SequenceRbRLEncoder>();
     auto decodedActor = makePsramUnique<EspressoRL::NeubayActorRuntime>();
-    if (!decodedH3 || !decodedActor) {
+    if (!decodedH3 || !decodedA3 || !decodedActor) {
         modelsLoaded_.store(false, std::memory_order_release);
         return;
     }
@@ -1311,8 +1369,8 @@ void OnBoardEspressoRLPlugin::loadNeuralModels() {
 #endif
 
     EspressoRL::NeubayPairLoadResult loadRes{};
-    if (!EspressoRL::loadVerifiedNeubayPair(fsActorSrc, bundledActorSrc, fsH3Src, bundledH3Src, *decodedActor,
-                                            *decodedH3, loadRes, pubKeyPtr, requireSig)) {
+    if (!EspressoRL::loadVerifiedNeubayWithEncoder(fsActorSrc, bundledActorSrc, fsH3Src, bundledH3Src, *decodedActor,
+                                                   *decodedH3, *decodedA3, loadRes, pubKeyPtr, requireSig)) {
         modelsLoaded_.store(false, std::memory_order_release);
         actorOverrideInstalled_.store(false, std::memory_order_release);
         h3OverrideInstalled_.store(false, std::memory_order_release);
@@ -1322,7 +1380,8 @@ void OnBoardEspressoRLPlugin::loadNeuralModels() {
             std::lock_guard<std::mutex> lock(workspaceMutex_);
             syncCachedTelemetryLocked();
         }
-        ESP_LOGI(LOG_TAG, "No verified NEUBAY Actor+H3 pair available (fsActor=%d fsH3=%d bundled=%d); 3D BO fallback active",
+        ESP_LOGI(LOG_TAG,
+                 "No verified NEUBAY Actor+Encoder pair available (fsActor=%d fsEnc=%d bundled=%d); 3D BO fallback active",
                  hasFsActor ? 1 : 0, hasFsH3 ? 1 : 0, RlModelBundle::BUNDLED ? 1 : 0);
         return;
     }
@@ -1336,18 +1395,22 @@ void OnBoardEspressoRLPlugin::loadNeuralModels() {
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
         workspace_->h3 = std::move(*decodedH3);
+        workspace_->a3 = std::move(*decodedA3);
         workspace_->actor = std::move(*decodedActor);
         workspace_->actor.initWorkspace(workspace_->actorWs);
         syncCachedTelemetryLocked();
     }
-    ESP_LOGI(LOG_TAG, "Loaded verified NEUBAY Actor (%u KB, %s, obs=%u, mode=%u) + H3 (%u KB, %s, emb=%u)",
+    const unsigned embDim = loadRes.usedSequenceA3 ? static_cast<unsigned>(workspace_->a3.embDim())
+                                                   : static_cast<unsigned>(workspace_->h3.embDim());
+    ESP_LOGI(LOG_TAG, "Loaded verified NEUBAY Actor (%u KB, %s, obs=%u, mode=%u) + %s (%u KB, %s, emb=%u)",
              static_cast<unsigned>(loadRes.activeActorBytes / 1024u),
              loadRes.usedActorOverride ? "LittleFS override" : "bundled Flash",
              static_cast<unsigned>(workspace_->actor.obsDim()),
              static_cast<unsigned>(workspace_->actor.historyEncodingMode()),
+             loadRes.usedSequenceA3 ? "A3E1" : "H3R1",
              static_cast<unsigned>(loadRes.activeH3Bytes / 1024u),
              loadRes.usedH3Override ? "LittleFS override" : "bundled Flash",
-             static_cast<unsigned>(workspace_->h3.embDim()));
+             embDim);
 }
 
 bool OnBoardEspressoRLPlugin::installNeuralModelOverride(const char *kind, const std::uint8_t *bytes, std::size_t len,
@@ -1406,14 +1469,30 @@ bool OnBoardEspressoRLPlugin::installNeuralModelOverride(const char *kind, const
             return false;
         }
     } else {
-        auto testH3 = makePsramUnique<EspressoRL::PreferenceH3Encoder>();
-        if (!testH3) {
-            errorOut = "Out of PSRAM";
-            return false;
-        }
-        if (!testH3->loadFromBinary(bytes, len, pubKeyPtr, requireSig)) {
-            errorOut = "h3.bin failed H3R1 magic/CRC32/signature/schema verification";
-            return false;
+        const std::uint32_t encMagic = static_cast<std::uint32_t>(bytes[0]) |
+                                       (static_cast<std::uint32_t>(bytes[1]) << 8u) |
+                                       (static_cast<std::uint32_t>(bytes[2]) << 16u) |
+                                       (static_cast<std::uint32_t>(bytes[3]) << 24u);
+        if (encMagic == EspressoRL::A3_BIN_MAGIC) {
+            auto testA3 = makePsramUnique<EspressoRL::SequenceRbRLEncoder>();
+            if (!testA3) {
+                errorOut = "Out of PSRAM";
+                return false;
+            }
+            if (!testA3->loadFromBinary(bytes, len, pubKeyPtr, requireSig)) {
+                errorOut = "h3.bin failed A3E1 magic/CRC32/signature/schema verification";
+                return false;
+            }
+        } else {
+            auto testH3 = makePsramUnique<EspressoRL::PreferenceH3Encoder>();
+            if (!testH3) {
+                errorOut = "Out of PSRAM";
+                return false;
+            }
+            if (!testH3->loadFromBinary(bytes, len, pubKeyPtr, requireSig)) {
+                errorOut = "h3.bin failed H3R1/A3E1 magic/CRC32/signature/schema verification";
+                return false;
+            }
         }
     }
 
@@ -2191,6 +2270,9 @@ void OnBoardEspressoRLPlugin::loadPersistedState() {
                 pt.hasRewardFeatures = sp.hasRewardFeatures;
                 pt.rewardFeatures = sp.rewardFeatures;
                 pt.recipeConfirmedForCpbo = sp.recipeConfirmedForCpbo;
+                pt.hasA3Embedding = sp.hasA3Embedding;
+                pt.a3BaseEmb = sp.a3BaseEmb;
+                pt.a3Phys8d = sp.a3Phys8d;
                 workspace_->points.push_back(std::move(pt));
             }
             workspace_->comparisons.clear();
@@ -2349,6 +2431,9 @@ bool OnBoardEspressoRLPlugin::savePersistedState() {
             sp.hasRewardFeatures = pt.hasRewardFeatures;
             sp.rewardFeatures = pt.rewardFeatures;
             sp.recipeConfirmedForCpbo = pt.recipeConfirmedForCpbo;
+            sp.hasA3Embedding = pt.hasA3Embedding;
+            sp.a3BaseEmb = pt.a3BaseEmb;
+            sp.a3Phys8d = pt.a3Phys8d;
             st.points.push_back(std::move(sp));
         }
         st.comparisons.reserve(workspace_->comparisons.size());
@@ -2520,9 +2605,11 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
         activeStyle = deriveStylePriorFromProfile(pm->getSelectedProfile(), shot.doseG);
     }
 
-    // Extract canonical 22D H3 reward features + Darcy conductance outside the workspace lock.
+    // Extract canonical 22D H3 reward features, 2 Hz A3 trajectory, and Darcy conductance outside workspace lock.
     EspressoRL::RewardShotFeatures22 rewardFeat22{};
     bool hasRewardFeat = false;
+    EspressoRL::SequenceShotObservation seqObs{};
+    bool hasSeqObs = false;
     double obsConductance = -1.0;
     if (shot.samples.size() >= 2u && !shot.excludeFromOptimization) {
         std::vector<EspressoRL::RewardTrajectorySample, PsramStlAllocator<EspressoRL::RewardTrajectorySample>> rSamples(
@@ -2547,10 +2634,18 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
                 obsConductance = static_cast<double>(rewardFeat22[14]);
             }
         }
+        if (rSamples.size() >= 4u) {
+            hasSeqObs = EspressoRL::extractSequenceTrajectory(rSamples.data(), rSamples.size(), shot.doseG, seqObs, 0.0f);
+        }
     }
 
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
+        EspressoRL::SequencePrecomputedShot a3EncodedShot{};
+        bool hasA3Emb = false;
+        if (hasSeqObs && workspace_->a3.isLoaded() && workspace_->a3.embDim() == OnBoardStateCodec::A3_EMB_DIM) {
+            hasA3Emb = workspace_->a3.encodeTrajectory(seqObs, a3EncodedShot);
+        }
         const AutoTuning::Timestamp prevLastShotAt = workspace_->lastShotAt;
         const bool ingestEnabled = shot.localOptimizationEnabled || shot.tasteLearningOnly;
         if (ingestEnabled) {
@@ -2574,7 +2669,7 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
         const bool canIngestPoint =
             !shot.excludeFromOptimization && workspace_->findPointByShotId(shot.shotId) < 0 &&
             (shot.localOptimizationEnabled ? shot.hasUsableDose
-                                           : (shot.tasteLearningOnly && hasRewardFeat && shot.doseG > 1.0f));
+                                           : (shot.tasteLearningOnly && (hasRewardFeat || hasA3Emb) && shot.doseG > 1.0f));
         if (canIngestPoint) {
             const AutoTuning::RecipeDomain domain = controller_->getSettings().getRLRecipeDomain();
             auto pt = makePsramUnique<Workspace::CpboPoint>();
@@ -2595,6 +2690,11 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
                 pt->hasRewardFeatures = hasRewardFeat;
                 if (hasRewardFeat) {
                     pt->rewardFeatures = rewardFeat22;
+                }
+                pt->hasA3Embedding = hasA3Emb && a3EncodedShot.baseEmb.size() == OnBoardStateCodec::A3_EMB_DIM;
+                if (pt->hasA3Embedding) {
+                    std::copy_n(a3EncodedShot.baseEmb.begin(), OnBoardStateCodec::A3_EMB_DIM, pt->a3BaseEmb.begin());
+                    pt->a3Phys8d = a3EncodedShot.phys8d;
                 }
 
                 if (workspace_->points.size() >= MAX_CPBO_POINTS) {

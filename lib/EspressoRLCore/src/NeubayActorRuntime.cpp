@@ -577,6 +577,7 @@ void NeubayActorRuntime::clear() {
     skipBeanContext_ = false;
     dualLimit_ = false;
     historyEncodingMode_ = HistoryEncodingMode::LegacyMeanDiff;
+    historyEncoderType_ = HistoryEncoderType::H3V2;
     historySetHiddenDim_ = 0;
     historySetOutDim_ = 0;
     pairFeatureDim_ = 0;
@@ -637,11 +638,14 @@ bool NeubayActorRuntime::loadFromBinary(const std::uint8_t *data, std::size_t si
     }
     const std::uint32_t knownFlags = BIN_FLAG_SIGNED | ACTOR_FLAG_SKIP_BEAN_CONTEXT | ACTOR_FLAG_DUAL_LIMIT |
                                      ACTOR_FLAG_WINNER_SUMMARY | ACTOR_FLAG_DEEPSETS | ACTOR_FLAG_DEEPSETS_H3_ONLY |
-                                     ACTOR_FLAG_INT8_PER_CHANNEL;
+                                     ACTOR_FLAG_INT8_PER_CHANNEL | ACTOR_FLAG_ENCODER_SEQUENCE_A3;
     if ((flags & ~knownFlags) != 0u) {
         return false;
     }
     const bool useInt8 = (flags & ACTOR_FLAG_INT8_PER_CHANNEL) != 0u;
+    const HistoryEncoderType encType = ((flags & ACTOR_FLAG_ENCODER_SEQUENCE_A3) != 0u)
+                                           ? HistoryEncoderType::SequenceRbRLA3
+                                           : HistoryEncoderType::H3V2;
     const int histFlagCount = ((flags & ACTOR_FLAG_WINNER_SUMMARY) ? 1 : 0) +
                               ((flags & ACTOR_FLAG_DEEPSETS) ? 1 : 0) +
                               ((flags & ACTOR_FLAG_DEEPSETS_H3_ONLY) ? 1 : 0);
@@ -801,6 +805,7 @@ bool NeubayActorRuntime::loadFromBinary(const std::uint8_t *data, std::size_t si
     skipBeanContext_ = skipBean;
     dualLimit_ = dualLim;
     historyEncodingMode_ = histMode;
+    historyEncoderType_ = encType;
     historySetHiddenDim_ = setH;
     historySetOutDim_ = setO;
     pairFeatureDim_ = pairD;
@@ -905,7 +910,7 @@ bool NeubayActorRuntime::buildRuntimeBeanContext(const PreferenceH3Encoder &h3, 
                                                  float doseInG, float targetYieldHintG, float roastLevelCode,
                                                  const BrewStylePrior *stylePrior,
                                                  std::vector<float> &outBeanContext) const {
-    if (!loaded_ || !h3.isLoaded() || h3.embDim() != h3EmbDim_) {
+    if (!loaded_ || historyEncoderType_ != HistoryEncoderType::H3V2 || !h3.isLoaded() || h3.embDim() != h3EmbDim_) {
         return false;
     }
     if (!std::isfinite(doseInG) || !std::isfinite(targetYieldHintG) || !std::isfinite(roastLevelCode)) {
@@ -1044,6 +1049,191 @@ bool NeubayActorRuntime::buildRuntimeBeanContext(const PreferenceH3Encoder &h3, 
                     pairFeatsFlat.push_back(v);
                 }
                 for (float v : lPhys) {
+                    pairFeatsFlat.push_back(v);
+                }
+            }
+            pairFeatsFlat.push_back(logC);
+            pairLogConf.push_back(logC);
+        }
+    }
+
+    if (historyEncodingMode_ == HistoryEncodingMode::LegacyMeanDiff ||
+        historyEncodingMode_ == HistoryEncodingMode::DeepSetsH3Only) {
+        for (std::size_t e = 0; e < E; ++e) {
+            outBeanContext[cursor++] = static_cast<float>(std::clamp(meanWinEmb[e], -6.0, 6.0));
+        }
+        for (std::size_t e = 0; e < E; ++e) {
+            outBeanContext[cursor++] = static_cast<float>(std::clamp(tasteDirEmb[e], -6.0, 6.0));
+        }
+    } else {
+        for (std::size_t e = 0; e < E; ++e) {
+            outBeanContext[cursor++] = static_cast<float>(std::clamp(meanWinEmb[e], -6.0, 6.0));
+        }
+        for (std::size_t e = 0; e < E; ++e) {
+            outBeanContext[cursor++] = static_cast<float>(std::clamp(embPos[e], 0.0, 6.0));
+        }
+        for (std::size_t e = 0; e < E; ++e) {
+            outBeanContext[cursor++] = static_cast<float>(std::clamp(embNeg[e], 0.0, 6.0));
+        }
+        for (std::size_t k = 0; k < HISTORY_PHYS_SUMMARY_DIM; ++k) {
+            outBeanContext[cursor++] = static_cast<float>(std::clamp(winPhysMean[k], -4.0, 4.0));
+        }
+        for (std::size_t m = 0; m < HISTORY_SPLIT_MARGIN_DIM; ++m) {
+            outBeanContext[cursor++] = static_cast<float>(std::clamp(physRepelLow[m], 0.0, 4.0));
+        }
+        for (std::size_t m = 0; m < HISTORY_SPLIT_MARGIN_DIM; ++m) {
+            outBeanContext[cursor++] = static_cast<float>(std::clamp(physRepelHigh[m], 0.0, 4.0));
+        }
+    }
+
+    if (hasHistorySetEncoder()) {
+        std::vector<float> setEmb;
+        if (!encodeHistorySet(pairFeatsFlat, pairLogConf, nRecent, setEmb)) {
+            return false;
+        }
+        for (float v : setEmb) {
+            outBeanContext[cursor++] = v;
+        }
+    }
+
+    return cursor == expectedDim;
+}
+
+bool NeubayActorRuntime::buildRuntimeBeanContextSequence(const SequenceRbRLEncoder &a3,
+                                                         const SequencePrecomputedHistory &history, float doseInG,
+                                                         float targetYieldHintG, float roastLevelCode,
+                                                         const BrewStylePrior *stylePrior,
+                                                         std::vector<float> &outBeanContext) const {
+    if (!loaded_ || historyEncoderType_ != HistoryEncoderType::SequenceRbRLA3 || !a3.isLoaded() ||
+        a3.embDim() != h3EmbDim_) {
+        return false;
+    }
+    if (!std::isfinite(doseInG) || !std::isfinite(targetYieldHintG) || !std::isfinite(roastLevelCode)) {
+        return false;
+    }
+    const BrewStylePrior fallbackStyle = BrewStylePrior::openAdaptive();
+    const BrewStylePrior *activeStyle = nullptr;
+    if (dualLimit_) {
+        activeStyle = (stylePrior != nullptr) ? stylePrior : &fallbackStyle;
+        if (!activeStyle->isValid()) {
+            return false;
+        }
+    }
+
+    const float doseNorm = static_cast<float>(std::clamp((static_cast<double>(doseInG) - 18.0) / 4.0, -3.0, 3.0));
+    const float yieldNorm =
+        static_cast<float>(std::clamp((static_cast<double>(targetYieldHintG) - 36.0) / 18.0, -3.0, 3.0));
+    const float roastNorm = (roastLevelCode >= 1.0f && roastLevelCode <= 5.0f)
+                                ? static_cast<float>((static_cast<double>(roastLevelCode) - 3.0) / 2.0)
+                                : 0.0f;
+
+    const std::size_t expectedDim = beanContextDim();
+    outBeanContext.assign(expectedDim, 0.0f);
+
+    const std::size_t maxPairs = a3.maxHistoryPairs();
+    const std::size_t startIdx = (history.comparisons.size() > maxPairs) ? (history.comparisons.size() - maxPairs) : 0u;
+    const std::size_t nRecent = history.comparisons.size() - startIdx;
+    const float histConf = (nRecent > 0u) ? static_cast<float>(static_cast<double>(nRecent) /
+                                                               static_cast<double>(nRecent + 2u))
+                                          : 0.0f;
+
+    std::size_t cursor = 0u;
+    outBeanContext[cursor++] = doseNorm;
+    outBeanContext[cursor++] = yieldNorm;
+    outBeanContext[cursor++] = roastNorm;
+    outBeanContext[cursor++] = histConf;
+    if (activeStyle != nullptr) {
+        const auto sMeta = activeStyle->styleMetaFeatures();
+        for (float v : sMeta) {
+            outBeanContext[cursor++] = v;
+        }
+    }
+
+    if (nRecent == 0u) {
+        return true;
+    }
+
+    std::vector<double> eMean;
+    bool hasMean = false;
+    if (!a3.computeHistoryMeanBaseEmb(history, eMean, hasMean)) {
+        return false;
+    }
+
+    double confSum = 0.0;
+    for (std::size_t p = startIdx; p < history.comparisons.size(); ++p) {
+        const float c = history.comparisons[p].confidence;
+        if (!std::isfinite(c) || c <= 0.0f || c > 5.0f) {
+            return false;
+        }
+        confSum += static_cast<double>(c);
+    }
+    const double invConfSum = 1.0 / std::max(confSum, 1e-6);
+
+    const std::size_t E = h3EmbDim_;
+    std::vector<double> meanWinEmb(E, 0.0);
+    std::vector<double> tasteDirEmb(E, 0.0);
+    std::vector<double> embPos(E, 0.0);
+    std::vector<double> embNeg(E, 0.0);
+    std::array<double, HISTORY_PHYS_SUMMARY_DIM> winPhysMean{};
+    std::array<double, HISTORY_SPLIT_MARGIN_DIM> physRepelLow{};
+    std::array<double, HISTORY_SPLIT_MARGIN_DIM> physRepelHigh{};
+
+    std::vector<float> pairFeatsFlat;
+    std::vector<float> pairLogConf;
+    if (hasHistorySetEncoder()) {
+        pairFeatsFlat.reserve(nRecent * pairFeatureDim_);
+        pairLogConf.reserve(nRecent);
+    }
+
+    std::vector<double> wEmb, lEmb;
+    for (std::size_t p = startIdx; p < history.comparisons.size(); ++p) {
+        const auto &obs = history.comparisons[p];
+        if (!obs.winner.isValid(E) || !obs.loser.isValid(E)) {
+            return false;
+        }
+        const double cw = static_cast<double>(obs.confidence) * invConfSum;
+
+        if (!a3.encodePhiFromBase(obs.winner.baseEmb.data(), hasMean ? eMean.data() : nullptr, wEmb) ||
+            !a3.encodePhiFromBase(obs.loser.baseEmb.data(), hasMean ? eMean.data() : nullptr, lEmb)) {
+            return false;
+        }
+
+        for (std::size_t e = 0; e < E; ++e) {
+            const double diff = wEmb[e] - lEmb[e];
+            meanWinEmb[e] += wEmb[e] * cw;
+            tasteDirEmb[e] += diff * cw;
+            embPos[e] += std::max(0.0, diff) * cw;
+            embNeg[e] += std::max(0.0, -diff) * cw;
+        }
+
+        const bool needPhys = (historyEncodingMode_ == HistoryEncodingMode::WinnerSummary ||
+                               historyEncodingMode_ == HistoryEncodingMode::DeepSetsAttention);
+        if (needPhys) {
+            for (std::size_t k = 0; k < HISTORY_PHYS_SUMMARY_DIM; ++k) {
+                winPhysMean[k] += static_cast<double>(obs.winner.phys8d[k]) * cw;
+            }
+            for (std::size_t m = 0; m < HISTORY_SPLIT_MARGIN_DIM; ++m) {
+                const std::size_t idx = kSplitMarginPhysIdx[m];
+                const double wk = static_cast<double>(obs.winner.phys8d[idx]);
+                const double lk = static_cast<double>(obs.loser.phys8d[idx]);
+                physRepelLow[m] += std::max(0.0, wk - lk) * cw;
+                physRepelHigh[m] += std::max(0.0, lk - wk) * cw;
+            }
+        }
+
+        if (hasHistorySetEncoder()) {
+            const float logC = std::clamp(std::log(std::max(obs.confidence, 0.05f)), -3.0f, 2.0f);
+            for (std::size_t e = 0; e < E; ++e) {
+                pairFeatsFlat.push_back(static_cast<float>(std::clamp(wEmb[e], -6.0, 6.0)));
+            }
+            for (std::size_t e = 0; e < E; ++e) {
+                pairFeatsFlat.push_back(static_cast<float>(std::clamp(lEmb[e], -6.0, 6.0)));
+            }
+            if (historyEncodingMode_ == HistoryEncodingMode::DeepSetsAttention) {
+                for (float v : obs.winner.phys8d) {
+                    pairFeatsFlat.push_back(v);
+                }
+                for (float v : obs.loser.phys8d) {
                     pairFeatsFlat.push_back(v);
                 }
             }
@@ -1266,31 +1456,120 @@ bool loadVerifiedNeubayPair(const NeubayModelSource &actorOverride, const Neubay
         h3Bytes = h3Bundled.size;
     }
 
-    if (actOk && h3Ok && candActor.h3EmbDim() == candH3.embDim()) {
+    if (actOk && h3Ok && candActor.historyEncoderType() == HistoryEncoderType::H3V2 &&
+        candActor.h3EmbDim() == candH3.embDim()) {
         outActor = std::move(candActor);
         outH3 = std::move(candH3);
         outResult.loaded = true;
         outResult.usedActorOverride = usedActOv;
         outResult.usedH3Override = usedH3Ov;
+        outResult.usedSequenceA3 = false;
         outResult.activeActorBytes = actBytes;
         outResult.activeH3Bytes = h3Bytes;
         return true;
     }
 
-    // If an override caused a dimension mismatch with its paired model, fall back atomically to the bundled pair.
+    // If an override caused a dimension/type mismatch with its paired model, fall back atomically to the bundled pair.
     if ((usedActOv || usedH3Ov) && tryLoadActor(actorBundled, candActor) && tryLoadH3(h3Bundled, candH3) &&
-        candActor.h3EmbDim() == candH3.embDim()) {
+        candActor.historyEncoderType() == HistoryEncoderType::H3V2 && candActor.h3EmbDim() == candH3.embDim()) {
         outActor = std::move(candActor);
         outH3 = std::move(candH3);
         outResult.loaded = true;
         outResult.usedActorOverride = false;
         outResult.usedH3Override = false;
+        outResult.usedSequenceA3 = false;
         outResult.activeActorBytes = actorBundled.size;
         outResult.activeH3Bytes = h3Bundled.size;
         return true;
     }
 
     return false;
+}
+
+bool loadVerifiedNeubayWithEncoder(const NeubayModelSource &actorOverride, const NeubayModelSource &actorBundled,
+                                   const NeubayModelSource &encoderOverride, const NeubayModelSource &encoderBundled,
+                                   NeubayActorRuntime &outActor, PreferenceH3Encoder &outH3,
+                                   SequenceRbRLEncoder &outA3, NeubayPairLoadResult &outResult,
+                                   const std::uint8_t *publicKey, bool requireSignature) {
+    outActor.clear();
+    outH3.clear();
+    outA3.clear();
+    outResult = NeubayPairLoadResult{};
+
+    auto readMagic = [](const NeubayModelSource &src) -> std::uint32_t {
+        if (src.data == nullptr || src.size < BIN_HEADER_SIZE) {
+            return 0u;
+        }
+        return static_cast<std::uint32_t>(src.data[0]) | (static_cast<std::uint32_t>(src.data[1]) << 8u) |
+               (static_cast<std::uint32_t>(src.data[2]) << 16u) | (static_cast<std::uint32_t>(src.data[3]) << 24u);
+    };
+
+    auto tryPair = [&](const NeubayModelSource &actSrc, bool actIsOv, const NeubayModelSource &encSrc,
+                       bool encIsOv) -> bool {
+        if (actSrc.data == nullptr || actSrc.size < BIN_HEADER_SIZE || encSrc.data == nullptr ||
+            encSrc.size < BIN_HEADER_SIZE) {
+            return false;
+        }
+        NeubayActorRuntime candActor;
+        if (!candActor.loadFromBinary(actSrc.data, actSrc.size, publicKey, requireSignature)) {
+            return false;
+        }
+        const std::uint32_t encMagic = readMagic(encSrc);
+        if (candActor.historyEncoderType() == HistoryEncoderType::SequenceRbRLA3) {
+            if (encMagic != A3_BIN_MAGIC) {
+                return false;
+            }
+            SequenceRbRLEncoder candA3;
+            if (!candA3.loadFromBinary(encSrc.data, encSrc.size, publicKey, requireSignature) ||
+                candA3.embDim() != candActor.h3EmbDim()) {
+                return false;
+            }
+            outActor = std::move(candActor);
+            outA3 = std::move(candA3);
+            outH3.clear();
+            outResult.loaded = true;
+            outResult.usedActorOverride = actIsOv;
+            outResult.usedH3Override = encIsOv;
+            outResult.usedSequenceA3 = true;
+            outResult.activeActorBytes = actSrc.size;
+            outResult.activeH3Bytes = encSrc.size;
+            return true;
+        }
+        if (encMagic != H3_BIN_MAGIC) {
+            return false;
+        }
+        PreferenceH3Encoder candH3;
+        if (!candH3.loadFromBinary(encSrc.data, encSrc.size, publicKey, requireSignature) ||
+            candH3.embDim() != candActor.h3EmbDim()) {
+            return false;
+        }
+        outActor = std::move(candActor);
+        outH3 = std::move(candH3);
+        outA3.clear();
+        outResult.loaded = true;
+        outResult.usedActorOverride = actIsOv;
+        outResult.usedH3Override = encIsOv;
+        outResult.usedSequenceA3 = false;
+        outResult.activeActorBytes = actSrc.size;
+        outResult.activeH3Bytes = encSrc.size;
+        return true;
+    };
+
+    const bool hasActOv = actorOverride.data != nullptr && actorOverride.size > 0u;
+    const bool hasEncOv = encoderOverride.data != nullptr && encoderOverride.size > 0u;
+
+    // 1. If overrides are provided, prefer (override/override), then single-slot override with bundled peer.
+    if (hasActOv && hasEncOv && tryPair(actorOverride, true, encoderOverride, true)) {
+        return true;
+    }
+    if (hasActOv && tryPair(actorOverride, true, encoderBundled, false)) {
+        return true;
+    }
+    if (hasEncOv && tryPair(actorBundled, false, encoderOverride, true)) {
+        return true;
+    }
+    // 2. Atomic fallback to bundled firmware pair.
+    return tryPair(actorBundled, false, encoderBundled, false);
 }
 
 } // namespace EspressoRL

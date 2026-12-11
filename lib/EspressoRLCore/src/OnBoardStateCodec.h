@@ -13,7 +13,8 @@
 namespace OnBoardStateCodec {
 
 constexpr std::uint32_t MAGIC = 0x314C5245u; // "ERL1"
-constexpr std::uint16_t FORMAT_VERSION = 5u; // V5: adds staged Actor H_bean vs CPBO recipe-confirmation flags
+constexpr std::uint16_t MIN_SUPPORTED_FORMAT_VERSION = 5u;
+constexpr std::uint16_t FORMAT_VERSION = 6u; // V6: persists pre-encoded A3E1 trajectory embeddings per shot
 constexpr std::size_t HEADER_SIZE = 16;
 constexpr std::size_t MAX_ENCODED_BYTES = 64u * 1024u;
 constexpr std::size_t MAX_POINTS = 40;
@@ -22,6 +23,8 @@ constexpr std::size_t MAX_STRING_LEN = 256;
 constexpr std::size_t TASTE_TARGET_COUNT = 14;
 constexpr std::size_t PHI0_DIM = 9;
 constexpr std::size_t REWARD_FEAT_DIM = 22;
+constexpr std::size_t A3_EMB_DIM = 32;
+constexpr std::size_t A3_PHYS_DIM = 8;
 
 struct PersistedPoint {
     std::string shotId;
@@ -36,6 +39,9 @@ struct PersistedPoint {
     bool hasRewardFeatures = false;
     std::array<float, REWARD_FEAT_DIM> rewardFeatures{};
     bool recipeConfirmedForCpbo = true;
+    bool hasA3Embedding = false;
+    std::array<float, A3_EMB_DIM> a3BaseEmb{};
+    std::array<float, A3_PHYS_DIM> a3Phys8d{};
 };
 
 struct PersistedComparison {
@@ -215,6 +221,18 @@ inline bool validateState(const PersistedState &st) {
                 }
             }
         }
+        if (pt.hasA3Embedding) {
+            for (float f : pt.a3BaseEmb) {
+                if (!std::isfinite(f)) {
+                    return false;
+                }
+            }
+            for (float f : pt.a3Phys8d) {
+                if (!std::isfinite(f)) {
+                    return false;
+                }
+            }
+        }
     }
     for (const auto &cmp : st.comparisons) {
         if (cmp.newIndex >= st.points.size() || cmp.anchorIndex >= st.points.size() || cmp.newIndex == cmp.anchorIndex ||
@@ -312,6 +330,15 @@ inline bool encode(const PersistedState &st, std::vector<std::uint8_t> &outBytes
             }
         }
         detail::appendPod<std::uint8_t>(payload, pt.recipeConfirmedForCpbo ? 1u : 0u);
+        detail::appendPod<std::uint8_t>(payload, pt.hasA3Embedding ? 1u : 0u);
+        if (pt.hasA3Embedding) {
+            for (float f : pt.a3BaseEmb) {
+                detail::appendPod<float>(payload, f);
+            }
+            for (float f : pt.a3Phys8d) {
+                detail::appendPod<float>(payload, f);
+            }
+        }
     }
 
     detail::appendPod<std::uint16_t>(payload, static_cast<std::uint16_t>(st.comparisons.size()));
@@ -373,7 +400,8 @@ inline bool decode(const std::uint8_t *data, std::size_t size, PersistedState &o
         !rd.readPod(expectedCrc)) {
         return false;
     }
-    if (magic != MAGIC || version != FORMAT_VERSION || flags != 0u || payloadLen != size - HEADER_SIZE) {
+    if (magic != MAGIC || version < MIN_SUPPORTED_FORMAT_VERSION || version > FORMAT_VERSION || flags != 0u ||
+        payloadLen != size - HEADER_SIZE) {
         return false;
     }
     if (crc32(data + HEADER_SIZE, payloadLen) != expectedCrc) {
@@ -471,6 +499,26 @@ inline bool decode(const std::uint8_t *data, std::size_t size, PersistedState &o
             return false;
         }
         pt.recipeConfirmedForCpbo = (bFlag != 0u);
+        if (version >= 6u) {
+            if (!rd.readPod(bFlag) || bFlag > 1u) {
+                return false;
+            }
+            pt.hasA3Embedding = (bFlag != 0u);
+            if (pt.hasA3Embedding) {
+                for (float &f : pt.a3BaseEmb) {
+                    if (!rd.readPod(f)) {
+                        return false;
+                    }
+                }
+                for (float &f : pt.a3Phys8d) {
+                    if (!rd.readPod(f)) {
+                        return false;
+                    }
+                }
+            }
+        } else {
+            pt.hasA3Embedding = false;
+        }
     }
 
     std::uint16_t cmpCount = 0;

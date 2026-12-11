@@ -3,11 +3,16 @@ from __future__ import annotations
 
 from pathlib import Path
 import shutil
+import struct
 import tempfile
 import unittest
+import zlib
 
 from embed_rl_models import (
+    A3E1_MAGIC,
     ACT1_MAGIC,
+    ACTOR_FLAG_ENCODER_SEQUENCE_A3,
+    BIN_HEADER_SIZE,
     H3R1_MAGIC,
     MAX_ACTOR_BYTES,
     MAX_H3_BYTES,
@@ -24,9 +29,11 @@ class EmbedRlModelsTest(unittest.TestCase):
         actor_bytes = (MODELS_DIR / "actor.bin").read_bytes()
         h3_bytes = (MODELS_DIR / "h3.bin").read_bytes()
         act_meta = validate_rl_binary(actor_bytes, ACT1_MAGIC, MAX_ACTOR_BYTES, "actor.bin")
-        h3_meta = validate_rl_binary(h3_bytes, H3R1_MAGIC, MAX_H3_BYTES, "h3.bin")
+        h3_meta = validate_rl_binary(h3_bytes, (H3R1_MAGIC, A3E1_MAGIC), MAX_H3_BYTES, "h3.bin")
         self.assertEqual(act_meta["bytes"], len(actor_bytes))
         self.assertEqual(h3_meta["bytes"], len(h3_bytes))
+        self.assertEqual(h3_meta["magic"], A3E1_MAGIC)
+        self.assertTrue(bool(int(act_meta["flags"]) & ACTOR_FLAG_ENCODER_SEQUENCE_A3))
 
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "rlmodels"
@@ -44,7 +51,7 @@ class EmbedRlModelsTest(unittest.TestCase):
             self.assertTrue(bundled2)
             self.assertIn("unchanged", summary2)
 
-    def test_rejects_corrupted_crc_and_partial_bundle(self) -> None:
+    def test_rejects_corrupted_crc_partial_bundle_and_encoder_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
             models = tmp_dir / "models"
@@ -58,6 +65,17 @@ class EmbedRlModelsTest(unittest.TestCase):
             bad_h3 = bytearray((MODELS_DIR / "h3.bin").read_bytes())
             bad_h3[len(bad_h3) // 2] ^= 0x01
             (models / "h3.bin").write_bytes(bytes(bad_h3))
+            with self.assertRaises(ValueError):
+                generate_embedded_rl_models(models, tmp_dir / "out")
+
+            # Actor/Encoder type mismatch (even with valid CRC32) MUST fail at build time.
+            shutil.copy2(MODELS_DIR / "h3.bin", models / "h3.bin")
+            mismatched_actor = bytearray((MODELS_DIR / "actor.bin").read_bytes())
+            magic, ver, flags, plen, _crc = struct.unpack_from("<IIIII", mismatched_actor, 0)
+            new_flags = flags ^ ACTOR_FLAG_ENCODER_SEQUENCE_A3
+            new_crc = zlib.crc32(mismatched_actor[BIN_HEADER_SIZE : BIN_HEADER_SIZE + plen]) & 0xFFFFFFFF
+            struct.pack_into("<IIIII", mismatched_actor, 0, magic, ver, new_flags, plen, new_crc)
+            (models / "actor.bin").write_bytes(bytes(mismatched_actor))
             with self.assertRaises(ValueError):
                 generate_embedded_rl_models(models, tmp_dir / "out")
 
