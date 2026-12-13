@@ -2,6 +2,7 @@
 #define AUTOTUNINGMODELS_H
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -92,6 +93,19 @@ struct ShotSample {
     std::uint16_t systemInfo = 0;
     std::uint16_t elapsedMs = 0;
 };
+
+/// Prefer EMA-smoothed measuredFlow (vf) over single-tick raw flow so 1-2 Hz Bluetooth scales
+/// do not drop alternating 250 ms samples to 0 g/s; matches EspressoRL::selectBeverageFlowGS.
+inline float selectBeverageFlowGS(float measuredFlowGS, float rawFlowGS, float minMeasuredFlow = 0.05f) {
+    if (std::isfinite(measuredFlowGS) && measuredFlowGS > minMeasuredFlow) {
+        return measuredFlowGS;
+    }
+    return (std::isfinite(rawFlowGS) && rawFlowGS > 0.0f) ? rawFlowGS : 0.0f;
+}
+
+inline float selectBeverageFlowGS(ShotSample const &sample) {
+    return selectBeverageFlowGS(sample.measuredFlow, sample.flow);
+}
 
 struct ShotPhaseTransition {
     std::uint16_t sampleIndex = 0;

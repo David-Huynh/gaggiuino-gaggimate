@@ -70,10 +70,6 @@ bool cooperativeYieldCallback(void *raw) {
     return true;
 }
 
-float selectBeverageFlowGS(const AutoTuning::ShotSample &smp) {
-    return EspressoRL::selectBeverageFlowGS(smp.measuredFlow, smp.flow);
-}
-
 float canonicalFinerGrindSteps(const AutoTuning::GrinderSnapshot &grinder) {
     return EspressoRL::canonicalFinerGrindSteps(grinder.relativeStepsFromReference.value_or(0.0f),
                                                 grinder.stepDirection == "higher_is_coarser");
@@ -1031,7 +1027,7 @@ bool OnBoardEspressoRLPlugin::onLiveShotSample(AutoTuning::LiveShotSample const 
     EspressoRL::LivePolicyTelemetry tel;
     tel.pressureBar = std::isfinite(smp.pressure) ? std::max(0.0f, smp.pressure) : 0.0f;
     tel.pumpFlowMlS = std::isfinite(smp.pumpFlow) ? std::max(0.0f, smp.pumpFlow) : 0.0f;
-    tel.beverageFlowGS = std::max(0.0f, selectBeverageFlowGS(smp));
+    tel.beverageFlowGS = AutoTuning::selectBeverageFlowGS(smp);
     tel.weightG = std::isfinite(smp.weight) ? std::max(0.0f, smp.weight) : 0.0f;
     tel.waterPumpedMl = std::max(0.0f, smp.waterPumped.value_or(0.0f));
     tel.temperatureC = (std::isfinite(smp.temperature) && smp.temperature >= 60.0f && smp.temperature <= 115.0f)
@@ -2624,7 +2620,7 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
             rSamples[i].elapsedS = static_cast<float>(s.elapsedMs) / 1000.0f;
             rSamples[i].pressureBar = s.pressure;
             rSamples[i].pressureTargetBar = s.targetPressure;
-            rSamples[i].beverageFlowGS = selectBeverageFlowGS(s);
+            rSamples[i].beverageFlowGS = AutoTuning::selectBeverageFlowGS(s);
             rSamples[i].weightG = s.weight;
             rSamples[i].temperatureC = s.temperature;
             rSamples[i].valveOpen = s.valveOpen;

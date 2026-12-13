@@ -465,7 +465,7 @@ bool writeShotRecord(AutoTuning::ShotRecord const &record, JsonDocument &documen
     for (AutoTuning::ShotSample const &sample : record.samples) {
         pressure.add(sample.pressure);
         targetPressure.add(sample.targetPressure);
-        flow.add(sample.flow);
+        flow.add(AutoTuning::selectBeverageFlowGS(sample));
         pumpFlow.add(sample.pumpFlow);
         targetFlow.add(sample.targetFlow);
         temperature.add(sample.temperature);

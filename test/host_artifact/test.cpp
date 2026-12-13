@@ -589,6 +589,46 @@ int main(int argc, char **argv) {
     assert(!AutoTuningJsonCodec::parseShotRecord(shot.as<JsonVariantConst>(), decoded, error));
     assert(!error.isEmpty());
 
+    // Canonical beverage flow selection must prefer EMA-smoothed measuredFlow over zeroed BT-scale ticks,
+    // match on-board parity in AutoTuningJsonCodec::writeShotRecord, and sanitize invalid/negative inputs.
+    {
+        assert(std::fabs(AutoTuning::selectBeverageFlowGS(1.85f, 0.0f) - 1.85f) < 1e-5f);
+        assert(std::fabs(AutoTuning::selectBeverageFlowGS(0.05f, 0.90f) - 0.90f) < 1e-5f);
+        assert(std::fabs(AutoTuning::selectBeverageFlowGS(0.02f, 0.90f) - 0.90f) < 1e-5f);
+        assert(AutoTuning::selectBeverageFlowGS(std::numeric_limits<float>::quiet_NaN(), 1.25f) == 1.25f);
+        assert(AutoTuning::selectBeverageFlowGS(std::numeric_limits<float>::infinity(), -0.5f) == 0.0f);
+        assert(AutoTuning::selectBeverageFlowGS(-1.0f, std::numeric_limits<float>::quiet_NaN()) == 0.0f);
+
+        auto btArtifact = fixture();
+        btArtifact.record.shotId = "bt-scale-flow-parity";
+        btArtifact.completion.shotId = btArtifact.record.shotId;
+        btArtifact.samples[0].measuredFlow = 1.75f;
+        btArtifact.samples[0].flow = 0.0f; // simulated 1-2 Hz BT-scale dropped raw diff tick
+        btArtifact.samples[1].measuredFlow = 0.02f;
+        btArtifact.samples[1].flow = 0.85f; // fallback when measuredFlow <= 0.05
+        btArtifact.samples[2].measuredFlow = std::numeric_limits<float>::quiet_NaN();
+        btArtifact.samples[2].flow = -0.3f; // invalid inputs sanitized to 0.0
+        btArtifact.bindSamples();
+
+        JsonDocument btShot;
+        assert(AutoTuningJsonCodec::writeShotRecord(btArtifact.record, btShot));
+        assert(std::fabs(btShot["flow"][0].as<float>() - 1.75f) < 1e-5f);
+        assert(std::fabs(btShot["flow"][1].as<float>() - 0.85f) < 1e-5f);
+        assert(btShot["flow"][2].as<float>() == 0.0f);
+
+        // Verify artifact write + reload + idempotent rewrite preserves hash when measuredFlow is active.
+        btArtifact.samples[2].measuredFlow = 1.90f;
+        btArtifact.samples[2].flow = 0.0f;
+        assert(store.write(btArtifact));
+        const std::string btHash = btArtifact.payloadHash;
+        AutoTuning::CompletedShotArtifact btLoaded;
+        assert(store.load(btArtifact.record.shotId.c_str(), btLoaded));
+        assert(std::fabs(btLoaded.samples[0].flow - 1.75f) < 1e-5f);
+        assert(std::fabs(btLoaded.samples[0].measuredFlow - 1.75f) < 1e-5f);
+        assert(store.write(btLoaded));
+        assert(btLoaded.payloadHash == btHash);
+    }
+
     // Directory listing must enumerate names without opening every child file,
     // and fileSizeQuietly must reject missing paths and directories.
     {

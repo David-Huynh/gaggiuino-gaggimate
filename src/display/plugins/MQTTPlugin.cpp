@@ -855,7 +855,7 @@ bool MQTTPlugin::publishLiveEvent() {
         sample["pressure_target_bar"] = event.sample.sample.targetPressure;
         sample["pump_flow_ml_s"] = event.sample.sample.pumpFlow;
         sample["pump_flow_target_ml_s"] = event.sample.sample.targetFlow;
-        sample["beverage_flow_g_s"] = event.sample.sample.flow;
+        sample["beverage_flow_g_s"] = AutoTuning::selectBeverageFlowGS(event.sample.sample);
         sample["weight_g"] = event.sample.sample.weight;
         sample["temperature_c"] = event.sample.sample.temperature;
         sample["temperature_target_c"] = event.sample.sample.targetTemperature;
