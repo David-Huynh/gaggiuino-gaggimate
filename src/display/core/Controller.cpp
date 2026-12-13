@@ -496,7 +496,7 @@ void Controller::setupBluetooth() {
         this->currentPumpPower = pumpPower;
         this->currentHeaterPower = heaterPower;
         this->currentPuckResistance = puckResistance;
-        this->currentWaterPumped = waterPumped;
+        this->rawWaterPumped.store(waterPumped, std::memory_order_relaxed);
         pluginManager->trigger("pump:puck-flow:change", "value", puckFlow);
         pluginManager->trigger("pump:flow:change", "value", pumpFlow);
         pluginManager->trigger("pump:puck-resistance:change", "value", puckResistance);
@@ -1011,7 +1011,8 @@ void Controller::loopLogic() {
                 auto brewProcess = static_cast<BrewProcess *>(currentProcess);
                 brewProcess->updatePressure(pressure.load(std::memory_order_relaxed));
                 brewProcess->updateFlow(currentPumpFlow.load(std::memory_order_relaxed));
-                brewProcess->updateWaterPumped(currentWaterPumped.load(std::memory_order_relaxed));
+                brewProcess->updateWaterPumped(rawWaterPumped.load(std::memory_order_relaxed));
+                currentWaterPumped.store(brewProcess->getTotalPumped(), std::memory_order_relaxed);
             }
             currentProcess->progress();
             if (!isActiveLocked()) {
@@ -1257,7 +1258,7 @@ void Controller::startBrewProcess() {
                                          currentVolumetricSource != VolumetricMeasurementSource::INACTIVE
                                      ? ProcessTarget::VOLUMETRIC
                                      : ProcessTarget::TIME,
-                                 predictiveDelayMs));
+                                 predictiveDelayMs, rawWaterPumped.load(std::memory_order_relaxed)));
 
     bool startedBrew = false;
     bool startedUtility = false;
@@ -1807,7 +1808,12 @@ void Controller::activate(bool ignoreWarnings) {
     switch (mode) {
     case MODE_BREW:
 #ifndef GAGGIMATE_DISABLE_HARDWARE_SCALE
-        if (resolved == VolumetricMeasurementSource::HARDWARE_SCALE && systemInfo.capabilities.scale && armHardwareScaleBrewTare()) {
+        // Utility profiles (e.g. [Utility] Descale, [Utility] Backflush) are
+        // non-volumetric maintenance routines and are not recorded as shots;
+        // never block starting them on a drip-tray hardware-scale tare.
+        if (!profileManager->getSelectedProfile().utility &&
+            resolved == VolumetricMeasurementSource::HARDWARE_SCALE && systemInfo.capabilities.scale &&
+            armHardwareScaleBrewTare()) {
             return;
         }
 #endif
@@ -2240,7 +2246,8 @@ void Controller::onFlush() {
     Profile profile = FLUSH_PROFILE;
     profile.temperature = profileManager->getSelectedProfile().temperature;
     profile.phases[0].duration = duration > 0 ? duration : FLUSH_HOLD_MAX_DURATION_S; // 0 = hold, capped
-    auto flush = std::make_unique<BrewProcess>(profile, ProcessTarget::TIME, settings.getBrewDelay());
+    auto flush = std::make_unique<BrewProcess>(profile, ProcessTarget::TIME, settings.getBrewDelay(),
+                                               rawWaterPumped.load(std::memory_order_relaxed));
     flush->holdPhase = duration == 0; // pump phase ends on onFlushRelease(), the drain phase still runs
     DeferredProcessEvents events;
     {

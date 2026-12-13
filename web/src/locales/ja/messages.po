@@ -112,10 +112,6 @@ msgstr "{pending} は次回アプリを離れたときにインストールさ�
 msgid "{recentShotCount, plural, one {# shot} other {# shots}}"
 msgstr "{recentShotCount, plural, other {# ショット}}"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "{scaleName} disconnected"
-msgstr "{scaleName} の接続が切れました"
-
 #: src/pages/Settings/PatchNotes.jsx
 msgid "{total, plural, one {# commit} other {# commits}}"
 msgstr "{total, plural, other {# 件のコミット}}"
@@ -246,10 +242,6 @@ msgstr "フェーズを追加"
 msgid "Add profile"
 msgstr "プロファイルを追加"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Add schedule"
-msgstr "スケジュールを追加"
-
 #: src/pages/ProfileEdit/ExtendedPhase.jsx
 msgid "Add stop condition"
 msgstr "停止条件を追加"
@@ -339,6 +331,10 @@ msgstr "すべてのショット"
 msgid "Alt Relay / SSR2 Function"
 msgstr "Alt リレー / SSR2 の機能"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "An update is already running."
+msgstr ""
+
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Analysis complete."
 msgstr "分析が完了しました。"
@@ -409,21 +405,13 @@ msgstr "自動調整"
 msgid "Auto Range"
 msgstr "自動レンジ"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Auto Wakeup Schedule"
-msgstr "自動ウェイクアップのスケジュール"
+#: src/components/Navigation.jsx
+msgid "Auto Tuning"
+msgstr ""
 
 #: src/components/LanguageSelect.jsx
 msgid "Automatic"
 msgstr "自動"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Automatic Wakeup Schedule"
-msgstr "自動ウェイクアップのスケジュール"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Automatically switch to brew mode at specified time(s) of day."
-msgstr "指定した時刻に自動で抽出モードに切り替えます。"
 
 #: src/pages/Settings/tabs/CalibrationTab.jsx
 msgid "Autotune Complete!"
@@ -565,6 +553,10 @@ msgstr "戻る"
 msgid "Back to analyzer"
 msgstr "アナライザーに戻る"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Back to updates"
+msgstr ""
+
 #: src/pages/Settings/tabs/CleaningSection.jsx
 msgid "Backflush"
 msgstr "バックフラッシュ"
@@ -573,18 +565,13 @@ msgstr "バックフラッシュ"
 msgid "Backflush due"
 msgstr "バックフラッシュの時期です"
 
-#: src/pages/ShotAnalyzer/components/shotDetails/ShotDetailsCard.jsx
-msgid "Balance / Taste"
-msgstr "バランス / 味"
+#: src/components/OverviewChart.jsx
+msgid "Base Profile Flow"
+msgstr ""
 
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Balance/Taste"
-msgstr "バランス/味"
-
-#: src/pages/ShotAnalyzer/components/shotDetails/ShotDetailsCard.jsx
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Balanced"
-msgstr "バランス良好"
+#: src/components/OverviewChart.jsx
+msgid "Base Profile Pressure"
+msgstr ""
 
 #: src/pages/ShotAnalyzer/utils/constants.js
 msgid "Basic Metrics"
@@ -602,11 +589,6 @@ msgstr "豆の種類"
 msgid "Beans"
 msgstr "豆"
 
-#: src/pages/ShotAnalyzer/components/shotDetails/ShotDetailsCard.jsx
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Bitter"
-msgstr "苦味"
-
 #: src/pages/Settings/tabs/MachineTab.jsx
 msgid "BLDC Pump Settings"
 msgstr "BLDC ポンプ設定"
@@ -615,10 +597,6 @@ msgstr "BLDC ポンプ設定"
 msgid "Block steam boiler refill when Alba reports a low reservoir level or its reading is unavailable. Leave off if no reservoir distance sensor is installed."
 msgstr "Alba が水タンクの残量低下を報告した場合、またはその値を取得できない場合に、スチームボイラーへの給水をブロックします。水タンクの距離センサーを取り付けていない場合はオフのままにしてください。"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Bluetooth Devices"
-msgstr "Bluetooth デバイス"
-
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Bluetooth, {rssi}dB (Roundtrip: {lat} ms, Resends: {rtx})"
 msgstr "Bluetooth、{rssi}dB（往復: {lat} ms、再送: {rtx}）"
@@ -626,10 +604,6 @@ msgstr "Bluetooth、{rssi}dB（往復: {lat} ms、再送: {rtx}）"
 #: src/app/notifications.js
 msgid "Boiler at {temperature} °C"
 msgstr "ボイラー {temperature} °C"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Boiler Refill Plugin"
-msgstr "ボイラー給水プラグイン"
 
 #: src/app/machineStatus.js
 #: src/pages/Home/utils.js
@@ -642,11 +616,6 @@ msgstr "抽出"
 #: src/pages/ProfileEdit/StandardProfileForm.jsx
 #: src/pages/ProfileList/index.jsx
 msgctxt "phase type"
-msgid "Brew"
-msgstr "抽出"
-
-#: src/pages/Settings/tabs/GeneralTab.jsx
-msgctxt "predictive scale delay"
 msgid "Brew"
 msgstr "抽出"
 
@@ -686,6 +655,14 @@ msgstr "抽出の PID 値"
 #: src/components/OverviewChart.jsx
 msgid "Brew Progress - {windowSeconds}s View"
 msgstr "抽出の進行 - {windowSeconds}s 表示"
+
+#: src/components/OverviewChart.jsx
+msgid "Brew Progress - {windowSeconds}s View · Live Assist Active"
+msgstr ""
+
+#: src/components/OverviewChart.jsx
+msgid "Brew Progress - {windowSeconds}s View · Live Assist Shadow"
+msgstr ""
 
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Brew Status Display"
@@ -791,10 +768,6 @@ msgstr "名前の変更をキャンセル"
 msgid "Cancel replay export"
 msgstr "リプレイのエクスポートをキャンセル"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Cannot delete the last schedule"
-msgstr "最後のスケジュールは削除できません"
-
 #: src/pages/ShotAnalyzer/services/ReplayVideoExportService.js
 msgid "Canvas capture is not supported in this browser."
 msgstr "このブラウザーはキャンバスのキャプチャに対応していません。"
@@ -825,6 +798,10 @@ msgstr "チャート優先"
 msgid "Check the connection to your machine and try again."
 msgstr "マシンとの接続を確認して、もう一度お試しください。"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Checking for updates…"
+msgstr ""
+
 #: src/app/ConnectionGate.jsx
 msgid "Choose another machine"
 msgstr "別のマシンを選択"
@@ -848,10 +825,6 @@ msgstr "日付フィルターをクリア"
 #: src/pages/Statistics/components/toolbar/subcomponents.jsx
 msgid "Clear filters and selections ({resetAriaCount})"
 msgstr "フィルターと選択をクリア（{resetAriaCount}）"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Click \"Scan\" to discover Bluetooth scales nearby"
-msgstr "「スキャン」をクリックして近くの Bluetooth スケールを検出します"
 
 #: src/pages/ProfileList/index.jsx
 msgid "Click to confirm"
@@ -1014,7 +987,6 @@ msgid "Confirm deletion of shot"
 msgstr "ショットの削除を確認"
 
 #: src/app/MachineSetup.jsx
-#: src/pages/Settings/tabs/BluetoothTab.jsx
 msgid "Connect"
 msgstr "接続"
 
@@ -1023,11 +995,6 @@ msgid "Connect to your GaggiMate"
 msgstr "GaggiMate に接続"
 
 #: src/app/MachineSwitcher.jsx
-msgid "Connected"
-msgstr "接続済み"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgctxt "scale state"
 msgid "Connected"
 msgstr "接続済み"
 
@@ -1051,14 +1018,6 @@ msgstr "{name} に接続中…"
 msgid "Connecting to the machine..."
 msgstr "マシンに接続中..."
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Connecting to the scale failed."
-msgstr "スケールへの接続に失敗しました。"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Connecting..."
-msgstr "接続中..."
-
 #: src/app/MachineSetup.jsx
 msgid "Connecting…"
 msgstr "接続中…"
@@ -1074,6 +1033,10 @@ msgstr "コントローラーの接続"
 #: src/app/appSettings.js
 msgid "Controller errors and error-level warnings."
 msgstr "コントローラーのエラーとエラーレベルの警告。"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Controller updates use ST-Link."
+msgstr ""
 
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Controller Version"
@@ -1143,10 +1106,6 @@ msgstr "画像を削除できませんでした"
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Could not restore previous profile: {message}"
 msgstr "以前のプロファイルを復元できませんでした: {message}"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Couldn't connect to {errorAddress}"
-msgstr "{errorAddress} に接続できませんでした"
 
 #: src/app/MachineSetup.jsx
 msgid "Couldn't connect to {host}: {reason}. Make sure the machine is on and your phone is on the same Wi-Fi network."
@@ -1325,10 +1284,6 @@ msgstr "日"
 msgid "Days active: <0>{daysWithShots}</0>"
 msgstr "アクティブな日数: <0>{daysWithShots}</0>"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Days of week selection"
-msgstr "曜日の選択"
-
 #: src/pages/ShotAnalyzer/shotAnalyzer/ShotAnalyzer.jsx
 msgid "Deep Dive Shot Analyzer"
 msgstr "Deep Dive ショットアナライザー"
@@ -1432,10 +1387,6 @@ msgstr "このフェーズを削除"
 msgid "Delete this preset?"
 msgstr "このプリセットを削除しますか？"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Delete this schedule"
-msgstr "このスケジュールを削除"
-
 #. placeholder {0}: targets.length
 #. placeholder {1}: failedIds.join(', ')
 #: src/pages/ShotHistory/index.jsx
@@ -1508,7 +1459,6 @@ msgid "Disconnect"
 msgstr "切断"
 
 #: src/pages/Settings/index.jsx
-#: src/pages/Settings/tabs/BluetoothTab.jsx
 #: src/pages/Settings/tabs/CalibrationTab.jsx
 msgid "Dismiss"
 msgstr "閉じる"
@@ -1657,10 +1607,6 @@ msgid "E.g. water tank low, scale battery low."
 msgstr "例: 水タンクの残量低下、スケールのバッテリー残量低下。"
 
 #: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "e.g., 2.5, Medium-Fine"
-msgstr "例: 2.5、中細挽き"
-
-#: src/pages/ShotHistory/ShotNotesCard.jsx
 msgid "e.g., Single Origin, Blend"
 msgstr "例: シングルオリジン、ブレンド"
 
@@ -1705,25 +1651,9 @@ msgstr "日付の式が空です。"
 msgid "Empty value."
 msgstr "値が空です。"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable Auto Wakeup"
-msgstr "自動ウェイクアップを有効にする"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable Boiler Refill"
-msgstr "ボイラー給水を有効にする"
-
 #: src/pages/ShotAnalyzer/components/analyzerActionBar/ActionBarButtons.jsx
 msgid "Enable compare mode"
 msgstr "比較モードを有効にする"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable Home Assistant"
-msgstr "Home Assistant を有効にする"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable HomeKit"
-msgstr "HomeKit を有効にする"
 
 #: src/pages/Settings/PluginCard.jsx
 msgid "Enable Mahlkönig E64 WS Grind-by-Sync"
@@ -1732,10 +1662,6 @@ msgstr "Mahlkönig E64 WS Grind-by-Sync を有効にする"
 #: src/app/AppSettings.jsx
 msgid "Enable notifications"
 msgstr "通知を有効にする"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable Smart Grind"
-msgstr "スマートグラインドを有効にする"
 
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Enable standby display"
@@ -1808,10 +1734,6 @@ msgstr "エラー"
 #: src/pages/Settings/tabs/MachineTab.jsx
 msgid "Error Color"
 msgstr "エラーの色"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Error loading devices. Please try again."
-msgstr "デバイスの読み込み中にエラーが発生しました。もう一度お試しください。"
 
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Error: {message}"
@@ -1970,11 +1892,6 @@ msgctxt "profile tab"
 msgid "Extraction"
 msgstr "抽出"
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Friday, one letter"
-msgid "F"
-msgstr "金"
-
 #: src/pages/Statistics/components/ActivityHeatmap.jsx
 msgctxt "weekday initial: Friday"
 msgid "F"
@@ -2025,6 +1942,10 @@ msgstr "終了"
 msgid "Finish and restart"
 msgstr "完了して再起動"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Finish the current machine operation before updating."
+msgstr ""
+
 #: src/pages/Home/cards/ProfileCard.jsx
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Finished"
@@ -2037,6 +1958,10 @@ msgstr "完了時の色"
 #: src/app/FirmwareWarning.jsx
 msgid "Firmware {version} – not all features may be available."
 msgstr "ファームウェア {version} – 一部の機能は利用できない場合があります。"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Firmware verification failed. The current ESP32 firmware is still installed."
+msgstr ""
 
 #: src/utils/panelDefinitions.js
 msgid "Flexible Space"
@@ -2123,14 +2048,6 @@ msgstr "120 V のマシンでは、通常ヒーター協調を有効のままに
 msgid "For further information on how to use and configure GaggiMate please consult our documentation and guides!"
 msgstr "GaggiMate の使い方や設定方法について詳しくは、ドキュメントとガイドをご覧ください！"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Forget"
-msgstr "削除"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Forgetting..."
-msgstr "削除中..."
-
 #: src/app/MachineSetup.jsx
 msgid "Found on your network"
 msgstr "ネットワーク上で検出"
@@ -2143,7 +2060,6 @@ msgstr "断片化:"
 msgid "Free Memory (Heap)"
 msgstr "空きメモリ（ヒープ）"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Friday"
 msgstr "金曜日"
@@ -2171,10 +2087,6 @@ msgstr "GaggiMate (GM)"
 msgid "GaggiMate can connect to your smart home, grinder and more. Enable what you need now; you can always change this later in the settings."
 msgstr "GaggiMate はスマートホームやグラインダーなどと連携できます。必要なものを今すぐ有効にしてください。あとから設定でいつでも変更できます。"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "GaggiMate didn't accept the request. Check the connection and try again."
-msgstr "GaggiMate がリクエストを受け付けませんでした。接続を確認してもう一度お試しください。"
-
 #: src/app/shareFiles.js
 msgid "GaggiMate export"
 msgstr "GaggiMate エクスポート"
@@ -2190,10 +2102,6 @@ msgstr "GaggiMate は、Mahlkönig およびその親会社である Hemro Group
 #: src/pages/SetupWizard/WifiStep.jsx
 msgid "GaggiMate is running its own Wi-Fi network. Pick your home network so you can reach GaggiMate from any device. It connects when it restarts at the end of the setup."
 msgstr "GaggiMate は現在、独自の Wi-Fi ネットワークで動作しています。どのデバイスからも GaggiMate にアクセスできるよう、ご自宅のネットワークを選択してください。セットアップの最後に再起動したときに接続されます。"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "GaggiMate reconnects automatically once the scale is switched on and in range."
-msgstr "スケールの電源が入り、範囲内に入ると GaggiMate は自動的に再接続します。"
 
 #: src/pages/SetupWizard/index.jsx
 msgid "GaggiMate restarts when you finish so it can connect to {joinSsid}. Plugins you enabled start with it."
@@ -2272,10 +2180,6 @@ msgstr "グラインド"
 #: src/pages/Settings/PluginCard.jsx
 msgid "Grind once with GbS to see which recipe number your grinder reports."
 msgstr "GbS で一度挽いて、グラインダーが報告するレシピ番号を確認してください。"
-
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Grind Setting"
-msgstr "挽き目"
 
 #: src/pages/Home/cards/ActionCard.jsx
 msgid "Grind target"
@@ -2399,18 +2303,6 @@ msgstr "長押し"
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Hold runs the flush for as long as the button is held. The valve stays open for one more second after the pump stops."
 msgstr "長押しでは、ボタンを押している間フラッシュが続きます。ポンプ停止後、バルブはさらに 1 秒間開いたままになります。"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Home Assistant Discovery Topic"
-msgstr "Home Assistant 検出トピック"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Home Assistant over MQTT (Deprecated)"
-msgstr "MQTT 経由の Home Assistant（非推奨）"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "HomeKit Setup Code"
-msgstr "HomeKit セットアップコード"
 
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Hostname"
@@ -2747,11 +2639,6 @@ msgstr "評価の低い順"
 msgid "Lowest Volume"
 msgstr "量の少ない順"
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Monday, one letter"
-msgid "M"
-msgstr "月"
-
 #: src/pages/Statistics/components/ActivityHeatmap.jsx
 msgctxt "weekday initial: Monday"
 msgid "M"
@@ -2969,11 +2856,6 @@ msgctxt "column type"
 msgid "Min/Max"
 msgstr "最小/最大"
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "smart grind mode"
-msgid "Mode"
-msgstr "モード"
-
 #: src/utils/panelDefinitions.js
 msgid "Mode Selector"
 msgstr "モード選択"
@@ -2982,7 +2864,6 @@ msgstr "モード選択"
 msgid "Momentary Buttons"
 msgstr "モメンタリーボタン"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Monday"
 msgstr "月曜日"
@@ -3020,22 +2901,6 @@ msgstr "一番上へ移動"
 #: src/pages/Settings/tabs/CalibrationTab.jsx
 msgid "Moving-window length (samples) used for slope estimation. Larger values smooth MAX31855 quantisation but lag the inflection. 6 is the sweet spot."
 msgstr "傾き推定に使う移動ウィンドウの長さ（サンプル数）。値を大きくすると MAX31855 の量子化が平滑化されますが、変曲点の検出が遅れます。6 が最適です。"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "MQTT IP"
-msgstr "MQTT IP"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "MQTT Password"
-msgstr "MQTT パスワード"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "MQTT Port"
-msgstr "MQTT ポート"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "MQTT User"
-msgstr "MQTT ユーザー"
 
 #: src/pages/ShotAnalyzer/components/analyzerActionBar/ActionBarButtons.jsx
 msgid "Multi-Compare"
@@ -3209,10 +3074,6 @@ msgstr "プロファイルが読み込まれていません"
 msgid "No sample data available for analysis."
 msgstr "分析に使用できるサンプルデータがありません。"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "No scales found"
-msgstr "スケールが見つかりません"
-
 #: src/pages/ShotAnalyzer/components/EmptyState.jsx
 #: src/pages/ShotAnalyzer/components/library/libraryDisplay.js
 #: src/pages/ShotAnalyzer/components/useShotNotesState.js
@@ -3285,10 +3146,6 @@ msgstr "tp={targetPressure} bar（測定フェーズ）のサンプルが不足�
 msgid "Not found"
 msgstr "見つかりません"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Not in range. Switch it on to reconnect."
-msgstr "範囲外です。電源を入れると再接続します。"
-
 #: src/pages/ShotHistory/HistoryCard.jsx
 msgid "Not rated"
 msgstr "未評価"
@@ -3345,14 +3202,6 @@ msgstr "古いファームウェア"
 #: src/pages/ShotHistory/index.jsx
 msgid "Oldest First"
 msgstr "古い順"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "On startup (s)"
-msgstr "起動時 (s)"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "On steam deactivate (s)"
-msgstr "スチーム解除時 (s)"
 
 #: src/app/MachineSetup.jsx
 msgid "On this network"
@@ -3421,10 +3270,6 @@ msgstr "統計を開く"
 msgid "Open status actions menu"
 msgstr "ステータスの操作メニューを開く"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Open the Home app on your iOS device, select Add Accessory, and enter the setup code shown above."
-msgstr "iOS デバイスでホームアプリを開き、「アクセサリを追加」を選択して、上記のセットアップコードを入力してください。"
-
 #: src/pages/ShotAnalyzer/components/EmptyState.jsx
 msgid "Opens imported external shots and profiles temporarily without saving them to the browser library."
 msgstr "インポートした外部のショットやプロファイルを、ブラウザーのライブラリに保存せず一時的に開きます。"
@@ -3461,10 +3306,6 @@ msgstr "パネルの選択"
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Parsed {sampleCount} samples (v{version})."
 msgstr "{sampleCount} 件のサンプルを解析しました（v{version}）。"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "password"
-msgstr "パスワード"
 
 #: src/components/VisualizerUploadModal.jsx
 #: src/pages/SetupWizard/WifiStep.jsx
@@ -3638,10 +3479,6 @@ msgstr "スケールに重量が表示されていることを確認し、有効
 #: src/components/VisualizerUploadModal.jsx
 msgid "Please enter both username and password"
 msgstr "ユーザー名とパスワードの両方を入力してください"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Please wake up GaggiMate from Standby to use Bluetooth scales."
-msgstr "Bluetooth スケールを使用するには、GaggiMate をスタンバイから復帰させてください。"
 
 #: src/pages/Settings/index.jsx
 #: src/pages/Settings/tabs/PluginsTab.jsx
@@ -4200,9 +4037,17 @@ msgstr "抽出の準備ができました"
 msgid "Ready to steam, open wand"
 msgstr "スチームの準備ができました。ワンドを開いてください"
 
+#: src/pages/ShotHistory/index.jsx
+msgid "Rebuild Index"
+msgstr ""
+
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Rebuild Shot History"
 msgstr "ショット履歴を再構築"
+
+#: src/pages/ShotHistory/index.jsx
+msgid "Rebuilding..."
+msgstr ""
 
 #: src/pages/DashboardSettings/index.jsx
 #: src/pages/Home/cards/RecentShotsCard.jsx
@@ -4212,6 +4057,10 @@ msgstr "最近のショット"
 #: src/pages/Settings/PluginCard.jsx
 msgid "Recipe {recipe}"
 msgstr "レシピ {recipe}"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Reconnecting to resume the firmware download"
+msgstr ""
 
 #: src/pages/ShotAnalyzer/utils/columns.js
 msgid "Recorded Stop Reason"
@@ -4385,6 +4234,7 @@ msgstr "リプレイを再開"
 #: src/components/PumpFlowCalibration/Footer.jsx
 #: src/pages/Settings/tabs/CalibrationTab.jsx
 #: src/pages/SetupWizard/PluginsStep.jsx
+#: src/pages/ShotHistory/index.jsx
 msgid "Retry"
 msgstr "再試行"
 
@@ -4399,6 +4249,14 @@ msgstr "フェーズ {phaseNumber} を確認"
 #: src/pages/ShotAnalyzer/components/analysisTable/analysisTableModel.js
 msgid "Review the stop reason for this phase. The algorithm was only able to identify it after several intermediate calculations."
 msgstr "このフェーズの停止理由を確認してください。アルゴリズムは複数の中間計算を経てようやくこれを特定できました。"
+
+#: src/components/OverviewChart.jsx
+msgid "RL Target Flow"
+msgstr ""
+
+#: src/components/OverviewChart.jsx
+msgid "RL Target Pressure"
+msgstr ""
 
 #: src/pages/Statistics/components/StatisticsSearchHelp.jsx
 msgid "Rules are separated with <0>;</0>. Visual filters and DSL are combined with AND."
@@ -4416,16 +4274,6 @@ msgstr "セットアップウィザードを実行"
 msgid "Running shot..."
 msgstr "ショット実行中..."
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Saturday, one letter"
-msgid "S"
-msgstr "土"
-
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Sunday, one letter"
-msgid "S"
-msgstr "日"
-
 #: src/pages/ShotAnalyzer/services/analyzer/exitReasons.js
 msgid "Safety timeout"
 msgstr "安全タイムアウト"
@@ -4442,7 +4290,6 @@ msgstr "サンプル {sampleNumber}"
 msgid "Sample {sampleNumber}: {sampleValue}"
 msgstr "サンプル {sampleNumber}: {sampleValue}"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Saturday"
 msgstr "土曜日"
@@ -4527,15 +4374,6 @@ msgctxt "machine status"
 msgid "Saved"
 msgstr "保存済み"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgctxt "scale state"
-msgid "Saved"
-msgstr "保存済み"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Saved scale"
-msgstr "保存済みのスケール"
-
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Saving calibration profile..."
 msgstr "キャリブレーションプロファイルを保存中..."
@@ -4553,10 +4391,6 @@ msgstr "プロファイルを保存中..."
 #: src/components/PumpFlowCalibration/Footer.jsx
 msgid "Saving..."
 msgstr "保存中..."
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scale"
-msgstr "スケール"
 
 #: src/utils/warnings.js
 msgid "Scale battery low"
@@ -4578,22 +4412,6 @@ msgstr "スケールが接続されていません"
 msgid "Scales"
 msgstr "スケール"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scales are automatically refreshed every 10 seconds. Use the scan button to discover new devices."
-msgstr "スケールは 10 秒ごとに自動更新されます。新しいデバイスを検出するにはスキャンボタンを使用してください。"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scan failed"
-msgstr "スキャンに失敗しました"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scan for Devices"
-msgstr "デバイスをスキャン"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scan for nearby Bluetooth scales to connect them to GaggiMate."
-msgstr "近くの Bluetooth スケールをスキャンして GaggiMate に接続します。"
-
 #: src/pages/SetupWizard/WifiStep.jsx
 msgid "Scanning failed."
 msgstr "スキャンに失敗しました。"
@@ -4605,10 +4423,6 @@ msgstr "スキャンは GaggiMate が独自の Wi-Fi ネットワークで動作
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Scanning shot history files..."
 msgstr "ショット履歴ファイルをスキャン中..."
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scanning..."
-msgstr "スキャン中..."
 
 #: src/components/TabBar.jsx
 msgid "Scroll tabs left"
@@ -5018,10 +4832,6 @@ msgstr "最新のショットを最大100件表示しています。フィルタ
 msgid "Shown when the scale briefly loses connection during the brew. In this case, weight is ignored for stop detection for that brew, even if the scale reconnects later."
 msgstr "抽出中にスケールの接続が一時的に途切れたときに表示されます。この場合、後でスケールが再接続しても、その抽出では停止判定に重量が使われません。"
 
-#: src/pages/Settings/tabs/GeneralTab.jsx
-msgid "Shuts off the process ahead of time based on the flow rate to account for any dripping or delays in the control."
-msgstr "滴下や制御の遅延を考慮して、流量に基づき早めにプロセスを停止します。"
-
 #: src/components/Navigation.jsx
 msgctxt "dashboard view"
 msgid "Simple"
@@ -5088,10 +4898,6 @@ msgstr "低速サンプリング"
 msgid "Smart Dosing"
 msgstr "スマートドーシング"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Smart Grind Plugin"
-msgstr "スマートグラインドプラグイン"
-
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Snapshotting shot history..."
 msgstr "ショット履歴のスナップショットを作成中..."
@@ -5111,11 +4917,6 @@ msgstr "一部のショットにショットのタイムスタンプがありま
 #: src/pages/Statistics/components/statisticsView/helpers.js
 msgid "Some shots have no usable shot timestamp. Date filtering may exclude them unless upload time is available."
 msgstr "一部のショットに使用可能なショットのタイムスタンプがありません。アップロード時刻がない場合、日付による絞り込みで除外されることがあります。"
-
-#: src/pages/ShotAnalyzer/components/shotDetails/ShotDetailsCard.jsx
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Sour"
-msgstr "酸味"
 
 #: src/pages/DashboardSettings/index.jsx
 msgid "Space evenly"
@@ -5375,7 +5176,6 @@ msgstr "インポートした外部のショットとプロファイルを、こ
 msgid "Strong"
 msgstr "強"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Sunday"
 msgstr "日曜日"
@@ -5449,10 +5249,6 @@ msgstr "システムとネットワーク"
 msgid "System & Updates"
 msgstr "システムとアップデート"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "System in Standby"
-msgstr "システムはスタンバイ中です"
-
 #: src/pages/ShotAnalyzer/components/analysisTable/ColumnControls.jsx
 #: src/pages/ShotAnalyzer/utils/constants.js
 msgid "System Info"
@@ -5461,16 +5257,6 @@ msgstr "システム情報"
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "System Version & Updates"
 msgstr "システムのバージョンとアップデート"
-
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Thursday, one letter"
-msgid "T"
-msgstr "木"
-
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Tuesday, one letter"
-msgid "T"
-msgstr "火"
 
 #: src/pages/SetupWizard/index.jsx
 msgid "Tap a profile to select it."
@@ -5510,6 +5296,7 @@ msgctxt "short for target pump flow"
 msgid "Target F"
 msgstr "目標 F"
 
+#: src/components/OverviewChart.jsx
 #: src/pages/ProfileEdit/ExtendedPhase.jsx
 msgid "Target Flow"
 msgstr "目標流量"
@@ -5582,10 +5369,6 @@ msgstr "目標重量"
 #: src/pages/ProfileEdit/StandardProfileForm.jsx
 msgid "Target weight in grams"
 msgstr "目標重量（グラム）"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Tasmota IP"
-msgstr "Tasmota IP"
 
 #: src/pages/ShotHistory/ShotNotesCard.jsx
 msgid "Tasting notes, brewing observations, etc..."
@@ -5731,6 +5514,10 @@ msgstr "コントローラーはまだ接続されていません。"
 msgid "The controller reported an error."
 msgstr "コントローラーがエラーを報告しました。"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "The controller update failed. Check the controller connection and retry."
+msgstr ""
+
 #: src/pages/Settings/index.jsx
 msgid "The file contains no known settings."
 msgstr "ファイルに既知の設定が含まれていません。"
@@ -5738,6 +5525,10 @@ msgstr "ファイルに既知の設定が含まれていません。"
 #: src/pages/Settings/index.jsx
 msgid "The file does not contain a settings object."
 msgstr "ファイルに設定オブジェクトが含まれていません。"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "The firmware download could not be completed. Check the connection and retry."
+msgstr ""
 
 #: src/pages/Settings/PatchNotes.jsx
 msgid "The firmware version is not known yet"
@@ -5791,17 +5582,17 @@ msgstr "プロファイルのドーズがショット履歴に保存されます
 msgid "The pump runs with the 3-way valve closed until pressure stops rising. Then the pump stops and the valve opens, which should release the pressure to about 0 bar."
 msgstr "三方弁を閉じた状態で、圧力が上がらなくなるまでポンプを動作させます。その後ポンプが停止してバルブが開き、圧力が約 0 bar まで解放されるはずです。"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "The scale was found, but the Bluetooth connection failed. Try again or restart the scale."
-msgstr "スケールは見つかりましたが、Bluetooth 接続に失敗しました。もう一度試すか、スケールを再起動してください。"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "The scale wasn't found. Make sure it's switched on and nearby, then scan again."
-msgstr "スケールが見つかりませんでした。電源が入っていて近くにあることを確認してから、もう一度スキャンしてください。"
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "The release version could not be checked. Refresh when the machine is online."
+msgstr ""
 
 #: src/pages/ProfileList/index.jsx
 msgid "The selected profile can't be deleted"
 msgstr "選択中のプロファイルは削除できません"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "The selected release does not contain firmware for this board."
+msgstr ""
 
 #: src/pages/SetupWizard/TestStep.jsx
 msgid "The temperature did not rise. Check the heater wiring, the SSR and the thermal fuses."
@@ -5815,10 +5606,6 @@ msgstr "温度センサーが無効な値を返しました。熱電対とその
 msgid "The test was stopped before it finished."
 msgstr "テストは完了前に停止されました。"
 
-#: src/pages/Settings/tabs/SystemTab.jsx
-msgid "The update could not be completed and the device kept its current firmware. Check the network connection and start the update again."
-msgstr "アップデートを完了できず、デバイスは現在のファームウェアのままです。ネットワーク接続を確認して、もう一度アップデートを開始してください。"
-
 #: src/app/AppSettings.jsx
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Theme"
@@ -5828,6 +5615,10 @@ msgstr "テーマ"
 msgid "Theme & Notifications"
 msgstr "テーマと通知"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "There is no newer firmware in the selected channel."
+msgstr ""
+
 #: src/pages/Settings/tabs/MachineTab.jsx
 msgid "Thermal Feedforward Gain"
 msgstr "熱フィードフォワードゲイン"
@@ -5835,6 +5626,10 @@ msgstr "熱フィードフォワードゲイン"
 #: src/app/machines.js
 msgid "this address is not a GaggiMate"
 msgstr "このアドレスは GaggiMate ではありません"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "This board cannot be updated over Wi-Fi."
+msgstr ""
 
 #: src/pages/ShotAnalyzer/services/ReplayVideoExportService.js
 msgid "This browser cannot record MP4 video. Please use WebM export instead."
@@ -5844,23 +5639,22 @@ msgstr "このブラウザーは MP4 動画を録画できません。代わり�
 msgid "This browser records replay video as WebM natively."
 msgstr "このブラウザーはリプレイ動画を WebM でネイティブに録画します。"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "This feature allows connection to a Home Assistant or MQTT installation and push the current state. This feature is deprecated for usage with Home Assistant. Please see the <0>Home Assistant Integration</0> for a more up-to-date solution."
-msgstr "この機能は Home Assistant または MQTT に接続し、現在の状態を送信します。Home Assistant での使用には非推奨です。より新しい方法については <0>Home Assistant 連携</0>を参照してください。"
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "This firmware is too large for the update slot."
+msgstr ""
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "This feature controls a Tasmota Plug to turn off your grinder after the target has been reached."
-msgstr "この機能は Tasmota プラグを制御し、目標に達した後にグラインダーをオフにします。"
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "This flash layout requires a USB firmware update."
+msgstr ""
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "This fork has no Stable release. Select Nightly to check its published builds."
+msgstr ""
 
 #: src/utils/machineProfiles.js
 msgid "This profile includes settings outside machine configuration. Remove them from the profile before importing it."
 msgstr "このプロファイルにはマシン設定以外の設定が含まれています。インポートする前にプロファイルから削除してください。"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "This scale model couldn't be set up."
-msgstr "このスケールモデルをセットアップできませんでした。"
-
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Thursday"
 msgstr "木曜日"
@@ -5926,10 +5720,6 @@ msgstr "今日"
 msgid "Toggle advanced search"
 msgstr "詳細検索の切り替え"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Toggle off and on at target"
-msgstr "オフにして目標でオン"
-
 #: src/pages/ShotAnalyzer/components/library/LibrarySection.jsx
 msgid "Toggle pinned profiles first"
 msgstr "固定したプロファイルを先頭に表示"
@@ -5991,18 +5781,9 @@ msgstr "トレンド"
 msgid "Try again"
 msgstr "再試行"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Tuesday"
 msgstr "火曜日"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Turn off at target"
-msgstr "目標でオフ"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Turn on at start, off at target"
-msgstr "開始時にオン、目標でオフ"
 
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "UART (Roundtrip: {lat} ms, Resends: {rtx})"
@@ -6059,10 +5840,6 @@ msgstr "不明なフィールド「{fieldRaw}」。対応フィールド: {suppo
 #: src/pages/ShotHistory/HistoryCard.jsx
 msgid "Unknown Profile"
 msgstr "不明なプロファイル"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Unknown Scale"
-msgstr "不明なスケール"
 
 #: src/pages/Statistics/components/statisticsView/helpers.js
 msgid "Unknown Shot"
@@ -6234,10 +6011,6 @@ msgstr "アップロード時刻のみを使用"
 msgid "Used for the GaggiMate hotspot when no Wi-Fi is configured (min. 8 characters)."
 msgstr "Wi-Fi が未設定のときの GaggiMate ホットスポットに使用します（8 文字以上）。"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "user"
-msgstr "ユーザー"
-
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "User Preferences"
 msgstr "ユーザー設定"
@@ -6357,11 +6130,6 @@ msgstr "容量の目標"
 msgid "Volumetric Target"
 msgstr "容量の目標"
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Wednesday, one letter"
-msgid "W"
-msgstr "水"
-
 #: src/pages/Statistics/components/ActivityHeatmap.jsx
 msgctxt "weekday initial: Wednesday"
 msgid "W"
@@ -6370,6 +6138,10 @@ msgstr "水"
 #: src/components/MachineProfileControl.jsx
 msgid "Wait for the controller to confirm the applied configuration before exporting."
 msgstr "エクスポートする前に、コントローラーが適用された設定を確認するまでお待ちください。"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Wait for the update check and confirm the machine is connected to Wi-Fi."
+msgstr ""
 
 #: src/pages/SetupWizard/MachineStep.jsx
 msgid "Waiting for controller configuration…"
@@ -6475,7 +6247,6 @@ msgstr "WebM のネイティブ録画に対応したブラウザーでは、WebM
 msgid "WebSocket not connected"
 msgstr "WebSocket が接続されていません"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Wednesday"
 msgstr "水曜日"
@@ -6582,6 +6353,10 @@ msgstr "Wi-Fi SSID"
 #: src/app/appSettings.js
 msgid "With shot time and weight."
 msgstr "ショットの時間と重量を使用。"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Writing the firmware failed. The current ESP32 firmware is still installed."
+msgstr ""
 
 #: src/pages/Statistics/components/TrendChart.jsx
 msgctxt "time bucket"

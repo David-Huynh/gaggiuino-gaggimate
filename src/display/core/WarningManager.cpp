@@ -66,12 +66,17 @@ void WarningManager::evaluate() {
     const bool expectsScale = selection == SCALE_SOURCE_HARDWARE || selection == SCALE_SOURCE_BLUETOOTH ||
         (selection == SCALE_SOURCE_AUTO && (settings.getSavedBrewScale() != "" || controller->scaleAvailability().hardwareCapable));
 
+    const bool utilityProfile =
+        controller->getProfileManager() != nullptr && controller->getProfileManager()->getSelectedProfile().utility;
+    const bool heatingEnabled = controller->getTargetTemp() > 0.0f;
+
     active[WARNING_WATER] = controller->getSystemInfo().capabilities.tof && controller->isLowWaterLevel();
-    active[WARNING_FLUSH] = controller->isFlushPending();
+    active[WARNING_FLUSH] = !utilityProfile && controller->isFlushPending();
     active[WARNING_SWITCH] = controller->isSteamSwitchOn();
-    active[WARNING_SCALE_CONNECTED] = expectsScale && !measuredSource;
-    active[WARNING_SCALE_BATTERY] = bluetoothSource && BLEScales.hasBatteryLevel() && BLEScales.getBatteryLevel() < 20;
-    active[WARNING_TEMPERATURE] = !temperatureStable;
+    active[WARNING_SCALE_CONNECTED] = !utilityProfile && expectsScale && !measuredSource;
+    active[WARNING_SCALE_BATTERY] =
+        !utilityProfile && bluetoothSource && BLEScales.hasBatteryLevel() && BLEScales.getBatteryLevel() < 20;
+    active[WARNING_TEMPERATURE] = heatingEnabled && !temperatureStable;
     const String selectedProfile = settings.getSelectedProfile();
     active[WARNING_BACKFLUSH] = selectedProfile != BACKFLUSH_PROFILE_ID && CleaningSchedulePlugin::isBackflushDue(settings);
     active[WARNING_DESCALING] = selectedProfile != DESCALING_PROFILE_ID && CleaningSchedulePlugin::isDescalingDue(settings);

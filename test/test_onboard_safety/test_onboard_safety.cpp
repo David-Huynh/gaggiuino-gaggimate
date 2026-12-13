@@ -19,6 +19,8 @@ using String = std::string;
 #include "display/core/AutoTuningModels.cpp"
 #include "display/core/AutoTuning.cpp"
 #include "display/core/LiveBrewLease.h"
+#include "display/core/PumpedWaterTracker.h"
+#include "display/core/RecommendationContext.h"
 #include "OnBoardOptimizationMode.h"
 #include "OnBoardStateCodec.h"
 #include "EmbeddedCpbo.cpp"
@@ -935,6 +937,94 @@ static void test_onboard_optimization_modes_2d_rl_and_3d_static_fallback(void) {
     }
 }
 
+static void test_canonical_machine_id_and_recommendation_context_matching(void) {
+    TEST_ASSERT_EQUAL_STRING("gaggimate:AA_BB_CC_DD_EE_FF",
+                             AutoTuning::canonicalMachineIdFromMac("AA:BB:CC:DD:EE:FF").c_str());
+    TEST_ASSERT_EQUAL_STRING("esp32s3_onboard", AutoTuning::canonicalMachineIdFromMac("").c_str());
+    TEST_ASSERT_EQUAL_STRING("custom_fallback", AutoTuning::canonicalMachineIdFromMac("", "custom_fallback").c_str());
+
+    const AutoTuning::TasteGoal goal = AutoTuning::TasteGoal::balanced();
+    AutoTuning::TasteGoal customGoal = goal;
+    customGoal.mode = AutoTuning::TasteGoalMode::Custom;
+    customGoal.targets[static_cast<std::size_t>(AutoTuning::TasteAttribute::Sweet)] = AutoTuning::TasteLevel::High;
+
+    // Reproduce the Shot-1 apply failure: AutoTuningCapture stamps "gaggimate:AA_BB_..." on the shot/recommendation.
+    AutoTuning::Recommendation rec;
+    rec.machineId = "gaggimate:AA_BB_CC_DD_EE_FF";
+    rec.beanContextId = "bean_ethiopia";
+    rec.grinderContextId = "grinder_mokkom";
+    rec.profileId = "espressorl_adaptive";
+    rec.tasteGoal = goal;
+
+    // Raw colon-separated MAC must NOT match (what previously caused apply refusal on Shot 1).
+    TEST_ASSERT_FALSE(AutoTuning::recommendationContextMatches(rec, "AA:BB:CC:DD:EE:FF", "bean_ethiopia",
+                                                               "grinder_mokkom", "espressorl_adaptive", goal));
+
+    // Canonicalized MAC matches across capture -> on-board apply -> WebUI saved recommendation.
+    const std::string canonical = AutoTuning::canonicalMachineIdFromMac("AA:BB:CC:DD:EE:FF");
+    TEST_ASSERT_TRUE(AutoTuning::recommendationContextMatches(rec, canonical, "bean_ethiopia", "grinder_mokkom",
+                                                              "espressorl_adaptive", goal));
+
+    // Zero-trust: any changed or empty context field still fails cleanly.
+    TEST_ASSERT_FALSE(AutoTuning::recommendationContextMatches(rec, canonical, "bean_other", "grinder_mokkom",
+                                                               "espressorl_adaptive", goal));
+    TEST_ASSERT_FALSE(AutoTuning::recommendationContextMatches(rec, canonical, "bean_ethiopia", "grinder_mokkom",
+                                                               "", goal));
+    TEST_ASSERT_FALSE(AutoTuning::recommendationContextMatches(rec, canonical, "bean_ethiopia", "grinder_mokkom",
+                                                               "espressorl_adaptive", customGoal));
+}
+
+static void test_pumped_water_tracker_protects_descale_from_stale_pre_tare_samples(void) {
+    // Previous cycle left controller cumulative water_pumped at 350 mL (>= Descale Phase 0 300 mL target).
+    PumpedWaterTracker tracker(350.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.0f, tracker.phasePumped());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.0f, tracker.totalPumped());
+
+    // In-flight pre-tare SensorData samples arrive before controller processes comms.tare().
+    tracker.update(350.0f);
+    tracker.update(350.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.0f, tracker.phasePumped());
+    TEST_ASSERT_TRUE(tracker.phasePumped() < 300.0f);
+
+    // Controller processes tare() and resets _pumpedWater to 0, then begins pumping.
+    tracker.update(0.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.0f, tracker.phasePumped());
+    tracker.update(1.5f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 1.5f, tracker.phasePumped());
+    tracker.update(150.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 150.0f, tracker.phasePumped());
+    tracker.update(300.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 300.0f, tracker.phasePumped());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 300.0f, tracker.totalPumped());
+
+    // Transition into Wait phases and then Phase 4 ("300ml Steam Flush"): phasePumped resets, totalPumped continues.
+    tracker.onPhaseChange();
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.0f, tracker.phasePumped());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 300.0f, tracker.totalPumped());
+    tracker.update(450.0f);
+    tracker.update(600.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 300.0f, tracker.phasePumped());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 600.0f, tracker.totalPumped());
+
+    // Zero-trust invalid telemetry rejection (NaN, Inf, negative).
+    tracker.update(std::numeric_limits<float>::quiet_NaN());
+    tracker.update(std::numeric_limits<float>::infinity());
+    tracker.update(-25.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 300.0f, tracker.phasePumped());
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 600.0f, tracker.totalPumped());
+
+    // Immediate post-tare sample (tare completed before first update after non-zero baseline).
+    PumpedWaterTracker fastTare(350.0f);
+    fastTare.update(4.2f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 4.2f, fastTare.phasePumped());
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 4.2f, fastTare.totalPumped());
+
+    // Negative / NaN initial baseline is sanitized to 0.
+    PumpedWaterTracker badInit(-12.0f);
+    badInit.update(10.0f);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 10.0f, badInit.phasePumped());
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -952,5 +1042,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_event_set_overwrites_in_place_without_shadowing);
     RUN_TEST(test_grinder_rebase_and_intended_position_staging_zero_trust);
     RUN_TEST(test_onboard_optimization_modes_2d_rl_and_3d_static_fallback);
+    RUN_TEST(test_canonical_machine_id_and_recommendation_context_matching);
+    RUN_TEST(test_pumped_water_tracker_protects_descale_from_stale_pre_tare_samples);
     return UNITY_END();
 }

@@ -112,10 +112,6 @@ msgstr "{pending} 将在你下次离开应用时安装"
 msgid "{recentShotCount, plural, one {# shot} other {# shots}}"
 msgstr "{recentShotCount, plural, other {# 次萃取}}"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "{scaleName} disconnected"
-msgstr "{scaleName} 已断开"
-
 #: src/pages/Settings/PatchNotes.jsx
 msgid "{total, plural, one {# commit} other {# commits}}"
 msgstr "{total, plural, other {# 个提交}}"
@@ -246,10 +242,6 @@ msgstr "添加阶段"
 msgid "Add profile"
 msgstr "添加曲线"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Add schedule"
-msgstr "添加计划"
-
 #: src/pages/ProfileEdit/ExtendedPhase.jsx
 msgid "Add stop condition"
 msgstr "添加停止条件"
@@ -339,6 +331,10 @@ msgstr "全部萃取"
 msgid "Alt Relay / SSR2 Function"
 msgstr "备用继电器 / SSR2 功能"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "An update is already running."
+msgstr ""
+
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Analysis complete."
 msgstr "分析完成。"
@@ -409,21 +405,13 @@ msgstr "自动调整"
 msgid "Auto Range"
 msgstr "自动范围"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Auto Wakeup Schedule"
-msgstr "自动唤醒计划"
+#: src/components/Navigation.jsx
+msgid "Auto Tuning"
+msgstr ""
 
 #: src/components/LanguageSelect.jsx
 msgid "Automatic"
 msgstr "自动"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Automatic Wakeup Schedule"
-msgstr "自动唤醒计划"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Automatically switch to brew mode at specified time(s) of day."
-msgstr "在每天指定时间自动切换到冲煮模式。"
 
 #: src/pages/Settings/tabs/CalibrationTab.jsx
 msgid "Autotune Complete!"
@@ -565,6 +553,10 @@ msgstr "返回"
 msgid "Back to analyzer"
 msgstr "返回分析器"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Back to updates"
+msgstr ""
+
 #: src/pages/Settings/tabs/CleaningSection.jsx
 msgid "Backflush"
 msgstr "反冲洗"
@@ -573,18 +565,13 @@ msgstr "反冲洗"
 msgid "Backflush due"
 msgstr "需要反冲洗"
 
-#: src/pages/ShotAnalyzer/components/shotDetails/ShotDetailsCard.jsx
-msgid "Balance / Taste"
-msgstr "平衡 / 口味"
+#: src/components/OverviewChart.jsx
+msgid "Base Profile Flow"
+msgstr ""
 
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Balance/Taste"
-msgstr "平衡/口味"
-
-#: src/pages/ShotAnalyzer/components/shotDetails/ShotDetailsCard.jsx
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Balanced"
-msgstr "平衡"
+#: src/components/OverviewChart.jsx
+msgid "Base Profile Pressure"
+msgstr ""
 
 #: src/pages/ShotAnalyzer/utils/constants.js
 msgid "Basic Metrics"
@@ -602,11 +589,6 @@ msgstr "咖啡豆类型"
 msgid "Beans"
 msgstr "咖啡豆"
 
-#: src/pages/ShotAnalyzer/components/shotDetails/ShotDetailsCard.jsx
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Bitter"
-msgstr "苦"
-
 #: src/pages/Settings/tabs/MachineTab.jsx
 msgid "BLDC Pump Settings"
 msgstr "BLDC 泵设置"
@@ -615,10 +597,6 @@ msgstr "BLDC 泵设置"
 msgid "Block steam boiler refill when Alba reports a low reservoir level or its reading is unavailable. Leave off if no reservoir distance sensor is installed."
 msgstr "当 Alba 报告储水箱水位低或读数不可用时，阻止蒸汽锅炉补水。如果未安装储水箱距离传感器，请保持关闭。"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Bluetooth Devices"
-msgstr "蓝牙设备"
-
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Bluetooth, {rssi}dB (Roundtrip: {lat} ms, Resends: {rtx})"
 msgstr "蓝牙，{rssi}dB（往返：{lat} ms，重发：{rtx}）"
@@ -626,10 +604,6 @@ msgstr "蓝牙，{rssi}dB（往返：{lat} ms，重发：{rtx}）"
 #: src/app/notifications.js
 msgid "Boiler at {temperature} °C"
 msgstr "锅炉温度 {temperature} °C"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Boiler Refill Plugin"
-msgstr "锅炉补水插件"
 
 #: src/app/machineStatus.js
 #: src/pages/Home/utils.js
@@ -642,11 +616,6 @@ msgstr "冲煮"
 #: src/pages/ProfileEdit/StandardProfileForm.jsx
 #: src/pages/ProfileList/index.jsx
 msgctxt "phase type"
-msgid "Brew"
-msgstr "冲煮"
-
-#: src/pages/Settings/tabs/GeneralTab.jsx
-msgctxt "predictive scale delay"
 msgid "Brew"
 msgstr "冲煮"
 
@@ -686,6 +655,14 @@ msgstr "冲煮 PID 参数"
 #: src/components/OverviewChart.jsx
 msgid "Brew Progress - {windowSeconds}s View"
 msgstr "冲煮进度 - {windowSeconds}s 视图"
+
+#: src/components/OverviewChart.jsx
+msgid "Brew Progress - {windowSeconds}s View · Live Assist Active"
+msgstr ""
+
+#: src/components/OverviewChart.jsx
+msgid "Brew Progress - {windowSeconds}s View · Live Assist Shadow"
+msgstr ""
 
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Brew Status Display"
@@ -791,10 +768,6 @@ msgstr "取消重命名"
 msgid "Cancel replay export"
 msgstr "取消回放导出"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Cannot delete the last schedule"
-msgstr "无法删除最后一个计划"
-
 #: src/pages/ShotAnalyzer/services/ReplayVideoExportService.js
 msgid "Canvas capture is not supported in this browser."
 msgstr "此浏览器不支持画布捕获。"
@@ -825,6 +798,10 @@ msgstr "图表优先"
 msgid "Check the connection to your machine and try again."
 msgstr "请检查与咖啡机的连接，然后重试。"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Checking for updates…"
+msgstr ""
+
 #: src/app/ConnectionGate.jsx
 msgid "Choose another machine"
 msgstr "选择其他咖啡机"
@@ -848,10 +825,6 @@ msgstr "清除日期筛选"
 #: src/pages/Statistics/components/toolbar/subcomponents.jsx
 msgid "Clear filters and selections ({resetAriaCount})"
 msgstr "清除筛选和选择（{resetAriaCount}）"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Click \"Scan\" to discover Bluetooth scales nearby"
-msgstr "点击“扫描”以发现附近的蓝牙秤"
 
 #: src/pages/ProfileList/index.jsx
 msgid "Click to confirm"
@@ -1014,7 +987,6 @@ msgid "Confirm deletion of shot"
 msgstr "确认删除萃取记录"
 
 #: src/app/MachineSetup.jsx
-#: src/pages/Settings/tabs/BluetoothTab.jsx
 msgid "Connect"
 msgstr "连接"
 
@@ -1023,11 +995,6 @@ msgid "Connect to your GaggiMate"
 msgstr "连接到你的 GaggiMate"
 
 #: src/app/MachineSwitcher.jsx
-msgid "Connected"
-msgstr "已连接"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgctxt "scale state"
 msgid "Connected"
 msgstr "已连接"
 
@@ -1051,14 +1018,6 @@ msgstr "正在连接 {name}…"
 msgid "Connecting to the machine..."
 msgstr "正在连接咖啡机..."
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Connecting to the scale failed."
-msgstr "连接秤失败。"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Connecting..."
-msgstr "连接中..."
-
 #: src/app/MachineSetup.jsx
 msgid "Connecting…"
 msgstr "连接中…"
@@ -1074,6 +1033,10 @@ msgstr "控制器连接"
 #: src/app/appSettings.js
 msgid "Controller errors and error-level warnings."
 msgstr "控制器错误和错误级警告。"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Controller updates use ST-Link."
+msgstr ""
 
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Controller Version"
@@ -1143,10 +1106,6 @@ msgstr "无法移除图片"
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Could not restore previous profile: {message}"
 msgstr "无法恢复之前的曲线：{message}"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Couldn't connect to {errorAddress}"
-msgstr "无法连接到 {errorAddress}"
 
 #: src/app/MachineSetup.jsx
 msgid "Couldn't connect to {host}: {reason}. Make sure the machine is on and your phone is on the same Wi-Fi network."
@@ -1325,10 +1284,6 @@ msgstr "天"
 msgid "Days active: <0>{daysWithShots}</0>"
 msgstr "活跃天数：<0>{daysWithShots}</0>"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Days of week selection"
-msgstr "星期选择"
-
 #: src/pages/ShotAnalyzer/shotAnalyzer/ShotAnalyzer.jsx
 msgid "Deep Dive Shot Analyzer"
 msgstr "Deep Dive 萃取分析器"
@@ -1432,10 +1387,6 @@ msgstr "删除此阶段"
 msgid "Delete this preset?"
 msgstr "删除此预设？"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Delete this schedule"
-msgstr "删除此计划"
-
 #. placeholder {0}: targets.length
 #. placeholder {1}: failedIds.join(', ')
 #: src/pages/ShotHistory/index.jsx
@@ -1508,7 +1459,6 @@ msgid "Disconnect"
 msgstr "断开连接"
 
 #: src/pages/Settings/index.jsx
-#: src/pages/Settings/tabs/BluetoothTab.jsx
 #: src/pages/Settings/tabs/CalibrationTab.jsx
 msgid "Dismiss"
 msgstr "忽略"
@@ -1657,10 +1607,6 @@ msgid "E.g. water tank low, scale battery low."
 msgstr "例如水箱水位低、秤电量低。"
 
 #: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "e.g., 2.5, Medium-Fine"
-msgstr "例如 2.5、中细"
-
-#: src/pages/ShotHistory/ShotNotesCard.jsx
 msgid "e.g., Single Origin, Blend"
 msgstr "例如单品、拼配"
 
@@ -1705,25 +1651,9 @@ msgstr "日期表达式为空。"
 msgid "Empty value."
 msgstr "值为空。"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable Auto Wakeup"
-msgstr "启用自动唤醒"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable Boiler Refill"
-msgstr "启用锅炉补水"
-
 #: src/pages/ShotAnalyzer/components/analyzerActionBar/ActionBarButtons.jsx
 msgid "Enable compare mode"
 msgstr "开启对比模式"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable Home Assistant"
-msgstr "启用 Home Assistant"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable HomeKit"
-msgstr "启用 HomeKit"
 
 #: src/pages/Settings/PluginCard.jsx
 msgid "Enable Mahlkönig E64 WS Grind-by-Sync"
@@ -1732,10 +1662,6 @@ msgstr "启用 Mahlkönig E64 WS Grind-by-Sync"
 #: src/app/AppSettings.jsx
 msgid "Enable notifications"
 msgstr "启用通知"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable Smart Grind"
-msgstr "启用智能研磨"
 
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Enable standby display"
@@ -1808,10 +1734,6 @@ msgstr "错误"
 #: src/pages/Settings/tabs/MachineTab.jsx
 msgid "Error Color"
 msgstr "错误颜色"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Error loading devices. Please try again."
-msgstr "加载设备出错，请重试。"
 
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Error: {message}"
@@ -1970,11 +1892,6 @@ msgctxt "profile tab"
 msgid "Extraction"
 msgstr "萃取"
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Friday, one letter"
-msgid "F"
-msgstr "五"
-
 #: src/pages/Statistics/components/ActivityHeatmap.jsx
 msgctxt "weekday initial: Friday"
 msgid "F"
@@ -2025,6 +1942,10 @@ msgstr "完成"
 msgid "Finish and restart"
 msgstr "完成并重启"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Finish the current machine operation before updating."
+msgstr ""
+
 #: src/pages/Home/cards/ProfileCard.jsx
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Finished"
@@ -2037,6 +1958,10 @@ msgstr "完成颜色"
 #: src/app/FirmwareWarning.jsx
 msgid "Firmware {version} – not all features may be available."
 msgstr "固件 {version} – 部分功能可能不可用。"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Firmware verification failed. The current ESP32 firmware is still installed."
+msgstr ""
 
 #: src/utils/panelDefinitions.js
 msgid "Flexible Space"
@@ -2123,14 +2048,6 @@ msgstr "对于 120 V 咖啡机，通常应保持启用加热协调。同时运�
 msgid "For further information on how to use and configure GaggiMate please consult our documentation and guides!"
 msgstr "有关如何使用和配置 GaggiMate 的更多信息，请查阅我们的文档和指南！"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Forget"
-msgstr "忘记"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Forgetting..."
-msgstr "正在忘记..."
-
 #: src/app/MachineSetup.jsx
 msgid "Found on your network"
 msgstr "在你的网络中发现"
@@ -2143,7 +2060,6 @@ msgstr "碎片："
 msgid "Free Memory (Heap)"
 msgstr "可用内存（堆）"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Friday"
 msgstr "星期五"
@@ -2171,10 +2087,6 @@ msgstr "GaggiMate (GM)"
 msgid "GaggiMate can connect to your smart home, grinder and more. Enable what you need now; you can always change this later in the settings."
 msgstr "GaggiMate 可以连接你的智能家居、磨豆机等。现在启用你需要的功能，之后也可以随时在设置中更改。"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "GaggiMate didn't accept the request. Check the connection and try again."
-msgstr "GaggiMate 未接受该请求。请检查连接后重试。"
-
 #: src/app/shareFiles.js
 msgid "GaggiMate export"
 msgstr "GaggiMate 导出"
@@ -2190,10 +2102,6 @@ msgstr "GaggiMate 与 Mahlkönig 或其母公司 Hemro Group 无关联，也未�
 #: src/pages/SetupWizard/WifiStep.jsx
 msgid "GaggiMate is running its own Wi-Fi network. Pick your home network so you can reach GaggiMate from any device. It connects when it restarts at the end of the setup."
 msgstr "GaggiMate 当前运行着自己的 Wi-Fi 网络。请选择你的家庭网络，以便从任意设备访问 GaggiMate。设置结束重启时，它会连接到该网络。"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "GaggiMate reconnects automatically once the scale is switched on and in range."
-msgstr "秤开机并处于范围内后，GaggiMate 会自动重新连接。"
 
 #: src/pages/SetupWizard/index.jsx
 msgid "GaggiMate restarts when you finish so it can connect to {joinSsid}. Plugins you enabled start with it."
@@ -2272,10 +2180,6 @@ msgstr "研磨"
 #: src/pages/Settings/PluginCard.jsx
 msgid "Grind once with GbS to see which recipe number your grinder reports."
 msgstr "使用 GbS 研磨一次，即可查看磨豆机报告的配方编号。"
-
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Grind Setting"
-msgstr "研磨度"
 
 #: src/pages/Home/cards/ActionCard.jsx
 msgid "Grind target"
@@ -2399,18 +2303,6 @@ msgstr "按住"
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Hold runs the flush for as long as the button is held. The valve stays open for one more second after the pump stops."
 msgstr "按住模式下，按钮按住多久就冲洗多久。泵停止后阀门会再保持打开一秒。"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Home Assistant Discovery Topic"
-msgstr "Home Assistant 发现主题"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Home Assistant over MQTT (Deprecated)"
-msgstr "通过 MQTT 连接 Home Assistant（已弃用）"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "HomeKit Setup Code"
-msgstr "HomeKit 设置代码"
 
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Hostname"
@@ -2747,11 +2639,6 @@ msgstr "评分最低"
 msgid "Lowest Volume"
 msgstr "出液量最少"
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Monday, one letter"
-msgid "M"
-msgstr "一"
-
 #: src/pages/Statistics/components/ActivityHeatmap.jsx
 msgctxt "weekday initial: Monday"
 msgid "M"
@@ -2969,11 +2856,6 @@ msgctxt "column type"
 msgid "Min/Max"
 msgstr "最小/最大"
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "smart grind mode"
-msgid "Mode"
-msgstr "模式"
-
 #: src/utils/panelDefinitions.js
 msgid "Mode Selector"
 msgstr "模式选择器"
@@ -2982,7 +2864,6 @@ msgstr "模式选择器"
 msgid "Momentary Buttons"
 msgstr "自复位按钮"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Monday"
 msgstr "星期一"
@@ -3020,22 +2901,6 @@ msgstr "移到顶部"
 #: src/pages/Settings/tabs/CalibrationTab.jsx
 msgid "Moving-window length (samples) used for slope estimation. Larger values smooth MAX31855 quantisation but lag the inflection. 6 is the sweet spot."
 msgstr "用于斜率估算的滑动窗口长度（样本数）。值越大越能平滑 MAX31855 的量化误差，但拐点检测会滞后。6 为最佳值。"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "MQTT IP"
-msgstr "MQTT IP"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "MQTT Password"
-msgstr "MQTT 密码"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "MQTT Port"
-msgstr "MQTT 端口"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "MQTT User"
-msgstr "MQTT 用户名"
 
 #: src/pages/ShotAnalyzer/components/analyzerActionBar/ActionBarButtons.jsx
 msgid "Multi-Compare"
@@ -3209,10 +3074,6 @@ msgstr "未加载曲线"
 msgid "No sample data available for analysis."
 msgstr "没有可供分析的样本数据。"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "No scales found"
-msgstr "未找到秤"
-
 #: src/pages/ShotAnalyzer/components/EmptyState.jsx
 #: src/pages/ShotAnalyzer/components/library/libraryDisplay.js
 #: src/pages/ShotAnalyzer/components/useShotNotesState.js
@@ -3285,10 +3146,6 @@ msgstr "tp={targetPressure} bar 的样本不足（Measure 阶段）。阀门是�
 msgid "Not found"
 msgstr "未找到"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Not in range. Switch it on to reconnect."
-msgstr "不在范围内。打开它以重新连接。"
-
 #: src/pages/ShotHistory/HistoryCard.jsx
 msgid "Not rated"
 msgstr "未评分"
@@ -3345,14 +3202,6 @@ msgstr "旧版固件"
 #: src/pages/ShotHistory/index.jsx
 msgid "Oldest First"
 msgstr "最早优先"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "On startup (s)"
-msgstr "开机时 (s)"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "On steam deactivate (s)"
-msgstr "关闭蒸汽时 (s)"
 
 #: src/app/MachineSetup.jsx
 msgid "On this network"
@@ -3421,10 +3270,6 @@ msgstr "打开统计"
 msgid "Open status actions menu"
 msgstr "打开状态操作菜单"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Open the Home app on your iOS device, select Add Accessory, and enter the setup code shown above."
-msgstr "在 iOS 设备上打开“家庭”App，选择“添加配件”，然后输入上方显示的设置代码。"
-
 #: src/pages/ShotAnalyzer/components/EmptyState.jsx
 msgid "Opens imported external shots and profiles temporarily without saving them to the browser library."
 msgstr "临时打开导入的外部萃取和曲线，不保存到浏览器库中。"
@@ -3461,10 +3306,6 @@ msgstr "面板选择"
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Parsed {sampleCount} samples (v{version})."
 msgstr "已解析 {sampleCount} 个样本 (v{version})。"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "password"
-msgstr "密码"
 
 #: src/components/VisualizerUploadModal.jsx
 #: src/pages/SetupWizard/WifiStep.jsx
@@ -3638,10 +3479,6 @@ msgstr "请确保秤正在显示重量，并输入有效的校准重量。"
 #: src/components/VisualizerUploadModal.jsx
 msgid "Please enter both username and password"
 msgstr "请输入用户名和密码"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Please wake up GaggiMate from Standby to use Bluetooth scales."
-msgstr "请将 GaggiMate 从待机中唤醒以使用蓝牙秤。"
 
 #: src/pages/Settings/index.jsx
 #: src/pages/Settings/tabs/PluginsTab.jsx
@@ -4200,9 +4037,17 @@ msgstr "可以冲煮"
 msgid "Ready to steam, open wand"
 msgstr "可以打蒸汽，请打开蒸汽棒"
 
+#: src/pages/ShotHistory/index.jsx
+msgid "Rebuild Index"
+msgstr ""
+
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Rebuild Shot History"
 msgstr "重建萃取历史"
+
+#: src/pages/ShotHistory/index.jsx
+msgid "Rebuilding..."
+msgstr ""
 
 #: src/pages/DashboardSettings/index.jsx
 #: src/pages/Home/cards/RecentShotsCard.jsx
@@ -4212,6 +4057,10 @@ msgstr "最近萃取"
 #: src/pages/Settings/PluginCard.jsx
 msgid "Recipe {recipe}"
 msgstr "配方 {recipe}"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Reconnecting to resume the firmware download"
+msgstr ""
 
 #: src/pages/ShotAnalyzer/utils/columns.js
 msgid "Recorded Stop Reason"
@@ -4385,6 +4234,7 @@ msgstr "继续回放"
 #: src/components/PumpFlowCalibration/Footer.jsx
 #: src/pages/Settings/tabs/CalibrationTab.jsx
 #: src/pages/SetupWizard/PluginsStep.jsx
+#: src/pages/ShotHistory/index.jsx
 msgid "Retry"
 msgstr "重试"
 
@@ -4399,6 +4249,14 @@ msgstr "检查阶段 {phaseNumber}"
 #: src/pages/ShotAnalyzer/components/analysisTable/analysisTableModel.js
 msgid "Review the stop reason for this phase. The algorithm was only able to identify it after several intermediate calculations."
 msgstr "请检查此阶段的停止原因。算法经过多次中间计算后才得以识别。"
+
+#: src/components/OverviewChart.jsx
+msgid "RL Target Flow"
+msgstr ""
+
+#: src/components/OverviewChart.jsx
+msgid "RL Target Pressure"
+msgstr ""
 
 #: src/pages/Statistics/components/StatisticsSearchHelp.jsx
 msgid "Rules are separated with <0>;</0>. Visual filters and DSL are combined with AND."
@@ -4416,16 +4274,6 @@ msgstr "运行设置向导"
 msgid "Running shot..."
 msgstr "正在萃取..."
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Saturday, one letter"
-msgid "S"
-msgstr "六"
-
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Sunday, one letter"
-msgid "S"
-msgstr "日"
-
 #: src/pages/ShotAnalyzer/services/analyzer/exitReasons.js
 msgid "Safety timeout"
 msgstr "安全超时"
@@ -4442,7 +4290,6 @@ msgstr "样本 {sampleNumber}"
 msgid "Sample {sampleNumber}: {sampleValue}"
 msgstr "样本 {sampleNumber}：{sampleValue}"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Saturday"
 msgstr "星期六"
@@ -4527,15 +4374,6 @@ msgctxt "machine status"
 msgid "Saved"
 msgstr "已保存"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgctxt "scale state"
-msgid "Saved"
-msgstr "已保存"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Saved scale"
-msgstr "已保存的秤"
-
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Saving calibration profile..."
 msgstr "正在保存校准曲线..."
@@ -4553,10 +4391,6 @@ msgstr "正在保存曲线..."
 #: src/components/PumpFlowCalibration/Footer.jsx
 msgid "Saving..."
 msgstr "保存中..."
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scale"
-msgstr "秤"
 
 #: src/utils/warnings.js
 msgid "Scale battery low"
@@ -4578,22 +4412,6 @@ msgstr "秤未连接"
 msgid "Scales"
 msgstr "秤"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scales are automatically refreshed every 10 seconds. Use the scan button to discover new devices."
-msgstr "秤列表每 10 秒自动刷新。使用扫描按钮发现新设备。"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scan failed"
-msgstr "扫描失败"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scan for Devices"
-msgstr "扫描设备"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scan for nearby Bluetooth scales to connect them to GaggiMate."
-msgstr "扫描附近的蓝牙秤并将其连接到 GaggiMate。"
-
 #: src/pages/SetupWizard/WifiStep.jsx
 msgid "Scanning failed."
 msgstr "扫描失败。"
@@ -4605,10 +4423,6 @@ msgstr "仅当 GaggiMate 运行自己的 Wi-Fi 网络时才能扫描。"
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Scanning shot history files..."
 msgstr "正在扫描萃取历史文件..."
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scanning..."
-msgstr "扫描中..."
 
 #: src/components/TabBar.jsx
 msgid "Scroll tabs left"
@@ -5009,6 +4823,7 @@ msgstr "将控制列面板显示为独立卡片，或合并为一张统一卡片
 #: src/pages/Settings/PatchNotes.jsx
 msgid "showing the newest {0}"
 msgstr "显示最新的 {0} 个"
+
 #: src/pages/Statistics/components/StatisticsShotCompareSection.jsx
 msgid "Showing up to 100 latest shots. Refine with filters."
 msgstr "最多显示最近 100 条萃取记录。可使用筛选条件缩小范围。"
@@ -5016,10 +4831,6 @@ msgstr "最多显示最近 100 条萃取记录。可使用筛选条件缩小范�
 #: src/pages/ShotAnalyzer/components/analysisTable/analysisTableModel.js
 msgid "Shown when the scale briefly loses connection during the brew. In this case, weight is ignored for stop detection for that brew, even if the scale reconnects later."
 msgstr "冲煮过程中秤短暂断开连接时显示。此时，即使秤之后重新连接，本次冲煮的停止检测也会忽略重量。"
-
-#: src/pages/Settings/tabs/GeneralTab.jsx
-msgid "Shuts off the process ahead of time based on the flow rate to account for any dripping or delays in the control."
-msgstr "根据流量提前停止过程，以补偿滴落或控制延迟。"
 
 #: src/components/Navigation.jsx
 msgctxt "dashboard view"
@@ -5087,10 +4898,6 @@ msgstr "采样过慢"
 msgid "Smart Dosing"
 msgstr "智能定量"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Smart Grind Plugin"
-msgstr "智能研磨插件"
-
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Snapshotting shot history..."
 msgstr "正在生成萃取历史快照..."
@@ -5110,11 +4917,6 @@ msgstr "部分萃取没有萃取时间戳。请选择日期处理方式。"
 #: src/pages/Statistics/components/statisticsView/helpers.js
 msgid "Some shots have no usable shot timestamp. Date filtering may exclude them unless upload time is available."
 msgstr "部分萃取没有可用的萃取时间戳。除非有上传时间，否则日期筛选可能会将其排除。"
-
-#: src/pages/ShotAnalyzer/components/shotDetails/ShotDetailsCard.jsx
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Sour"
-msgstr "酸"
 
 #: src/pages/DashboardSettings/index.jsx
 msgid "Space evenly"
@@ -5374,7 +5176,6 @@ msgstr "将导入的外部萃取和曲线保存在此设备的此浏览器中。
 msgid "Strong"
 msgstr "强"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Sunday"
 msgstr "星期日"
@@ -5448,10 +5249,6 @@ msgstr "系统与网络"
 msgid "System & Updates"
 msgstr "系统与更新"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "System in Standby"
-msgstr "系统待机中"
-
 #: src/pages/ShotAnalyzer/components/analysisTable/ColumnControls.jsx
 #: src/pages/ShotAnalyzer/utils/constants.js
 msgid "System Info"
@@ -5460,16 +5257,6 @@ msgstr "系统信息"
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "System Version & Updates"
 msgstr "系统版本与更新"
-
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Thursday, one letter"
-msgid "T"
-msgstr "四"
-
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Tuesday, one letter"
-msgid "T"
-msgstr "二"
 
 #: src/pages/SetupWizard/index.jsx
 msgid "Tap a profile to select it."
@@ -5509,6 +5296,7 @@ msgctxt "short for target pump flow"
 msgid "Target F"
 msgstr "目标 F"
 
+#: src/components/OverviewChart.jsx
 #: src/pages/ProfileEdit/ExtendedPhase.jsx
 msgid "Target Flow"
 msgstr "目标流量"
@@ -5581,10 +5369,6 @@ msgstr "目标重量"
 #: src/pages/ProfileEdit/StandardProfileForm.jsx
 msgid "Target weight in grams"
 msgstr "目标重量（克）"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Tasmota IP"
-msgstr "Tasmota IP"
 
 #: src/pages/ShotHistory/ShotNotesCard.jsx
 msgid "Tasting notes, brewing observations, etc..."
@@ -5730,6 +5514,10 @@ msgstr "控制器尚未连接。"
 msgid "The controller reported an error."
 msgstr "控制器报告了错误。"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "The controller update failed. Check the controller connection and retry."
+msgstr ""
+
 #: src/pages/Settings/index.jsx
 msgid "The file contains no known settings."
 msgstr "文件中不包含已知设置。"
@@ -5737,6 +5525,10 @@ msgstr "文件中不包含已知设置。"
 #: src/pages/Settings/index.jsx
 msgid "The file does not contain a settings object."
 msgstr "文件中不包含设置对象。"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "The firmware download could not be completed. Check the connection and retry."
+msgstr ""
 
 #: src/pages/Settings/PatchNotes.jsx
 msgid "The firmware version is not known yet"
@@ -5790,17 +5582,17 @@ msgstr "曲线的粉量会保存到萃取历史中。"
 msgid "The pump runs with the 3-way valve closed until pressure stops rising. Then the pump stops and the valve opens, which should release the pressure to about 0 bar."
 msgstr "泵将在三通阀关闭的状态下运行，直到压力不再上升。随后泵停止、阀门打开，压力应释放至约 0 bar。"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "The scale was found, but the Bluetooth connection failed. Try again or restart the scale."
-msgstr "已找到秤，但蓝牙连接失败。请重试或重启秤。"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "The scale wasn't found. Make sure it's switched on and nearby, then scan again."
-msgstr "未找到秤。请确认秤已开机并在附近，然后重新扫描。"
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "The release version could not be checked. Refresh when the machine is online."
+msgstr ""
 
 #: src/pages/ProfileList/index.jsx
 msgid "The selected profile can't be deleted"
 msgstr "无法删除当前选中的曲线"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "The selected release does not contain firmware for this board."
+msgstr ""
 
 #: src/pages/SetupWizard/TestStep.jsx
 msgid "The temperature did not rise. Check the heater wiring, the SSR and the thermal fuses."
@@ -5814,10 +5606,6 @@ msgstr "温度传感器返回了无效读数。请检查热电偶及其接线。
 msgid "The test was stopped before it finished."
 msgstr "测试在完成前被停止。"
 
-#: src/pages/Settings/tabs/SystemTab.jsx
-msgid "The update could not be completed and the device kept its current firmware. Check the network connection and start the update again."
-msgstr "更新未能完成，设备保留了当前固件。请检查网络连接并重新开始更新。"
-
 #: src/app/AppSettings.jsx
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Theme"
@@ -5827,6 +5615,10 @@ msgstr "主题"
 msgid "Theme & Notifications"
 msgstr "主题与通知"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "There is no newer firmware in the selected channel."
+msgstr ""
+
 #: src/pages/Settings/tabs/MachineTab.jsx
 msgid "Thermal Feedforward Gain"
 msgstr "热前馈增益"
@@ -5834,6 +5626,10 @@ msgstr "热前馈增益"
 #: src/app/machines.js
 msgid "this address is not a GaggiMate"
 msgstr "此地址不是 GaggiMate"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "This board cannot be updated over Wi-Fi."
+msgstr ""
 
 #: src/pages/ShotAnalyzer/services/ReplayVideoExportService.js
 msgid "This browser cannot record MP4 video. Please use WebM export instead."
@@ -5843,23 +5639,22 @@ msgstr "此浏览器无法录制 MP4 视频。请改用 WebM 导出。"
 msgid "This browser records replay video as WebM natively."
 msgstr "此浏览器原生支持将回放视频录制为 WebM。"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "This feature allows connection to a Home Assistant or MQTT installation and push the current state. This feature is deprecated for usage with Home Assistant. Please see the <0>Home Assistant Integration</0> for a more up-to-date solution."
-msgstr "此功能可连接到 Home Assistant 或 MQTT 服务并推送当前状态。此功能已不建议用于 Home Assistant。请参阅 <0>Home Assistant 集成</0> 以获取更新的方案。"
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "This firmware is too large for the update slot."
+msgstr ""
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "This feature controls a Tasmota Plug to turn off your grinder after the target has been reached."
-msgstr "此功能可控制 Tasmota 插座，在达到目标后关闭磨豆机。"
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "This flash layout requires a USB firmware update."
+msgstr ""
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "This fork has no Stable release. Select Nightly to check its published builds."
+msgstr ""
 
 #: src/utils/machineProfiles.js
 msgid "This profile includes settings outside machine configuration. Remove them from the profile before importing it."
 msgstr "此配置包含咖啡机配置以外的设置。请先将其从配置中移除，然后再导入。"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "This scale model couldn't be set up."
-msgstr "无法设置此型号的秤。"
-
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Thursday"
 msgstr "星期四"
@@ -5925,10 +5720,6 @@ msgstr "今天"
 msgid "Toggle advanced search"
 msgstr "切换高级搜索"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Toggle off and on at target"
-msgstr "在目标处关闭再开启"
-
 #: src/pages/ShotAnalyzer/components/library/LibrarySection.jsx
 msgid "Toggle pinned profiles first"
 msgstr "切换固定曲线优先"
@@ -5990,18 +5781,9 @@ msgstr "趋势"
 msgid "Try again"
 msgstr "重试"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Tuesday"
 msgstr "星期二"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Turn off at target"
-msgstr "在目标处关闭"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Turn on at start, off at target"
-msgstr "开始时开启，目标处关闭"
 
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "UART (Roundtrip: {lat} ms, Resends: {rtx})"
@@ -6058,10 +5840,6 @@ msgstr "未知字段“{fieldRaw}”。支持的字段：{supportedFields}。"
 #: src/pages/ShotHistory/HistoryCard.jsx
 msgid "Unknown Profile"
 msgstr "未知曲线"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Unknown Scale"
-msgstr "未知秤"
 
 #: src/pages/Statistics/components/statisticsView/helpers.js
 msgid "Unknown Shot"
@@ -6233,10 +6011,6 @@ msgstr "仅使用上传时间"
 msgid "Used for the GaggiMate hotspot when no Wi-Fi is configured (min. 8 characters)."
 msgstr "未配置 Wi-Fi 时用于 GaggiMate 热点（至少 8 个字符）。"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "user"
-msgstr "用户"
-
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "User Preferences"
 msgstr "用户偏好"
@@ -6356,11 +6130,6 @@ msgstr "定量目标"
 msgid "Volumetric Target"
 msgstr "定量目标"
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Wednesday, one letter"
-msgid "W"
-msgstr "三"
-
 #: src/pages/Statistics/components/ActivityHeatmap.jsx
 msgctxt "weekday initial: Wednesday"
 msgid "W"
@@ -6369,6 +6138,10 @@ msgstr "三"
 #: src/components/MachineProfileControl.jsx
 msgid "Wait for the controller to confirm the applied configuration before exporting."
 msgstr "请等待控制器确认已应用的配置后再导出。"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Wait for the update check and confirm the machine is connected to Wi-Fi."
+msgstr ""
 
 #: src/pages/SetupWizard/MachineStep.jsx
 msgid "Waiting for controller configuration…"
@@ -6474,7 +6247,6 @@ msgstr "在原生支持 WebM 录制的浏览器中，WebM 是推荐的回放视�
 msgid "WebSocket not connected"
 msgstr "WebSocket 未连接"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Wednesday"
 msgstr "星期三"
@@ -6581,6 +6353,10 @@ msgstr "Wi-Fi SSID"
 #: src/app/appSettings.js
 msgid "With shot time and weight."
 msgstr "包含萃取时间和重量。"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Writing the firmware failed. The current ESP32 firmware is still installed."
+msgstr ""
 
 #: src/pages/Statistics/components/TrendChart.jsx
 msgctxt "time bucket"

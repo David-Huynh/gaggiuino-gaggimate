@@ -66,6 +66,7 @@ struct BrewProcess : Process {
     struct { void clear() {} } liveLease;
     #include "brew_interrupt.inc"
     void updatePressure(float) {} void updateFlow(float) {} void updateWaterPumped(float) {}
+    float getTotalPumped() const { return 0.0f; }
     double getNewDelayTime() const { return -1; }
 };
 struct GrindProcess : Process {
@@ -95,7 +96,7 @@ struct Controller {
     Plugins *pluginManager = &plugins;
     Settings settings;
     struct ProfileManager {
-        struct Profile { std::vector<int> phases{1}; String id = "test"; } profile;
+        struct Profile { std::vector<int> phases{1}; String id = "test"; bool utility = false; } profile;
         const Profile &getSelectedProfile() const { return profile; }
     } profiles;
     ProfileManager *profileManager = &profiles;
@@ -112,7 +113,7 @@ struct Controller {
     int mode = MODE_BREW;
     unsigned urgentStops = 0, endEvents = 0;
     unsigned long grindActiveUntil = 0, lastAction = 0;
-    std::atomic<float> currentTemp{0}, pressure{0}, currentPumpFlow{0}, currentWaterPumped{0};
+    std::atomic<float> currentTemp{0}, pressure{0}, currentPumpFlow{0}, rawWaterPumped{0}, currentWaterPumped{0};
     bool isReady() const { return ready; }
     bool isErrorState() const { return false; }
     bool isActiveLocked() const { return currentProcess && currentProcess->isActive(); }
@@ -130,7 +131,7 @@ struct Controller {
     void updateControl() {}
     void applyConnectionPriority() {}
     void startBrewProcess() {
-        assert(brewTare.pending()); // manual tare remains excluded until process creation
+        assert(profiles.profile.utility || brewTare.pending()); // manual tare remains excluded until process creation
         started = true;
         startProcess(new BrewProcess);
     }
@@ -370,6 +371,15 @@ static void testController() {
     assert(c.brewTare.pending() && storage.processActive());
     c.handleBrewButton(0); // physical release cancels a pending tare
     assert(!c.brewTare.pending() && !storage.processActive());
+    // Utility profiles (e.g. [Utility] Descale) skip hardware-scale tare and start immediately.
+    c.warnings.error = false;
+    c.profiles.profile.utility = true;
+    c.started = false;
+    c.activate();
+    assert(!c.brewTare.pending() && c.started && c.currentProcess && storage.processActive());
+    c.deactivate();
+    c.clear();
+    c.profiles.profile.utility = false;
     puts("PASS actual Controller methods: cancellation/recovery; 100 web/button starts with automatic/manual stops");
 }
 

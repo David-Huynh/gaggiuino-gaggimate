@@ -94,8 +94,8 @@ bool CleaningSchedulePlugin::startCleaning(const char *profileId) {
         ESP_LOGW("CleaningSchedulePlugin", "Cleaning profile %s could not be selected", profileId);
         return false;
     }
-    controller->setMode(MODE_BREW);
-    controller->activate();
+    controller->postCommand(CtrlCmd::CHANGE_MODE, MODE_BREW);
+    controller->postCommand(CtrlCmd::ACTIVATE, 0);
     return true;
 }
 

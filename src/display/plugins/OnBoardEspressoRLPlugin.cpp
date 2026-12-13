@@ -793,7 +793,7 @@ bool OnBoardEspressoRLPlugin::isOnBoardSelected() const {
 
 std::string OnBoardEspressoRLPlugin::machineId() const {
     const String mac = WiFi.macAddress();
-    return mac.isEmpty() ? std::string("esp32s3_onboard") : std::string(mac.c_str());
+    return AutoTuning::canonicalMachineIdFromMac(mac.c_str());
 }
 
 std::string OnBoardEspressoRLPlugin::activeContextKey() const {
@@ -1833,7 +1833,12 @@ bool OnBoardEspressoRLPlugin::applyLatestRecommendation(const std::string &recom
         !AutoTuning::recommendationContextMatches(*rec, machineId(), settings.getRLBeanContextId().c_str(),
                                                    settings.getRLGrinderContextId().c_str(),
                                                    profiles->getSelectedProfile().id.c_str(), goal)) {
-        ESP_LOGW(LOG_TAG, "Refused on-board recommendation apply: active context changed");
+        ESP_LOGW(LOG_TAG,
+                 "Refused on-board recommendation apply: context mismatch (rec.machine=%s cur.machine=%s rec.bean=%s cur.bean=%s rec.grinder=%s cur.grinder=%s rec.profile=%s cur.profile=%s)",
+                 rec->machineId.c_str(), machineId().c_str(), rec->beanContextId.c_str(),
+                 settings.getRLBeanContextId().c_str(), rec->grinderContextId.c_str(),
+                 settings.getRLGrinderContextId().c_str(), rec->profileId.c_str(),
+                 profiles ? profiles->getSelectedProfile().id.c_str() : "");
         return false;
     }
 

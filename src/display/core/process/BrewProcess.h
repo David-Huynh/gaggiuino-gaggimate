@@ -5,6 +5,7 @@
 #include <cmath>
 #include <display/core/LiveBrewLease.h>
 #include <display/core/LiveBrewTargetUpdate.h>
+#include <display/core/PumpedWaterTracker.h>
 #include <display/core/constants.h>
 #include <display/core/predictive.h>
 #include <display/core/process/Process.h>
@@ -32,6 +33,7 @@ class BrewProcess : public Process {
     float currentPressure = 0.0f;
     float waterPumped = 0.0f;
     float phaseStartedPumped = 0.0f;
+    PumpedWaterTracker pumpedTracker{0.0f};
     VolumetricRateCalculator volumetricRateCalculator{PREDICTIVE_TIME};
     double currentPredictedAddedVolume = 0.0;
     double currentPredictedVolume = 0.0;
@@ -43,8 +45,8 @@ class BrewProcess : public Process {
     double stopVolumetricRate = 0.0;
     bool stopPredictionApplied = false;
 
-    explicit BrewProcess(Profile profile, ProcessTarget target, double brewDelay = 0.0)
-        : profile(profile), target(target), brewDelay(brewDelay) {
+    explicit BrewProcess(Profile profile, ProcessTarget target, double brewDelay = 0.0, float initialWaterPumped = 0.0f)
+        : profile(profile), target(target), brewDelay(brewDelay), pumpedTracker(initialWaterPumped) {
         currentPhase = profile.phases.at(phaseIndex);
         processStarted = millis();
         currentPhaseStarted = millis();
@@ -64,7 +66,13 @@ class BrewProcess : public Process {
 
     void updateFlow(float flow) { currentFlow = flow; }
 
-    void updateWaterPumped(float waterPumped) { this->waterPumped = waterPumped; }
+    void updateWaterPumped(float sensorWaterPumped) {
+        pumpedTracker.update(sensorWaterPumped);
+        waterPumped = pumpedTracker.totalPumped();
+    }
+
+    float getPhasePumped() const { return pumpedTracker.phasePumped(); }
+    float getTotalPumped() const { return pumpedTracker.totalPumped(); }
 
     unsigned long getTotalDuration() const { return profile.getTotalDuration() * 1000L; }
 
@@ -111,7 +119,7 @@ class BrewProcess : public Process {
                 reached = phaseTarget.isReached(currentFlow);
                 break;
             case TargetType::TARGET_TYPE_PUMPED:
-                reached = phaseTarget.isReached(waterPumped);
+                reached = phaseTarget.isReached(pumpedTracker.phasePumped());
                 break;
             }
             if (reached) {
@@ -120,7 +128,7 @@ class BrewProcess : public Process {
         }
         float timeInPhase = static_cast<float>(millis() - currentPhaseStarted) / 1000.0f;
         return currentPhase.isFinished(target == ProcessTarget::VOLUMETRIC, volume, timeInPhase, currentFlow, currentPressure,
-                                       waterPumped - phaseStartedPumped, profile.type, profile.dose);
+                                       pumpedTracker.phasePumped(), profile.type, profile.dose);
     }
 
     bool isCurrentPhaseFinished() { return currentPhaseExitReason() != PhaseExitReason::NONE; }
@@ -261,7 +269,8 @@ class BrewProcess : public Process {
             lastExitReason = reason; // record why this phase ended for the shot history transition
             releaseRequested = false;
             if (phaseIndex + 1 < profile.phases.size()) {
-                phaseStartedPumped = waterPumped;
+                pumpedTracker.onPhaseChange();
+                phaseStartedPumped = pumpedTracker.totalPumped();
                 phaseIndex++;
                 Phase nextPhase = profile.phases.at(phaseIndex);
                 phaseStartVolume = currentVolume;
@@ -456,7 +465,7 @@ class BrewProcess : public Process {
             if (endValue <= 0.0f && currentPhase.hasPumpedTarget()) {
                 endValue = currentPhase.getPumpedTarget().value;
             }
-            startValue = waterPumped - phaseStartedPumped;
+            startValue = pumpedTracker.phasePumped();
         }
         if (endValue > 0.0f) {
             return transitionAlpha(startValue, endValue);

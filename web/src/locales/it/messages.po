@@ -116,10 +116,6 @@ msgstr "{pending} verrà installato alla prossima uscita dall'app"
 msgid "{recentShotCount, plural, one {# shot} other {# shots}}"
 msgstr "{recentShotCount, plural, one {# estrazione} other {# estrazioni}}"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "{scaleName} disconnected"
-msgstr "{scaleName} disconnessa"
-
 #: src/pages/Settings/PatchNotes.jsx
 msgid "{total, plural, one {# commit} other {# commits}}"
 msgstr "{total, plural, one {# commit} other {# commit}}"
@@ -250,10 +246,6 @@ msgstr "Aggiungi fase"
 msgid "Add profile"
 msgstr "Aggiungi profilo"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Add schedule"
-msgstr "Aggiungi programmazione"
-
 #: src/pages/ProfileEdit/ExtendedPhase.jsx
 msgid "Add stop condition"
 msgstr "Aggiungi condizione di arresto"
@@ -343,6 +335,10 @@ msgstr "Tutti le estrazioni"
 msgid "Alt Relay / SSR2 Function"
 msgstr "Funzione relè alternativo / SSR2"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "An update is already running."
+msgstr ""
+
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Analysis complete."
 msgstr "Analisi completata."
@@ -413,21 +409,13 @@ msgstr "Regolazione automatica"
 msgid "Auto Range"
 msgstr "Intervallo automatico"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Auto Wakeup Schedule"
-msgstr "Programmazione accensione automatica"
+#: src/components/Navigation.jsx
+msgid "Auto Tuning"
+msgstr ""
 
 #: src/components/LanguageSelect.jsx
 msgid "Automatic"
 msgstr "Automatico"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Automatic Wakeup Schedule"
-msgstr "Programmazione accensione automatica"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Automatically switch to brew mode at specified time(s) of day."
-msgstr "Passa automaticamente alla modalità erogazione agli orari indicati."
 
 #: src/pages/Settings/tabs/CalibrationTab.jsx
 msgid "Autotune Complete!"
@@ -569,6 +557,10 @@ msgstr "Indietro"
 msgid "Back to analyzer"
 msgstr "Torna all'analizzatore"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Back to updates"
+msgstr ""
+
 #: src/pages/Settings/tabs/CleaningSection.jsx
 msgid "Backflush"
 msgstr "Backflush"
@@ -577,18 +569,13 @@ msgstr "Backflush"
 msgid "Backflush due"
 msgstr "Backflush da fare"
 
-#: src/pages/ShotAnalyzer/components/shotDetails/ShotDetailsCard.jsx
-msgid "Balance / Taste"
-msgstr "Equilibrio / Gusto"
+#: src/components/OverviewChart.jsx
+msgid "Base Profile Flow"
+msgstr ""
 
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Balance/Taste"
-msgstr "Equilibrio/Gusto"
-
-#: src/pages/ShotAnalyzer/components/shotDetails/ShotDetailsCard.jsx
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Balanced"
-msgstr "Equilibrato"
+#: src/components/OverviewChart.jsx
+msgid "Base Profile Pressure"
+msgstr ""
 
 #: src/pages/ShotAnalyzer/utils/constants.js
 msgid "Basic Metrics"
@@ -606,11 +593,6 @@ msgstr "Tipo di chicchi"
 msgid "Beans"
 msgstr "Chicchi"
 
-#: src/pages/ShotAnalyzer/components/shotDetails/ShotDetailsCard.jsx
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Bitter"
-msgstr "Amaro"
-
 #: src/pages/Settings/tabs/MachineTab.jsx
 msgid "BLDC Pump Settings"
 msgstr "Impostazioni pompa BLDC"
@@ -619,10 +601,6 @@ msgstr "Impostazioni pompa BLDC"
 msgid "Block steam boiler refill when Alba reports a low reservoir level or its reading is unavailable. Leave off if no reservoir distance sensor is installed."
 msgstr "Blocca il riempimento della caldaia vapore quando Alba segnala un livello basso nel serbatoio o la sua lettura non è disponibile. Lascia disattivato se non è installato un sensore di distanza nel serbatoio."
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Bluetooth Devices"
-msgstr "Dispositivi Bluetooth"
-
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Bluetooth, {rssi}dB (Roundtrip: {lat} ms, Resends: {rtx})"
 msgstr "Bluetooth, {rssi}dB (Andata e ritorno: {lat} ms, Ritrasmissioni: {rtx})"
@@ -630,10 +608,6 @@ msgstr "Bluetooth, {rssi}dB (Andata e ritorno: {lat} ms, Ritrasmissioni: {rtx})"
 #: src/app/notifications.js
 msgid "Boiler at {temperature} °C"
 msgstr "Caldaia a {temperature} °C"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Boiler Refill Plugin"
-msgstr "Plugin di riempimento caldaia"
 
 #: src/app/machineStatus.js
 #: src/pages/Home/utils.js
@@ -646,11 +620,6 @@ msgstr "Erogazione"
 #: src/pages/ProfileEdit/StandardProfileForm.jsx
 #: src/pages/ProfileList/index.jsx
 msgctxt "phase type"
-msgid "Brew"
-msgstr "Erogazione"
-
-#: src/pages/Settings/tabs/GeneralTab.jsx
-msgctxt "predictive scale delay"
 msgid "Brew"
 msgstr "Erogazione"
 
@@ -690,6 +659,14 @@ msgstr "Valori PID erogazione"
 #: src/components/OverviewChart.jsx
 msgid "Brew Progress - {windowSeconds}s View"
 msgstr "Avanzamento erogazione - vista {windowSeconds}s"
+
+#: src/components/OverviewChart.jsx
+msgid "Brew Progress - {windowSeconds}s View · Live Assist Active"
+msgstr ""
+
+#: src/components/OverviewChart.jsx
+msgid "Brew Progress - {windowSeconds}s View · Live Assist Shadow"
+msgstr ""
 
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Brew Status Display"
@@ -795,10 +772,6 @@ msgstr "Annulla rinomina"
 msgid "Cancel replay export"
 msgstr "Annulla esportazione replay"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Cannot delete the last schedule"
-msgstr "Impossibile eliminare l'ultima programmazione"
-
 #: src/pages/ShotAnalyzer/services/ReplayVideoExportService.js
 msgid "Canvas capture is not supported in this browser."
 msgstr "L'acquisizione del canvas non è supportata in questo browser."
@@ -829,6 +802,10 @@ msgstr "Prima il grafico"
 msgid "Check the connection to your machine and try again."
 msgstr "Controlla la connessione alla macchina e riprova."
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Checking for updates…"
+msgstr ""
+
 #: src/app/ConnectionGate.jsx
 msgid "Choose another machine"
 msgstr "Scegli un'altra macchina"
@@ -852,10 +829,6 @@ msgstr "Cancella filtro data"
 #: src/pages/Statistics/components/toolbar/subcomponents.jsx
 msgid "Clear filters and selections ({resetAriaCount})"
 msgstr "Cancella filtri e selezioni ({resetAriaCount})"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Click \"Scan\" to discover Bluetooth scales nearby"
-msgstr "Fai clic su \"Scansiona\" per trovare bilance Bluetooth nelle vicinanze"
 
 #: src/pages/ProfileList/index.jsx
 msgid "Click to confirm"
@@ -1018,7 +991,6 @@ msgid "Confirm deletion of shot"
 msgstr "Conferma eliminazione dell’estrazione"
 
 #: src/app/MachineSetup.jsx
-#: src/pages/Settings/tabs/BluetoothTab.jsx
 msgid "Connect"
 msgstr "Connetti"
 
@@ -1029,11 +1001,6 @@ msgstr "Connettiti al tuo GaggiMate"
 #: src/app/MachineSwitcher.jsx
 msgid "Connected"
 msgstr "Connesso"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgctxt "scale state"
-msgid "Connected"
-msgstr "Connessa"
 
 #: src/app/AppSettings.jsx
 msgid "Connected to <0>{name}</0>"
@@ -1055,14 +1022,6 @@ msgstr "Connessione a {name}…"
 msgid "Connecting to the machine..."
 msgstr "Connessione alla macchina..."
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Connecting to the scale failed."
-msgstr "Connessione alla bilancia non riuscita."
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Connecting..."
-msgstr "Connessione..."
-
 #: src/app/MachineSetup.jsx
 msgid "Connecting…"
 msgstr "Connessione…"
@@ -1078,6 +1037,10 @@ msgstr "Connessione controller"
 #: src/app/appSettings.js
 msgid "Controller errors and error-level warnings."
 msgstr "Errori del controller e avvisi di livello errore."
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Controller updates use ST-Link."
+msgstr ""
 
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Controller Version"
@@ -1147,10 +1110,6 @@ msgstr "Impossibile rimuovere l'immagine"
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Could not restore previous profile: {message}"
 msgstr "Impossibile ripristinare il profilo precedente: {message}"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Couldn't connect to {errorAddress}"
-msgstr "Impossibile connettersi a {errorAddress}"
 
 #: src/app/MachineSetup.jsx
 msgid "Couldn't connect to {host}: {reason}. Make sure the machine is on and your phone is on the same Wi-Fi network."
@@ -1329,10 +1288,6 @@ msgstr "giorni"
 msgid "Days active: <0>{daysWithShots}</0>"
 msgstr "Giorni attivi: <0>{daysWithShots}</0>"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Days of week selection"
-msgstr "Selezione dei giorni della settimana"
-
 #: src/pages/ShotAnalyzer/shotAnalyzer/ShotAnalyzer.jsx
 msgid "Deep Dive Shot Analyzer"
 msgstr "Deep Dive Shot Analyzer"
@@ -1436,10 +1391,6 @@ msgstr "Elimina questa fase"
 msgid "Delete this preset?"
 msgstr "Eliminare questo preset?"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Delete this schedule"
-msgstr "Elimina questa programmazione"
-
 #. placeholder {0}: targets.length
 #. placeholder {1}: failedIds.join(', ')
 #: src/pages/ShotHistory/index.jsx
@@ -1512,7 +1463,6 @@ msgid "Disconnect"
 msgstr "Disconnetti"
 
 #: src/pages/Settings/index.jsx
-#: src/pages/Settings/tabs/BluetoothTab.jsx
 #: src/pages/Settings/tabs/CalibrationTab.jsx
 msgid "Dismiss"
 msgstr "Ignora"
@@ -1661,10 +1611,6 @@ msgid "E.g. water tank low, scale battery low."
 msgstr "Es. serbatoio dell'acqua quasi vuoto, batteria della bilancia scarica."
 
 #: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "e.g., 2.5, Medium-Fine"
-msgstr "es. 2.5, medio-fine"
-
-#: src/pages/ShotHistory/ShotNotesCard.jsx
 msgid "e.g., Single Origin, Blend"
 msgstr "es. monorigine, miscela"
 
@@ -1709,25 +1655,9 @@ msgstr "Espressione di data vuota."
 msgid "Empty value."
 msgstr "Valore vuoto."
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable Auto Wakeup"
-msgstr "Attiva accensione automatica"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable Boiler Refill"
-msgstr "Attiva riempimento caldaia"
-
 #: src/pages/ShotAnalyzer/components/analyzerActionBar/ActionBarButtons.jsx
 msgid "Enable compare mode"
 msgstr "Attiva modalità confronto"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable Home Assistant"
-msgstr "Attiva Home Assistant"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable HomeKit"
-msgstr "Attiva HomeKit"
 
 #: src/pages/Settings/PluginCard.jsx
 msgid "Enable Mahlkönig E64 WS Grind-by-Sync"
@@ -1736,10 +1666,6 @@ msgstr "Attiva Mahlkönig E64 WS Grind-by-Sync"
 #: src/app/AppSettings.jsx
 msgid "Enable notifications"
 msgstr "Attiva notifiche"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Enable Smart Grind"
-msgstr "Attiva Smart Grind"
 
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Enable standby display"
@@ -1812,10 +1738,6 @@ msgstr "Errore"
 #: src/pages/Settings/tabs/MachineTab.jsx
 msgid "Error Color"
 msgstr "Colore errore"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Error loading devices. Please try again."
-msgstr "Errore durante il caricamento dei dispositivi. Riprova."
 
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Error: {message}"
@@ -1974,11 +1896,6 @@ msgctxt "profile tab"
 msgid "Extraction"
 msgstr "Estrazione"
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Friday, one letter"
-msgid "F"
-msgstr "V"
-
 #: src/pages/Statistics/components/ActivityHeatmap.jsx
 msgctxt "weekday initial: Friday"
 msgid "F"
@@ -2029,6 +1946,10 @@ msgstr "Termina"
 msgid "Finish and restart"
 msgstr "Termina e riavvia"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Finish the current machine operation before updating."
+msgstr ""
+
 #: src/pages/Home/cards/ProfileCard.jsx
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Finished"
@@ -2041,6 +1962,10 @@ msgstr "Colore completato"
 #: src/app/FirmwareWarning.jsx
 msgid "Firmware {version} – not all features may be available."
 msgstr "Firmware {version}: alcune funzioni potrebbero non essere disponibili."
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Firmware verification failed. The current ESP32 firmware is still installed."
+msgstr ""
 
 #: src/utils/panelDefinitions.js
 msgid "Flexible Space"
@@ -2127,14 +2052,6 @@ msgstr "Per le macchine a 120 V il coordinamento delle resistenze dovrebbe in ge
 msgid "For further information on how to use and configure GaggiMate please consult our documentation and guides!"
 msgstr "Per maggiori informazioni su come usare e configurare GaggiMate, consulta la nostra documentazione e le nostre guide!"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Forget"
-msgstr "Dimentica"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Forgetting..."
-msgstr "Rimozione..."
-
 #: src/app/MachineSetup.jsx
 msgid "Found on your network"
 msgstr "Trovato nella tua rete"
@@ -2147,7 +2064,6 @@ msgstr "Framm.:"
 msgid "Free Memory (Heap)"
 msgstr "Memoria libera (heap)"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Friday"
 msgstr "Venerdì"
@@ -2175,10 +2091,6 @@ msgstr "GaggiMate (GM)"
 msgid "GaggiMate can connect to your smart home, grinder and more. Enable what you need now; you can always change this later in the settings."
 msgstr "GaggiMate può connettersi alla tua casa smart, al macinacaffè e ad altro ancora. Attiva ora ciò che ti serve; potrai sempre modificarlo in seguito nelle impostazioni."
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "GaggiMate didn't accept the request. Check the connection and try again."
-msgstr "GaggiMate non ha accettato la richiesta. Controlla la connessione e riprova."
-
 #: src/app/shareFiles.js
 msgid "GaggiMate export"
 msgstr "Esportazione GaggiMate"
@@ -2194,10 +2106,6 @@ msgstr "GaggiMate non è affiliato, approvato né supportato da Mahlkönig o dal
 #: src/pages/SetupWizard/WifiStep.jsx
 msgid "GaggiMate is running its own Wi-Fi network. Pick your home network so you can reach GaggiMate from any device. It connects when it restarts at the end of the setup."
 msgstr "GaggiMate sta usando la propria rete Wi-Fi. Scegli la tua rete di casa per raggiungere GaggiMate da qualsiasi dispositivo. Si connetterà al riavvio alla fine della configurazione."
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "GaggiMate reconnects automatically once the scale is switched on and in range."
-msgstr "GaggiMate si riconnette automaticamente quando la bilancia è accesa e nel raggio d'azione."
 
 #: src/pages/SetupWizard/index.jsx
 msgid "GaggiMate restarts when you finish so it can connect to {joinSsid}. Plugins you enabled start with it."
@@ -2276,10 +2184,6 @@ msgstr "Macinatura"
 #: src/pages/Settings/PluginCard.jsx
 msgid "Grind once with GbS to see which recipe number your grinder reports."
 msgstr "Macina una volta con GbS per vedere quale numero di ricetta riporta il macinacaffè."
-
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Grind Setting"
-msgstr "Grado di macinatura"
 
 #: src/pages/Home/cards/ActionCard.jsx
 msgid "Grind target"
@@ -2403,18 +2307,6 @@ msgstr "Tieni premuto"
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Hold runs the flush for as long as the button is held. The valve stays open for one more second after the pump stops."
 msgstr "Con Tieni premuto il flush dura finché il pulsante resta premuto. La valvola rimane aperta per un altro secondo dopo l'arresto della pompa."
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Home Assistant Discovery Topic"
-msgstr "Topic di discovery di Home Assistant"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Home Assistant over MQTT (Deprecated)"
-msgstr "Home Assistant via MQTT (deprecato)"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "HomeKit Setup Code"
-msgstr "Codice di configurazione HomeKit"
 
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Hostname"
@@ -2751,11 +2643,6 @@ msgstr "Meno apprezzati"
 msgid "Lowest Volume"
 msgstr "Volume più basso"
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Monday, one letter"
-msgid "M"
-msgstr "L"
-
 #: src/pages/Statistics/components/ActivityHeatmap.jsx
 msgctxt "weekday initial: Monday"
 msgid "M"
@@ -2973,11 +2860,6 @@ msgctxt "column type"
 msgid "Min/Max"
 msgstr "Min/Max"
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "smart grind mode"
-msgid "Mode"
-msgstr "Modalità"
-
 #: src/utils/panelDefinitions.js
 msgid "Mode Selector"
 msgstr "Selettore di modalità"
@@ -2986,7 +2868,6 @@ msgstr "Selettore di modalità"
 msgid "Momentary Buttons"
 msgstr "Pulsanti momentanei"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Monday"
 msgstr "Lunedì"
@@ -3024,22 +2905,6 @@ msgstr "Sposta in cima"
 #: src/pages/Settings/tabs/CalibrationTab.jsx
 msgid "Moving-window length (samples) used for slope estimation. Larger values smooth MAX31855 quantisation but lag the inflection. 6 is the sweet spot."
 msgstr "Lunghezza della finestra mobile (campioni) usata per stimare la pendenza. Valori più grandi smussano la quantizzazione del MAX31855 ma ritardano il punto di flesso. 6 è il valore ideale."
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "MQTT IP"
-msgstr "IP MQTT"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "MQTT Password"
-msgstr "Password MQTT"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "MQTT Port"
-msgstr "Porta MQTT"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "MQTT User"
-msgstr "Utente MQTT"
 
 #: src/pages/ShotAnalyzer/components/analyzerActionBar/ActionBarButtons.jsx
 msgid "Multi-Compare"
@@ -3213,10 +3078,6 @@ msgstr "Nessun profilo caricato"
 msgid "No sample data available for analysis."
 msgstr "Nessun dato di campionamento disponibile per l'analisi."
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "No scales found"
-msgstr "Nessuna bilancia trovata"
-
 #: src/pages/ShotAnalyzer/components/EmptyState.jsx
 #: src/pages/ShotAnalyzer/components/library/libraryDisplay.js
 #: src/pages/ShotAnalyzer/components/useShotNotesState.js
@@ -3289,10 +3150,6 @@ msgstr "Campioni insufficienti per tp={targetPressure} bar (fase Measure). La va
 msgid "Not found"
 msgstr "Non trovato"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Not in range. Switch it on to reconnect."
-msgstr "Fuori portata. Accendila per riconnetterla."
-
 #: src/pages/ShotHistory/HistoryCard.jsx
 msgid "Not rated"
 msgstr "Non valutato"
@@ -3349,14 +3206,6 @@ msgstr "Firmware obsoleto"
 #: src/pages/ShotHistory/index.jsx
 msgid "Oldest First"
 msgstr "Prima i meno recenti"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "On startup (s)"
-msgstr "All'avvio (s)"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "On steam deactivate (s)"
-msgstr "Alla disattivazione del vapore (s)"
 
 #: src/app/MachineSetup.jsx
 msgid "On this network"
@@ -3425,10 +3274,6 @@ msgstr "Apri statistiche"
 msgid "Open status actions menu"
 msgstr "Apri il menu azioni dello stato"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Open the Home app on your iOS device, select Add Accessory, and enter the setup code shown above."
-msgstr "Apri l'app Casa sul tuo dispositivo iOS, seleziona Aggiungi accessorio e inserisci il codice di configurazione mostrato sopra."
-
 #: src/pages/ShotAnalyzer/components/EmptyState.jsx
 msgid "Opens imported external shots and profiles temporarily without saving them to the browser library."
 msgstr "Apre temporaneamente shot e profili esterni importati senza salvarli nella libreria del browser."
@@ -3465,10 +3310,6 @@ msgstr "Selezione pannelli"
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Parsed {sampleCount} samples (v{version})."
 msgstr "Analizzati {sampleCount} campioni (v{version})."
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "password"
-msgstr "password"
 
 #: src/components/VisualizerUploadModal.jsx
 #: src/pages/SetupWizard/WifiStep.jsx
@@ -3642,10 +3483,6 @@ msgstr "Assicurati che la bilancia mostri un peso e inserisci un peso di calibra
 #: src/components/VisualizerUploadModal.jsx
 msgid "Please enter both username and password"
 msgstr "Inserisci nome utente e password"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Please wake up GaggiMate from Standby to use Bluetooth scales."
-msgstr "Riattiva GaggiMate dallo standby per usare le bilance Bluetooth."
 
 #: src/pages/Settings/index.jsx
 #: src/pages/Settings/tabs/PluginsTab.jsx
@@ -4204,9 +4041,17 @@ msgstr "Pronta per l'erogazione"
 msgid "Ready to steam, open wand"
 msgstr "Pronta per il vapore, apri la lancia"
 
+#: src/pages/ShotHistory/index.jsx
+msgid "Rebuild Index"
+msgstr ""
+
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Rebuild Shot History"
 msgstr "Ricostruisci cronologia shot"
+
+#: src/pages/ShotHistory/index.jsx
+msgid "Rebuilding..."
+msgstr ""
 
 #: src/pages/DashboardSettings/index.jsx
 #: src/pages/Home/cards/RecentShotsCard.jsx
@@ -4216,6 +4061,10 @@ msgstr "Shot recenti"
 #: src/pages/Settings/PluginCard.jsx
 msgid "Recipe {recipe}"
 msgstr "Ricetta {recipe}"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Reconnecting to resume the firmware download"
+msgstr ""
 
 #: src/pages/ShotAnalyzer/utils/columns.js
 msgid "Recorded Stop Reason"
@@ -4389,6 +4238,7 @@ msgstr "Riprendi replay"
 #: src/components/PumpFlowCalibration/Footer.jsx
 #: src/pages/Settings/tabs/CalibrationTab.jsx
 #: src/pages/SetupWizard/PluginsStep.jsx
+#: src/pages/ShotHistory/index.jsx
 msgid "Retry"
 msgstr "Riprova"
 
@@ -4403,6 +4253,14 @@ msgstr "CONTROLLA FASE {phaseNumber}"
 #: src/pages/ShotAnalyzer/components/analysisTable/analysisTableModel.js
 msgid "Review the stop reason for this phase. The algorithm was only able to identify it after several intermediate calculations."
 msgstr "Controlla il motivo di arresto di questa fase. L'algoritmo è riuscito a identificarlo solo dopo diversi calcoli intermedi."
+
+#: src/components/OverviewChart.jsx
+msgid "RL Target Flow"
+msgstr ""
+
+#: src/components/OverviewChart.jsx
+msgid "RL Target Pressure"
+msgstr ""
 
 #: src/pages/Statistics/components/StatisticsSearchHelp.jsx
 msgid "Rules are separated with <0>;</0>. Visual filters and DSL are combined with AND."
@@ -4420,16 +4278,6 @@ msgstr "Avvia configurazione guidata"
 msgid "Running shot..."
 msgstr "Shot in corso..."
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Saturday, one letter"
-msgid "S"
-msgstr "S"
-
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Sunday, one letter"
-msgid "S"
-msgstr "D"
-
 #: src/pages/ShotAnalyzer/services/analyzer/exitReasons.js
 msgid "Safety timeout"
 msgstr "Timeout di sicurezza"
@@ -4446,7 +4294,6 @@ msgstr "Campione {sampleNumber}"
 msgid "Sample {sampleNumber}: {sampleValue}"
 msgstr "Campione {sampleNumber}: {sampleValue}"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Saturday"
 msgstr "Sabato"
@@ -4531,15 +4378,6 @@ msgctxt "machine status"
 msgid "Saved"
 msgstr "Salvata"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgctxt "scale state"
-msgid "Saved"
-msgstr "Salvata"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Saved scale"
-msgstr "Bilancia salvata"
-
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Saving calibration profile..."
 msgstr "Salvataggio profilo di calibrazione..."
@@ -4557,10 +4395,6 @@ msgstr "Salvataggio profilo..."
 #: src/components/PumpFlowCalibration/Footer.jsx
 msgid "Saving..."
 msgstr "Salvataggio..."
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scale"
-msgstr "Bilancia"
 
 #: src/utils/warnings.js
 msgid "Scale battery low"
@@ -4582,22 +4416,6 @@ msgstr "Bilancia non connessa"
 msgid "Scales"
 msgstr "Bilance"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scales are automatically refreshed every 10 seconds. Use the scan button to discover new devices."
-msgstr "Le bilance vengono aggiornate automaticamente ogni 10 secondi. Usa il pulsante di scansione per trovare nuovi dispositivi."
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scan failed"
-msgstr "Scansione non riuscita"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scan for Devices"
-msgstr "Cerca dispositivi"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scan for nearby Bluetooth scales to connect them to GaggiMate."
-msgstr "Cerca bilance Bluetooth nelle vicinanze per connetterle a GaggiMate."
-
 #: src/pages/SetupWizard/WifiStep.jsx
 msgid "Scanning failed."
 msgstr "Scansione non riuscita."
@@ -4609,10 +4427,6 @@ msgstr "La scansione funziona solo mentre GaggiMate usa la propria rete Wi-Fi."
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "Scanning shot history files..."
 msgstr "Scansione dei file della cronologia shot..."
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Scanning..."
-msgstr "Scansione..."
 
 #: src/components/TabBar.jsx
 msgid "Scroll tabs left"
@@ -5013,6 +4827,7 @@ msgstr "Mostra i pannelli della colonna di controllo come schede separate o ragg
 #: src/pages/Settings/PatchNotes.jsx
 msgid "showing the newest {0}"
 msgstr "mostrati i {0} più recenti"
+
 #: src/pages/Statistics/components/StatisticsShotCompareSection.jsx
 msgid "Showing up to 100 latest shots. Refine with filters."
 msgstr "Vengono mostrate fino a 100 estrazioni più recenti. Affina con i filtri."
@@ -5020,10 +4835,6 @@ msgstr "Vengono mostrate fino a 100 estrazioni più recenti. Affina con i filtri
 #: src/pages/ShotAnalyzer/components/analysisTable/analysisTableModel.js
 msgid "Shown when the scale briefly loses connection during the brew. In this case, weight is ignored for stop detection for that brew, even if the scale reconnects later."
 msgstr "Mostrato quando la bilancia perde brevemente la connessione durante l'erogazione. In questo caso il peso viene ignorato per il rilevamento dell'arresto di quell'erogazione, anche se la bilancia si riconnette in seguito."
-
-#: src/pages/Settings/tabs/GeneralTab.jsx
-msgid "Shuts off the process ahead of time based on the flow rate to account for any dripping or delays in the control."
-msgstr "Interrompe il processo in anticipo in base alla portata, per compensare gocciolamenti o ritardi nel controllo."
 
 #: src/components/Navigation.jsx
 msgctxt "dashboard view"
@@ -5091,10 +4902,6 @@ msgstr "CAMPIONAMENTO LENTO"
 msgid "Smart Dosing"
 msgstr "Smart Dosing"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Smart Grind Plugin"
-msgstr "Plugin Smart Grind"
-
 #: src/components/PumpFlowCalibration/usePumpFlowCalibration.js
 msgid "Snapshotting shot history..."
 msgstr "Snapshot della cronologia shot..."
@@ -5114,11 +4921,6 @@ msgstr "Alcuni shot non hanno il timestamp dello shot. Scegli come gestire la da
 #: src/pages/Statistics/components/statisticsView/helpers.js
 msgid "Some shots have no usable shot timestamp. Date filtering may exclude them unless upload time is available."
 msgstr "Alcuni shot non hanno un timestamp utilizzabile. Il filtro per data potrebbe escluderli, a meno che non sia disponibile l'ora di upload."
-
-#: src/pages/ShotAnalyzer/components/shotDetails/ShotDetailsCard.jsx
-#: src/pages/ShotHistory/ShotNotesCard.jsx
-msgid "Sour"
-msgstr "Acido"
 
 #: src/pages/DashboardSettings/index.jsx
 msgid "Space evenly"
@@ -5378,7 +5180,6 @@ msgstr "Salva localmente in questo browser, su questo dispositivo, shot e profil
 msgid "Strong"
 msgstr "Forte"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Sunday"
 msgstr "Domenica"
@@ -5452,10 +5253,6 @@ msgstr "Sistema e rete"
 msgid "System & Updates"
 msgstr "Sistema e aggiornamenti"
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "System in Standby"
-msgstr "Sistema in standby"
-
 #: src/pages/ShotAnalyzer/components/analysisTable/ColumnControls.jsx
 #: src/pages/ShotAnalyzer/utils/constants.js
 msgid "System Info"
@@ -5464,16 +5261,6 @@ msgstr "Informazioni di sistema"
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "System Version & Updates"
 msgstr "Versione di sistema e aggiornamenti"
-
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Thursday, one letter"
-msgid "T"
-msgstr "G"
-
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Tuesday, one letter"
-msgid "T"
-msgstr "M"
 
 #: src/pages/SetupWizard/index.jsx
 msgid "Tap a profile to select it."
@@ -5513,6 +5300,7 @@ msgctxt "short for target pump flow"
 msgid "Target F"
 msgstr "Obiet. F"
 
+#: src/components/OverviewChart.jsx
 #: src/pages/ProfileEdit/ExtendedPhase.jsx
 msgid "Target Flow"
 msgstr "Flusso obiettivo"
@@ -5585,10 +5373,6 @@ msgstr "Peso obiettivo"
 #: src/pages/ProfileEdit/StandardProfileForm.jsx
 msgid "Target weight in grams"
 msgstr "Peso obiettivo in grammi"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Tasmota IP"
-msgstr "IP Tasmota"
 
 #: src/pages/ShotHistory/ShotNotesCard.jsx
 msgid "Tasting notes, brewing observations, etc..."
@@ -5734,6 +5518,10 @@ msgstr "Il controller non è ancora connesso."
 msgid "The controller reported an error."
 msgstr "Il controller ha segnalato un errore."
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "The controller update failed. Check the controller connection and retry."
+msgstr ""
+
 #: src/pages/Settings/index.jsx
 msgid "The file contains no known settings."
 msgstr "Il file non contiene impostazioni note."
@@ -5741,6 +5529,10 @@ msgstr "Il file non contiene impostazioni note."
 #: src/pages/Settings/index.jsx
 msgid "The file does not contain a settings object."
 msgstr "Il file non contiene un oggetto settings."
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "The firmware download could not be completed. Check the connection and retry."
+msgstr ""
 
 #: src/pages/Settings/PatchNotes.jsx
 msgid "The firmware version is not known yet"
@@ -5794,17 +5586,17 @@ msgstr "La dose del profilo viene salvata nella cronologia shot."
 msgid "The pump runs with the 3-way valve closed until pressure stops rising. Then the pump stops and the valve opens, which should release the pressure to about 0 bar."
 msgstr "La pompa funziona con la valvola a 3 vie chiusa finché la pressione smette di salire. Poi la pompa si ferma e la valvola si apre, il che dovrebbe scaricare la pressione fino a circa 0 bar."
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "The scale was found, but the Bluetooth connection failed. Try again or restart the scale."
-msgstr "La bilancia è stata trovata, ma la connessione Bluetooth non è riuscita. Riprova o riavvia la bilancia."
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "The scale wasn't found. Make sure it's switched on and nearby, then scan again."
-msgstr "La bilancia non è stata trovata. Assicurati che sia accesa e vicina, poi ripeti la scansione."
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "The release version could not be checked. Refresh when the machine is online."
+msgstr ""
 
 #: src/pages/ProfileList/index.jsx
 msgid "The selected profile can't be deleted"
 msgstr "Il profilo selezionato non può essere eliminato"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "The selected release does not contain firmware for this board."
+msgstr ""
 
 #: src/pages/SetupWizard/TestStep.jsx
 msgid "The temperature did not rise. Check the heater wiring, the SSR and the thermal fuses."
@@ -5818,10 +5610,6 @@ msgstr "Il sensore di temperatura ha restituito una lettura non valida. Controll
 msgid "The test was stopped before it finished."
 msgstr "Il test è stato interrotto prima del termine."
 
-#: src/pages/Settings/tabs/SystemTab.jsx
-msgid "The update could not be completed and the device kept its current firmware. Check the network connection and start the update again."
-msgstr "Non è stato possibile completare l'aggiornamento e il dispositivo ha mantenuto il firmware attuale. Controlla la connessione di rete e avvia di nuovo l'aggiornamento."
-
 #: src/app/AppSettings.jsx
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "Theme"
@@ -5831,6 +5619,10 @@ msgstr "Tema"
 msgid "Theme & Notifications"
 msgstr "Tema e notifiche"
 
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "There is no newer firmware in the selected channel."
+msgstr ""
+
 #: src/pages/Settings/tabs/MachineTab.jsx
 msgid "Thermal Feedforward Gain"
 msgstr "Guadagno feedforward termico"
@@ -5838,6 +5630,10 @@ msgstr "Guadagno feedforward termico"
 #: src/app/machines.js
 msgid "this address is not a GaggiMate"
 msgstr "questo indirizzo non è un GaggiMate"
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "This board cannot be updated over Wi-Fi."
+msgstr ""
 
 #: src/pages/ShotAnalyzer/services/ReplayVideoExportService.js
 msgid "This browser cannot record MP4 video. Please use WebM export instead."
@@ -5847,23 +5643,22 @@ msgstr "Questo browser non può registrare video MP4. Usa invece l'esportazione 
 msgid "This browser records replay video as WebM natively."
 msgstr "Questo browser registra nativamente i video di replay in WebM."
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "This feature allows connection to a Home Assistant or MQTT installation and push the current state. This feature is deprecated for usage with Home Assistant. Please see the <0>Home Assistant Integration</0> for a more up-to-date solution."
-msgstr "Questa funzione consente di connettersi a un'installazione Home Assistant o MQTT e inviare lo stato attuale. Questa funzione è deprecata per l'uso con Home Assistant. Consulta l'<0>integrazione Home Assistant</0> per una soluzione più aggiornata."
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "This firmware is too large for the update slot."
+msgstr ""
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "This feature controls a Tasmota Plug to turn off your grinder after the target has been reached."
-msgstr "Questa funzione controlla una presa Tasmota per spegnere il macinacaffè una volta raggiunto l'obiettivo."
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "This flash layout requires a USB firmware update."
+msgstr ""
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "This fork has no Stable release. Select Nightly to check its published builds."
+msgstr ""
 
 #: src/utils/machineProfiles.js
 msgid "This profile includes settings outside machine configuration. Remove them from the profile before importing it."
 msgstr "Questo profilo contiene impostazioni non relative alla configurazione della macchina. Rimuovile dal profilo prima di importarlo."
 
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "This scale model couldn't be set up."
-msgstr "Non è stato possibile configurare questo modello di bilancia."
-
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Thursday"
 msgstr "Giovedì"
@@ -5929,10 +5724,6 @@ msgstr "Oggi"
 msgid "Toggle advanced search"
 msgstr "Attiva/disattiva ricerca avanzata"
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "Toggle off and on at target"
-msgstr "Spegni e riaccendi all'obiettivo"
-
 #: src/pages/ShotAnalyzer/components/library/LibrarySection.jsx
 msgid "Toggle pinned profiles first"
 msgstr "Attiva/disattiva profili fissati in cima"
@@ -5994,18 +5785,9 @@ msgstr "Trend"
 msgid "Try again"
 msgstr "Riprova"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Tuesday"
 msgstr "Martedì"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Turn off at target"
-msgstr "Spegni all'obiettivo"
-
-#: src/pages/Settings/PluginCard.jsx
-msgid "Turn on at start, off at target"
-msgstr "Accendi all'avvio, spegni all'obiettivo"
 
 #: src/pages/Settings/tabs/SystemTab.jsx
 msgid "UART (Roundtrip: {lat} ms, Resends: {rtx})"
@@ -6062,10 +5844,6 @@ msgstr "Campo sconosciuto \"{fieldRaw}\". Supportati: {supportedFields}."
 #: src/pages/ShotHistory/HistoryCard.jsx
 msgid "Unknown Profile"
 msgstr "Profilo sconosciuto"
-
-#: src/pages/Settings/tabs/BluetoothTab.jsx
-msgid "Unknown Scale"
-msgstr "Bilancia sconosciuta"
 
 #: src/pages/Statistics/components/statisticsView/helpers.js
 msgid "Unknown Shot"
@@ -6237,10 +6015,6 @@ msgstr "Usa solo l'ora di upload"
 msgid "Used for the GaggiMate hotspot when no Wi-Fi is configured (min. 8 characters)."
 msgstr "Usata per l'hotspot GaggiMate quando non è configurato alcun Wi-Fi (min. 8 caratteri)."
 
-#: src/pages/Settings/PluginCard.jsx
-msgid "user"
-msgstr "utente"
-
 #: src/pages/Settings/tabs/GeneralTab.jsx
 msgid "User Preferences"
 msgstr "Preferenze utente"
@@ -6360,11 +6134,6 @@ msgstr "Obiettivo volumetrico"
 msgid "Volumetric Target"
 msgstr "Obiettivo volumetrico"
 
-#: src/pages/Settings/PluginCard.jsx
-msgctxt "Wednesday, one letter"
-msgid "W"
-msgstr "M"
-
 #: src/pages/Statistics/components/ActivityHeatmap.jsx
 msgctxt "weekday initial: Wednesday"
 msgid "W"
@@ -6373,6 +6142,10 @@ msgstr "M"
 #: src/components/MachineProfileControl.jsx
 msgid "Wait for the controller to confirm the applied configuration before exporting."
 msgstr "Attendi che il controller confermi la configurazione applicata prima di esportare."
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Wait for the update check and confirm the machine is connected to Wi-Fi."
+msgstr ""
 
 #: src/pages/SetupWizard/MachineStep.jsx
 msgid "Waiting for controller configuration…"
@@ -6478,7 +6251,6 @@ msgstr "WebM è il formato video consigliato per i replay nei browser che suppor
 msgid "WebSocket not connected"
 msgstr "WebSocket non connesso"
 
-#: src/pages/Settings/PluginCard.jsx
 #: src/pages/ShotAnalyzer/components/shotDetails/ShotMainInfoCard.jsx
 msgid "Wednesday"
 msgstr "Mercoledì"
@@ -6585,6 +6357,10 @@ msgstr "SSID Wi-Fi"
 #: src/app/appSettings.js
 msgid "With shot time and weight."
 msgstr "Con tempo e peso dello shot."
+
+#: src/pages/Settings/tabs/SystemTab.jsx
+msgid "Writing the firmware failed. The current ESP32 firmware is still installed."
+msgstr ""
 
 #: src/pages/Statistics/components/TrendChart.jsx
 msgctxt "time bucket"

@@ -2,6 +2,22 @@
 #include "AutoTuningModels.h"
 
 namespace AutoTuning {
+// Single canonical machine identifier format shared across capture, MQTT, WebUI,
+// and on-board RL ("gaggimate:AA_BB_CC_DD_EE_FF").
+inline std::string canonicalMachineIdFromMac(std::string const &macAddress,
+                                             std::string const &fallback = "esp32s3_onboard") {
+    if (macAddress.empty()) {
+        return fallback;
+    }
+    std::string topicId = macAddress;
+    for (char &ch : topicId) {
+        if (ch == ':') {
+            ch = '_';
+        }
+    }
+    return "gaggimate:" + topicId;
+}
+
 // Restoring a recipe requires a matching, persisted user request. A retained
 // recommendation by itself never authorizes a machine mutation.
 inline bool restoreBestRequestMatches(Recommendation const &recommendation, std::string const &requestId) {

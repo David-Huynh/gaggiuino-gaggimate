@@ -639,13 +639,11 @@ static void addRLRecipeState(JsonDocument &doc, Controller *controller) {
     String error;
     AutoTuning::TasteGoal goal;
     const String saved = settings.getRLSavedRecommendationJson();
-    String topicId = WiFi.macAddress();
-    topicId.replace(":", "_");
-    const String machine = "gaggimate:" + topicId;
+    const std::string machine = AutoTuning::canonicalMachineIdFromMac(WiFi.macAddress().c_str());
     if (!saved.isEmpty() && saved.length() <= 4096 &&
         AutoTuningJsonCodec::deserializeRecommendation(saved, *recommendation, error) &&
         AutoTuning::activeTasteGoal(settings, goal) &&
-        AutoTuning::recommendationContextMatches(*recommendation, machine.c_str(), settings.getRLBeanContextId().c_str(),
+        AutoTuning::recommendationContextMatches(*recommendation, machine, settings.getRLBeanContextId().c_str(),
             settings.getRLGrinderContextId().c_str(), profile.id.c_str(), goal)) {
         JsonObject view = doc["rlSavedRecommendation"].to<JsonObject>();
         view["recommendation_id"] = recommendation->recommendationId.c_str();

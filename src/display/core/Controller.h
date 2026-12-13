@@ -418,6 +418,7 @@ class Controller {
     std::atomic<bool> controllerHeatingConfigured{false}, controllerHeaterStatusKnown{false};
     float currentPuckResistance = 0.0f;
     float currentCoffeeVolume = 0.0f;
+    std::atomic<float> rawWaterPumped{0.0f};
     std::atomic<float> currentWaterPumped{0.0f};
     float targetFlow = 0.0f;
     int tofDistance = 0;
