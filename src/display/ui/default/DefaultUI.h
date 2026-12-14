@@ -79,6 +79,7 @@ class DefaultUI {
     void setAutoTuningTasteLearning(bool enabled);
     void clearAutoTuningTasteHistory();
     void setAutoTuningShadowLogging(bool enabled);
+    void setAutoTuningPumpModeFromIndex(uint16_t index);
     void setAutoTuningDoseTarget(float doseG);
     void showRecipeDomainSettings();
     void closeRecipeDomainSettings();
@@ -286,6 +287,7 @@ class DefaultUI {
     lv_obj_t *autoTuningLiveAssistConfirmation = nullptr;
     lv_obj_t *autoTuningTasteLearningSwitch = nullptr;
     lv_obj_t *recipeDomainShadowLogSwitch = nullptr;
+    lv_obj_t *recipeDomainPumpModeDropdown = nullptr;
     lv_obj_t *recipeDomainClearTasteButton = nullptr;
     bool rlOffBoardLiveAssistReady = false;
     bool rlCpboConverged = false;

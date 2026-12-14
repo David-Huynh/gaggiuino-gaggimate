@@ -187,6 +187,56 @@ BrewStylePrior BrewStylePrior::ristretto() {
     return BrewStylePrior{1.5f, 10.0f, 0.4f, 4.0f, 1.5f, StylePumpMode::Pressure, 92.0f};
 }
 
+StylePumpMode sanitizeControlModeOverride(std::uint8_t rawMode) {
+    if (rawMode == static_cast<std::uint8_t>(StylePumpMode::Pressure)) {
+        return StylePumpMode::Pressure;
+    }
+    if (rawMode == static_cast<std::uint8_t>(StylePumpMode::Flow)) {
+        return StylePumpMode::Flow;
+    }
+    return StylePumpMode::Adaptive;
+}
+
+const char *controlModeOverrideKey(StylePumpMode mode) {
+    switch (mode) {
+    case StylePumpMode::Pressure:
+        return "pressure_only";
+    case StylePumpMode::Flow:
+        return "flow_only";
+    case StylePumpMode::Adaptive:
+    default:
+        return "adaptive";
+    }
+}
+
+bool parseControlModeOverrideKey(const char *key, StylePumpMode &outMode) {
+    if (key == nullptr) {
+        return false;
+    }
+    if (std::strcmp(key, "adaptive") == 0) {
+        outMode = StylePumpMode::Adaptive;
+        return true;
+    }
+    if (std::strcmp(key, "pressure_only") == 0) {
+        outMode = StylePumpMode::Pressure;
+        return true;
+    }
+    if (std::strcmp(key, "flow_only") == 0) {
+        outMode = StylePumpMode::Flow;
+        return true;
+    }
+    return false;
+}
+
+BrewStylePrior applyControlModeOverride(const BrewStylePrior &base, StylePumpMode overrideMode) {
+    BrewStylePrior out = base.isValid() ? base : BrewStylePrior::openAdaptive();
+    if (overrideMode == StylePumpMode::Adaptive) {
+        return out;
+    }
+    out.primaryPumpMode = overrideMode;
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // PolicySafetyConfig
 // ---------------------------------------------------------------------------
@@ -322,14 +372,14 @@ bool PolicySafetyConfig::decodeSafeDualAction(const float *rawActionNorm4, float
     const double proposedP = pLo + 0.5 * (aP + 1.0) * (pHi - pLo);
     const double maxDp = static_cast<double>(maxPressureSlewBarS) * static_cast<double>(dtS);
     const double prevPC = std::clamp(static_cast<double>(previousPressureBar), pLo, pHi);
-    const double safeP = std::clamp(std::clamp(proposedP, prevPC - maxDp, prevPC + maxDp), pLo, pHi);
+    double safeP = std::clamp(std::clamp(proposedP, prevPC - maxDp, prevPC + maxDp), pLo, pHi);
 
     const double qLo = static_cast<double>(qLoF);
     const double qHi = static_cast<double>(qHiF);
     const double proposedQ = qLo + 0.5 * (aQ + 1.0) * (qHi - qLo);
     const double maxDq = static_cast<double>(maxFlowSlewMlS2) * static_cast<double>(dtS);
     const double prevQC = std::clamp(static_cast<double>(previousFlowMlS), qLo, qHi);
-    const double safeQ = std::clamp(std::clamp(proposedQ, prevQC - maxDq, prevQC + maxDq), qLo, qHi);
+    double safeQ = std::clamp(std::clamp(proposedQ, prevQC - maxDq, prevQC + maxDq), qLo, qHi);
 
     float yLoF = 0.0f, yHiF = 0.0f;
     yieldCorridor(targetYieldHintG, yLoF, yHiF);
@@ -337,12 +387,16 @@ bool PolicySafetyConfig::decodeSafeDualAction(const float *rawActionNorm4, float
         std::clamp(static_cast<double>(yLoF) + 0.5 * (aY + 1.0) * (static_cast<double>(yHiF) - static_cast<double>(yLoF)),
                    static_cast<double>(minYieldStopG), static_cast<double>(maxYieldStopG));
 
+    // Single-mode override semantics: hold inactive ceiling open at pHi (Flow-Only) or qHi (Pressure-Only)
+    // rather than zeroing; matches Python PolicySafetyConfig.decode_safe_dual_action bit-for-bit.
     const StylePumpMode prefMode = (stylePrior != nullptr) ? stylePrior->primaryPumpMode : StylePumpMode::Adaptive;
     PumpMode pumpMode = PumpMode::PRESSURE;
     if (prefMode == StylePumpMode::Flow) {
         pumpMode = PumpMode::FLOW;
+        safeP = pHi;
     } else if (prefMode == StylePumpMode::Pressure) {
         pumpMode = PumpMode::PRESSURE;
+        safeQ = qHi;
     } else {
         pumpMode = (aM > 0.0) ? PumpMode::FLOW : PumpMode::PRESSURE;
     }
@@ -405,18 +459,25 @@ InitialLiveTargets resolveInitialLiveTargets(bool isAdaptiveProfile, const BrewS
     out.flowTargetMlS = std::clamp(safePrior.maxFlowMlS * 0.6f, qLo, qHi);
     out.pumpMode = (safePrior.primaryPumpMode == StylePumpMode::Flow) ? PumpMode::FLOW : PumpMode::PRESSURE;
 
-    if (isAdaptiveProfile) {
-        return out;
+    if (!isAdaptiveProfile) {
+        if (std::isfinite(basePressureTargetBar) && basePressureTargetBar > 0.0f) {
+            out.pressureTargetBar = std::clamp(basePressureTargetBar, pLo, pHi);
+        }
+        if (std::isfinite(baseFlowTargetMlS) && baseFlowTargetMlS > 0.0f) {
+            out.flowTargetMlS = std::clamp(baseFlowTargetMlS, qLo, qHi);
+        }
+        if (basePumpMode == PumpMode::PRESSURE || basePumpMode == PumpMode::FLOW) {
+            out.pumpMode = basePumpMode;
+        }
     }
 
-    if (std::isfinite(basePressureTargetBar) && basePressureTargetBar > 0.0f) {
-        out.pressureTargetBar = std::clamp(basePressureTargetBar, pLo, pHi);
-    }
-    if (std::isfinite(baseFlowTargetMlS) && baseFlowTargetMlS > 0.0f) {
-        out.flowTargetMlS = std::clamp(baseFlowTargetMlS, qLo, qHi);
-    }
-    if (basePumpMode == PumpMode::PRESSURE || basePumpMode == PumpMode::FLOW) {
-        out.pumpMode = basePumpMode;
+    // Hold inactive ceiling open at qHi (Pressure-Only) or pHi (Flow-Only) from tick 0.
+    if (safePrior.primaryPumpMode == StylePumpMode::Pressure) {
+        out.pumpMode = PumpMode::PRESSURE;
+        out.flowTargetMlS = qHi;
+    } else if (safePrior.primaryPumpMode == StylePumpMode::Flow) {
+        out.pumpMode = PumpMode::FLOW;
+        out.pressureTargetBar = pHi;
     }
     return out;
 }

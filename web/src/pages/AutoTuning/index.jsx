@@ -890,6 +890,11 @@ export function AutoTuning() {
   const tasteLearningOn = isLiveAssistCapable && settings.rlOnBoardTasteLearning === true;
   const actorHistoryPairs = Math.max(0, Number(settings.rlOnBoardActorHistoryPairs || 0));
   const shadowLoggingOn = settings.rlOnBoardShadowLogging !== false;
+  const liveAssistPumpMode =
+    settings.rlLiveAssistPumpMode === 'pressure_only' ||
+    settings.rlLiveAssistPumpMode === 'flow_only'
+      ? settings.rlLiveAssistPumpMode
+      : 'adaptive';
   const recipeDomain = settings.rlRecipeDomain || DEFAULT_RECIPE_DOMAIN;
   const doseTarget = optionalNumber(doseTargetDraft);
   const doseTargetValid =
@@ -1536,8 +1541,45 @@ export function AutoTuning() {
         >
           <div className='space-y-5'>
             {isLiveAssistCapable && (
-              <section className='space-y-2'>
-                <h3 className='text-sm font-semibold tracking-wide uppercase'>Live Assist diagnostics</h3>
+              <section className='space-y-3'>
+                <h3 className='text-sm font-semibold tracking-wide uppercase'>Live Assist control</h3>
+                <div className='bg-base-200/60 space-y-2 rounded-md p-3'>
+                  <div className='space-y-0.5'>
+                    <div className='text-sm font-medium'>Pump control mode</div>
+                    <div className='text-xs opacity-70'>
+                      Choose whether Live Assist picks Pressure vs. Flow automatically or locks one
+                      control axis (holding the inactive ceiling open at the safety bound).
+                    </div>
+                  </div>
+                  <div
+                    className='join grid grid-cols-3'
+                    role='group'
+                    aria-label='Live Assist pump control mode'
+                  >
+                    {[
+                      { key: 'adaptive', label: 'Adaptive' },
+                      { key: 'pressure_only', label: 'Pressure-Only' },
+                      { key: 'flow_only', label: 'Flow-Only' },
+                    ].map(opt => (
+                      <button
+                        key={opt.key}
+                        type='button'
+                        className={`btn btn-sm join-item ${
+                          liveAssistPumpMode === opt.key ? 'btn-primary' : 'btn-outline'
+                        }`}
+                        disabled={busy}
+                        aria-pressed={liveAssistPumpMode === opt.key}
+                        onClick={() => {
+                          if (liveAssistPumpMode !== opt.key) {
+                            run('req:rl:onboard:mode', { live_assist_pump_mode: opt.key });
+                          }
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <label className='bg-base-200/60 flex cursor-pointer items-center justify-between gap-3 rounded-md p-3'>
                   <div className='space-y-0.5'>
                     <div className='text-sm font-medium'>Shadow logging while Live Assist is off</div>

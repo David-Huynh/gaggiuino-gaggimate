@@ -115,7 +115,12 @@ bool SequenceShotObservation::isValid() const {
     if (stepCount < 2u || stepCount > SEQ_REWARD_MAX_LEN) {
         return false;
     }
-    if (seq.size() != stepCount * SEQ_REWARD_IN_DIM || mass.size() != stepCount) {
+    const bool validV1 = (inDim == SEQ_REWARD_IN_DIM && termDim == SEQ_REWARD_TERM_DIM);
+    const bool validV2 = (inDim == SEQ_REWARD_V2_IN_DIM && termDim == SEQ_REWARD_V2_TERM_DIM);
+    if (!validV1 && !validV2) {
+        return false;
+    }
+    if (seq.size() != stepCount * inDim || mass.size() != stepCount) {
         return false;
     }
     for (float v : seq) {
@@ -128,8 +133,8 @@ bool SequenceShotObservation::isValid() const {
             return false;
         }
     }
-    for (float t : term) {
-        if (!std::isfinite(t)) {
+    for (std::size_t i = 0; i < termDim; ++i) {
+        if (!std::isfinite(term[i])) {
             return false;
         }
     }
@@ -154,12 +159,15 @@ bool SequencePrecomputedShot::isValid(std::size_t expectedEmbDim) const {
 }
 
 bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_t count, float doseG,
-                               SequenceShotObservation &outObs, float roastLevelCode) {
+                               SequenceShotObservation &outObs, float roastLevelCode, std::uint8_t featureVersion) {
     outObs = SequenceShotObservation{};
-    if (samples == nullptr || count < 4u || !std::isfinite(doseG) || doseG < 4.0f || doseG > 40.0f ||
-        !std::isfinite(roastLevelCode)) {
+    if ((featureVersion != 1u && featureVersion != 2u) || samples == nullptr || count < 4u || !std::isfinite(doseG) ||
+        doseG < 4.0f || doseG > 40.0f || !std::isfinite(roastLevelCode)) {
         return false;
     }
+    const bool isV2 = (featureVersion == 2u);
+    const std::size_t inDim = isV2 ? SEQ_REWARD_V2_IN_DIM : SEQ_REWARD_IN_DIM;
+    const std::size_t termDim = isV2 ? SEQ_REWARD_V2_TERM_DIM : SEQ_REWARD_TERM_DIM;
 
     const float roastNorm = (roastLevelCode >= 1.0f && roastLevelCode <= 5.0f)
                                 ? static_cast<float>((static_cast<double>(roastLevelCode) - 3.0) / 2.0)
@@ -175,6 +183,9 @@ bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_
         }
         if (!std::isfinite(s.elapsedS) || !std::isfinite(s.pressureBar) || !std::isfinite(s.beverageFlowGS) ||
             !std::isfinite(s.weightG)) {
+            continue;
+        }
+        if (isV2 && !std::isfinite(s.pumpFlowMlS)) {
             continue;
         }
         const double w = static_cast<double>(s.weightG);
@@ -208,6 +219,10 @@ bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_
 
     const std::size_t m = validIdx.size();
     std::vector<double> tRel(m), pV(m), qV(m), wV(m), tempV(m);
+    std::vector<double> qpV;
+    if (isV2) {
+        qpV.resize(m);
+    }
     const double t0 = std::clamp(static_cast<double>(samples[validIdx[0]].elapsedS), 0.0, 300.0);
     double prevT = 0.0;
     for (std::size_t k = 0; k < m; ++k) {
@@ -221,10 +236,13 @@ bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_
         wV[k] = std::clamp(static_cast<double>(s.weightG), 0.0, 300.0);
         const double rawTemp = static_cast<double>(s.temperatureC);
         tempV[k] = (std::isfinite(rawTemp) && rawTemp >= 60.0 && rawTemp <= 110.0) ? rawTemp : 93.0;
+        if (isV2) {
+            qpV[k] = std::clamp(static_cast<double>(s.pumpFlowMlS), 0.0, 10.0);
+        }
     }
 
     // Resample onto uniform 4 Hz (0.25 s) knots so jittered timestamps match exact physical cadence.
-    std::vector<float> p4, q4, w4, temp4;
+    std::vector<float> p4, q4, w4, temp4, qp4;
     const double tEnd = tRel.back();
     if (tEnd >= 0.75) {
         const long long rounded = std::llrint(tEnd / 0.25);
@@ -235,6 +253,9 @@ bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_
         q4.resize(n4);
         w4.resize(n4);
         temp4.resize(n4);
+        if (isV2) {
+            qp4.resize(n4);
+        }
         float wMaxAcc = 0.0f;
         for (std::size_t i = 0; i < n4; ++i) {
             const double u = static_cast<double>(i) * 0.25;
@@ -246,6 +267,9 @@ bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_
             }
             w4[i] = wMaxAcc;
             temp4[i] = static_cast<float>(linearInterpolateA3(tRel, tempV, u));
+            if (isV2) {
+                qp4[i] = static_cast<float>(std::clamp(linearInterpolateA3(tRel, qpV, u), 0.0, 10.0));
+            }
         }
     } else {
         const std::size_t n4 = std::min<std::size_t>(m, SEQ_REWARD_MAX_LEN * 2u);
@@ -253,6 +277,9 @@ bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_
         q4.resize(n4);
         w4.resize(n4);
         temp4.resize(n4);
+        if (isV2) {
+            qp4.resize(n4);
+        }
         float wMaxAcc = 0.0f;
         for (std::size_t i = 0; i < n4; ++i) {
             p4[i] = static_cast<float>(pV[i]);
@@ -263,12 +290,18 @@ bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_
             }
             w4[i] = wMaxAcc;
             temp4[i] = static_cast<float>(tempV[i]);
+            if (isV2) {
+                qp4[i] = static_cast<float>(qpV[i]);
+            }
         }
     }
 
     // 4 Hz -> 2 Hz bin averaging (bin_size = 2).
     const std::size_t n2 = std::clamp<std::size_t>(p4.size() / 2u, 2u, SEQ_REWARD_MAX_LEN);
-    std::vector<float> p2(n2), q2(n2), w2(n2), temp2(n2);
+    std::vector<float> p2(n2), q2(n2), w2(n2), temp2(n2), qp2;
+    if (isV2) {
+        qp2.resize(n2);
+    }
     for (std::size_t k = 0; k < n2; ++k) {
         const std::size_t i0 = 2u * k;
         const std::size_t i1 = i0 + 1u;
@@ -276,9 +309,12 @@ bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_
         q2[k] = 0.5f * (q4[i0] + q4[i1]);
         w2[k] = w4[i1];
         temp2[k] = 0.5f * (temp4[i0] + temp4[i1]);
+        if (isV2) {
+            qp2[k] = 0.5f * (qp4[i0] + qp4[i1]);
+        }
     }
 
-    std::vector<float> ratioT(n2), dp(n2, 0.0f), dq(n2, 0.0f), logG(n2);
+    std::vector<float> ratioT(n2), dp(n2, 0.0f), dq(n2, 0.0f), dqp(n2, 0.0f), logG(n2);
     std::vector<bool> flowing(n2, false);
     std::vector<std::size_t> flIdx;
     flIdx.reserve(n2);
@@ -287,6 +323,9 @@ bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_
         if (k > 0u) {
             dp[k] = std::clamp((p2[k] - p2[k - 1u]) / SEQ_REWARD_DT_S, -6.0f, 6.0f);
             dq[k] = std::clamp((q2[k] - q2[k - 1u]) / SEQ_REWARD_DT_S, -6.0f, 6.0f);
+            if (isV2) {
+                dqp[k] = std::clamp((qp2[k] - qp2[k - 1u]) / SEQ_REWARD_DT_S, -6.0f, 6.0f);
+            }
         }
         const float gInst = std::clamp(q2[k] / std::sqrt(std::max(p2[k], 0.25f)), 0.05f, 4.0f);
         logG[k] = std::log(gInst);
@@ -308,12 +347,21 @@ bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_
     }
 
     outObs.stepCount = n2;
-    outObs.seq.resize(n2 * SEQ_REWARD_IN_DIM, 0.0f);
-    outObs.mass.resize(n2, 0.0f);
+    outObs.inDim = inDim;
+    outObs.termDim = termDim;
+    outObs.seq.assign(n2 * inDim, 0.0f);
+    outObs.mass.assign(n2, 0.0f);
+    outObs.term.fill(0.0f);
 
     std::vector<float> activeP;
     activeP.reserve(n2);
+    std::vector<float> qFlowing;
+    if (isV2) {
+        qFlowing.reserve(n2);
+    }
     float preinfCount = 0.0f;
+    float soakCount = 0.0f;
+    double sumQp = 0.0;
     float ttfd = -1.0f;
 
     for (std::size_t k = 0; k < n2; ++k) {
@@ -322,7 +370,7 @@ bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_
         const float dw = (k == 0u) ? std::max(0.0f, w2[0]) : std::max(0.0f, w2[k] - w2[k - 1u]);
         outObs.mass[k] = dw + 0.02f * SEQ_REWARD_DT_S;
 
-        float *row = outObs.seq.data() + k * SEQ_REWARD_IN_DIM;
+        float *row = outObs.seq.data() + k * inDim;
         row[0] = p2[k] / 10.0f;
         row[1] = q2[k] / 4.0f;
         row[2] = ratioT[k] / 3.0f;
@@ -333,6 +381,19 @@ bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_
         row[7] = (temp2[k] - 90.0f) / 10.0f;
         row[8] = elapsed / 60.0f;
         row[9] = roastNorm;
+        if (isV2) {
+            const float qdiff = std::clamp(qp2[k] - q2[k], -2.0f, 10.0f);
+            row[10] = qp2[k] / 6.0f;
+            row[11] = dqp[k] / 3.0f;
+            row[12] = qdiff / 4.0f;
+            sumQp += static_cast<double>(qp2[k]);
+            if (w2[k] < 0.5f) {
+                soakCount += 1.0f;
+            }
+            if (w2[k] >= 0.5f || q2[k] >= 0.15f) {
+                qFlowing.push_back(q2[k]);
+            }
+        }
 
         if (p2[k] >= 1.0f && (w2[k] >= 0.5f || q2[k] >= 0.15f)) {
             activeP.push_back(p2[k]);
@@ -370,16 +431,34 @@ bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_
     const float finalW = std::max(w2.back(), 0.5f);
     const float finalRatio = std::clamp(finalW / doseG, 0.3f, 8.0f);
 
-    outObs.term = {
-        static_cast<float>(std::log(static_cast<double>(finalRatio) / 2.0)),
-        static_cast<float>(std::log(static_cast<double>(totalTime) / 25.0)),
-        peakP / 10.0f,
-        meanP / 10.0f,
-        pDecline / 5.0f,
-        preinfFrac,
-        std::min(ttfd, 30.0f) / 20.0f,
-        roastNorm,
-    };
+    outObs.term[0] = static_cast<float>(std::log(static_cast<double>(finalRatio) / 2.0));
+    outObs.term[1] = static_cast<float>(std::log(static_cast<double>(totalTime) / 25.0));
+    outObs.term[2] = peakP / 10.0f;
+    outObs.term[3] = meanP / 10.0f;
+    outObs.term[4] = pDecline / 5.0f;
+    outObs.term[5] = isV2 ? (soakCount / static_cast<float>(n2)) : preinfFrac;
+    outObs.term[6] = std::min(ttfd, 30.0f) / 20.0f;
+    outObs.term[7] = roastNorm;
+    if (isV2) {
+        const std::vector<float> &qFl = (qFlowing.size() >= 2u) ? qFlowing : q2;
+        double sumQb = 0.0;
+        for (float qv : qFl) {
+            sumQb += static_cast<double>(qv);
+        }
+        const float meanQb = static_cast<float>(std::clamp(sumQb / static_cast<double>(qFl.size()), 0.0, 10.0));
+        double roughSum = 0.0;
+        if (qFl.size() >= 2u) {
+            for (std::size_t j = 1u; j < qFl.size(); ++j) {
+                roughSum += std::fabs(static_cast<double>(qFl[j]) - static_cast<double>(qFl[j - 1u]));
+            }
+            roughSum /= static_cast<double>(qFl.size() - 1u);
+        }
+        const float roughQb = static_cast<float>(std::clamp(roughSum, 0.0, 4.0));
+        const float meanQp = static_cast<float>(std::clamp(sumQp / static_cast<double>(n2), 0.0, 10.0));
+        outObs.term[8] = meanQb / 4.0f;
+        outObs.term[9] = roughQb / 2.0f;
+        outObs.term[10] = meanQp / 6.0f;
+    }
     return outObs.isValid();
 }
 
@@ -399,7 +478,7 @@ bool extractShotPhysicalSummary8dFromSequence(const SequenceShotObservation &obs
     std::size_t flowingCnt = 0u;
     double flowSumAll = 0.0, gSumAll = 0.0;
     for (std::size_t t = 0; t < obs.stepCount; ++t) {
-        const float *row = obs.seq.data() + t * SEQ_REWARD_IN_DIM;
+        const float *row = obs.seq.data() + t * obs.inDim;
         const double q = static_cast<double>(row[1]) * 4.0;
         const double g = std::exp(std::clamp(static_cast<double>(row[5]) * 2.0, -4.0, 4.0));
         flowSumAll += q;
@@ -430,6 +509,11 @@ bool extractShotPhysicalSummary8dFromSequence(const SequenceShotObservation &obs
 
 void SequenceRbRLEncoder::clear() {
     loaded_ = false;
+    isTcnV2_ = false;
+    inDim_ = SEQ_REWARD_IN_DIM;
+    termDim_ = SEQ_REWARD_TERM_DIM;
+    tcnKernelSize_ = 1u;
+    tcnDilation2_ = 1u;
     stepHiddenDim_ = 0u;
     embDim_ = 0u;
     phiHiddenDim_ = 0u;
@@ -439,6 +523,8 @@ void SequenceRbRLEncoder::clear() {
     temperature_ = 1.0f;
     priorStrength_ = 2.0f;
     localPriorDecay_ = 0.0f;
+    stepSkipW_.clear();
+    stepSkipB_.clear();
     stepFc1W_.clear();
     stepFc1B_.clear();
     stepLn1W_.clear();
@@ -484,9 +570,11 @@ bool SequenceRbRLEncoder::loadFromBinary(const std::uint8_t *data, std::size_t s
     if (magic != A3_BIN_MAGIC || version != BIN_FORMAT_VERSION) {
         return false;
     }
-    if ((flags & ~BIN_FLAG_SIGNED) != 0u) {
+    const std::uint32_t knownFlags = BIN_FLAG_SIGNED | A3_FLAG_TCN_V2;
+    if ((flags & ~knownFlags) != 0u) {
         return false;
     }
+    const bool isTcn = (flags & A3_FLAG_TCN_V2) != 0u;
 
     const bool isSigned = (flags & BIN_FLAG_SIGNED) != 0u;
     if (requireSignature && !isSigned) {
@@ -526,8 +614,10 @@ bool SequenceRbRLEncoder::loadFromBinary(const std::uint8_t *data, std::size_t s
         return false;
     }
 
-    if (inD != SEQ_REWARD_IN_DIM || termD != SEQ_REWARD_TERM_DIM || h < 4u || h > 256u || e < 4u || e > 128u ||
-        pH < 4u || pH > 256u || maxHist < 1u || maxHist > 100u) {
+    const std::size_t expectedIn = isTcn ? SEQ_REWARD_V2_IN_DIM : SEQ_REWARD_IN_DIM;
+    const std::size_t expectedTerm = isTcn ? SEQ_REWARD_V2_TERM_DIM : SEQ_REWARD_TERM_DIM;
+    if (inD != expectedIn || termD != expectedTerm || h < 4u || h > 256u || e < 4u || e > 128u || pH < 4u ||
+        pH > 256u || maxHist < 1u || maxHist > 100u) {
         return false;
     }
     if (!(kw > 0.0f) || temp < 0.05f || temp > 20.0f || ps < 0.05f || ps > 100.0f || lpd < 0.0f || lpd > 1.0f) {
@@ -537,13 +627,37 @@ bool SequenceRbRLEncoder::loadFromBinary(const std::uint8_t *data, std::size_t s
     const std::size_t H = static_cast<std::size_t>(h);
     const std::size_t E = static_cast<std::size_t>(e);
     const std::size_t PH = static_cast<std::size_t>(pH);
-    const std::size_t sumDim = 2u * H + SEQ_REWARD_TERM_DIM;
+    const std::size_t sumDim = 2u * H + expectedTerm;
 
-    if (!a3ReadF32VecLE(payload, payloadBytes, off, stepFc1W_, H * SEQ_REWARD_IN_DIM) ||
+    std::size_t kSz = 1u;
+    std::size_t dil2 = 1u;
+    if (isTcn) {
+        std::uint32_t kRaw = 0u, dRaw = 0u;
+        if (!a3ReadU32LE(payload, payloadBytes, off, kRaw) || !a3ReadU32LE(payload, payloadBytes, off, dRaw)) {
+            clear();
+            return false;
+        }
+        if (kRaw != SEQ_REWARD_TCN_KERNEL_SIZE || dRaw != SEQ_REWARD_TCN_DILATION2) {
+            clear();
+            return false;
+        }
+        kSz = static_cast<std::size_t>(kRaw);
+        dil2 = static_cast<std::size_t>(dRaw);
+        if (!a3ReadF32VecLE(payload, payloadBytes, off, stepSkipW_, H * expectedIn) ||
+            !a3ReadF32VecLE(payload, payloadBytes, off, stepSkipB_, H)) {
+            clear();
+            return false;
+        }
+    }
+
+    const std::size_t fc1In = isTcn ? (kSz * expectedIn) : expectedIn;
+    const std::size_t fc2In = isTcn ? (kSz * H) : H;
+
+    if (!a3ReadF32VecLE(payload, payloadBytes, off, stepFc1W_, H * fc1In) ||
         !a3ReadF32VecLE(payload, payloadBytes, off, stepFc1B_, H) ||
         !a3ReadF32VecLE(payload, payloadBytes, off, stepLn1W_, H) ||
         !a3ReadF32VecLE(payload, payloadBytes, off, stepLn1B_, H) ||
-        !a3ReadF32VecLE(payload, payloadBytes, off, stepFc2W_, H * H) ||
+        !a3ReadF32VecLE(payload, payloadBytes, off, stepFc2W_, H * fc2In) ||
         !a3ReadF32VecLE(payload, payloadBytes, off, stepFc2B_, H) ||
         !a3ReadF32VecLE(payload, payloadBytes, off, stepLn2W_, H) ||
         !a3ReadF32VecLE(payload, payloadBytes, off, stepLn2B_, H) ||
@@ -574,6 +688,11 @@ bool SequenceRbRLEncoder::loadFromBinary(const std::uint8_t *data, std::size_t s
         return false; // Reject trailing unread bytes.
     }
 
+    isTcnV2_ = isTcn;
+    inDim_ = expectedIn;
+    termDim_ = expectedTerm;
+    tcnKernelSize_ = kSz;
+    tcnDilation2_ = dil2;
     stepHiddenDim_ = H;
     embDim_ = E;
     phiHiddenDim_ = PH;
@@ -590,14 +709,14 @@ bool SequenceRbRLEncoder::loadFromBinary(const std::uint8_t *data, std::size_t s
 bool SequenceRbRLEncoder::encodeTrajectory(const SequenceShotObservation &obs,
                                            SequencePrecomputedShot &outShot) const {
     outShot = SequencePrecomputedShot{};
-    if (!loaded_ || !obs.isValid()) {
+    if (!loaded_ || !obs.isValid() || obs.inDim != inDim_ || obs.termDim != termDim_) {
         return false;
     }
 
     const std::size_t T = obs.stepCount;
     const std::size_t H = stepHiddenDim_;
     const std::size_t E = embDim_;
-    const std::size_t sumDim = 2u * H + SEQ_REWARD_TERM_DIM;
+    const std::size_t sumDim = 2u * H + termDim_;
 
     double massSum = 0.0;
     for (std::size_t t = 0; t < T; ++t) {
@@ -605,35 +724,104 @@ bool SequenceRbRLEncoder::encodeTrajectory(const SequenceShotObservation &obs,
     }
     const double invMassSum = 1.0 / std::max(massSum, 1e-5);
 
-    std::vector<double> xStep(SEQ_REWARD_IN_DIM, 0.0);
-    std::vector<double> h1(H, 0.0);
-    std::vector<double> h2(H, 0.0);
     std::vector<double> hMass(H, 0.0);
     std::vector<double> hMax(H, -1e300);
-
     double rCurve = 0.0;
-    for (std::size_t t = 0; t < T; ++t) {
-        const float *row = obs.seq.data() + t * SEQ_REWARD_IN_DIM;
-        for (std::size_t i = 0; i < SEQ_REWARD_IN_DIM; ++i) {
-            xStep[i] = static_cast<double>(row[i]);
-        }
-        linearF64(xStep.data(), SEQ_REWARD_IN_DIM, stepFc1W_.data(), stepFc1B_.data(), h1.data(), H);
-        layerNormSiluInPlaceF64(h1.data(), H, stepLn1W_.data(), stepLn1B_.data());
 
-        linearF64(h1.data(), H, stepFc2W_.data(), stepFc2B_.data(), h2.data(), H);
-        layerNormSiluInPlaceF64(h2.data(), H, stepLn2W_.data(), stepLn2B_.data());
+    if (isTcnV2_) {
+        const std::size_t kSz = tcnKernelSize_;
+        const std::size_t dil2 = tcnDilation2_;
+        const std::size_t pad1Len = kSz - 1u;
+        const std::size_t pad2Len = (kSz - 1u) * dil2;
+        const std::size_t fc1In = kSz * inDim_;
+        const std::size_t fc2In = kSz * H;
 
-        double rStepRaw = static_cast<double>(stepRewB_);
-        const double mNorm = static_cast<double>(obs.mass[t]) * invMassSum;
-        for (std::size_t j = 0; j < H; ++j) {
-            rStepRaw += h2[j] * static_cast<double>(stepRewW_[j]);
-            hMass[j] += h2[j] * mNorm;
-            if (h2[j] > hMax[j]) {
-                hMax[j] = h2[j];
+        std::vector<double> win1(fc1In, 0.0);
+        std::vector<double> xCur(inDim_, 0.0);
+        std::vector<double> skipBuf(H, 0.0);
+        std::vector<double> h1All(T * H, 0.0);
+
+        // Causal Conv1 (k=5, d=1, replicate-pad left) + skip projection + LN1 + SiLU.
+        for (std::size_t t = 0; t < T; ++t) {
+            for (std::size_t tap = 0; tap < kSz; ++tap) {
+                const std::size_t pos = t + tap;
+                const std::size_t srcIdx = (pos >= pad1Len) ? (pos - pad1Len) : 0u;
+                const float *srcRow = obs.seq.data() + srcIdx * inDim_;
+                double *dst = win1.data() + tap * inDim_;
+                for (std::size_t i = 0; i < inDim_; ++i) {
+                    dst[i] = static_cast<double>(srcRow[i]);
+                }
             }
+            const float *curRow = obs.seq.data() + t * inDim_;
+            for (std::size_t i = 0; i < inDim_; ++i) {
+                xCur[i] = static_cast<double>(curRow[i]);
+            }
+            double *h1Row = h1All.data() + t * H;
+            linearF64(win1.data(), fc1In, stepFc1W_.data(), stepFc1B_.data(), h1Row, H);
+            linearF64(xCur.data(), inDim_, stepSkipW_.data(), stepSkipB_.data(), skipBuf.data(), H);
+            for (std::size_t j = 0; j < H; ++j) {
+                h1Row[j] += skipBuf[j];
+            }
+            layerNormSiluInPlaceF64(h1Row, H, stepLn1W_.data(), stepLn1B_.data());
         }
-        const double rStep = SEQ_REWARD_STEP_BOUND * std::tanh(rStepRaw / SEQ_REWARD_STEP_BOUND);
-        rCurve += rStep * mNorm;
+
+        // Causal Conv2 (k=5, d=2, replicate-pad left) + residual h1[t] + LN2 + SiLU.
+        std::vector<double> win2(fc2In, 0.0);
+        std::vector<double> h2(H, 0.0);
+        for (std::size_t t = 0; t < T; ++t) {
+            for (std::size_t tap = 0; tap < kSz; ++tap) {
+                const std::size_t pos = tap * dil2 + t;
+                const std::size_t srcIdx = (pos >= pad2Len) ? (pos - pad2Len) : 0u;
+                const double *srcH1 = h1All.data() + srcIdx * H;
+                double *dst = win2.data() + tap * H;
+                std::memcpy(dst, srcH1, H * sizeof(double));
+            }
+            linearF64(win2.data(), fc2In, stepFc2W_.data(), stepFc2B_.data(), h2.data(), H);
+            const double *curH1 = h1All.data() + t * H;
+            for (std::size_t j = 0; j < H; ++j) {
+                h2[j] += curH1[j];
+            }
+            layerNormSiluInPlaceF64(h2.data(), H, stepLn2W_.data(), stepLn2B_.data());
+
+            double rStepRaw = static_cast<double>(stepRewB_);
+            const double mNorm = static_cast<double>(obs.mass[t]) * invMassSum;
+            for (std::size_t j = 0; j < H; ++j) {
+                rStepRaw += h2[j] * static_cast<double>(stepRewW_[j]);
+                hMass[j] += h2[j] * mNorm;
+                if (h2[j] > hMax[j]) {
+                    hMax[j] = h2[j];
+                }
+            }
+            const double rStep = SEQ_REWARD_STEP_BOUND * std::tanh(rStepRaw / SEQ_REWARD_STEP_BOUND);
+            rCurve += rStep * mNorm;
+        }
+    } else {
+        std::vector<double> xStep(SEQ_REWARD_IN_DIM, 0.0);
+        std::vector<double> h1(H, 0.0);
+        std::vector<double> h2(H, 0.0);
+        for (std::size_t t = 0; t < T; ++t) {
+            const float *row = obs.seq.data() + t * SEQ_REWARD_IN_DIM;
+            for (std::size_t i = 0; i < SEQ_REWARD_IN_DIM; ++i) {
+                xStep[i] = static_cast<double>(row[i]);
+            }
+            linearF64(xStep.data(), SEQ_REWARD_IN_DIM, stepFc1W_.data(), stepFc1B_.data(), h1.data(), H);
+            layerNormSiluInPlaceF64(h1.data(), H, stepLn1W_.data(), stepLn1B_.data());
+
+            linearF64(h1.data(), H, stepFc2W_.data(), stepFc2B_.data(), h2.data(), H);
+            layerNormSiluInPlaceF64(h2.data(), H, stepLn2W_.data(), stepLn2B_.data());
+
+            double rStepRaw = static_cast<double>(stepRewB_);
+            const double mNorm = static_cast<double>(obs.mass[t]) * invMassSum;
+            for (std::size_t j = 0; j < H; ++j) {
+                rStepRaw += h2[j] * static_cast<double>(stepRewW_[j]);
+                hMass[j] += h2[j] * mNorm;
+                if (h2[j] > hMax[j]) {
+                    hMax[j] = h2[j];
+                }
+            }
+            const double rStep = SEQ_REWARD_STEP_BOUND * std::tanh(rStepRaw / SEQ_REWARD_STEP_BOUND);
+            rCurve += rStep * mNorm;
+        }
     }
 
     std::vector<double> summary(sumDim, 0.0);
@@ -641,7 +829,7 @@ bool SequenceRbRLEncoder::encodeTrajectory(const SequenceShotObservation &obs,
         summary[j] = hMass[j];
         summary[H + j] = hMax[j];
     }
-    for (std::size_t k = 0; k < SEQ_REWARD_TERM_DIM; ++k) {
+    for (std::size_t k = 0; k < termDim_; ++k) {
         summary[2u * H + k] = static_cast<double>(obs.term[k]);
     }
 

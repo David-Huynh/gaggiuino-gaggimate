@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace EspressoRL {
@@ -48,6 +49,7 @@ struct RewardTrajectorySample {
     float temperatureC = 93.0f;
     bool valveOpen = true;
     std::uint8_t systemInfo = 0;
+    float pumpFlowMlS = std::numeric_limits<float>::quiet_NaN();
 };
 
 /// Standard IEEE-802.3 CRC32 (matches Python `zlib.crc32` bit-for-bit).

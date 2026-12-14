@@ -901,6 +901,9 @@ bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted cons
                 dose = 18.0f;
             }
             stylePrior = deriveStylePriorFromProfile(sel, dose);
+            stylePrior = EspressoRL::applyControlModeOverride(
+                stylePrior, EspressoRL::sanitizeControlModeOverride(
+                                static_cast<std::uint8_t>(controller_->getSettings().getRLLiveAssistPumpMode())));
             // On [RL] Adaptive Espresso, never feed back the EMA-updated fallback volumetric stop
             // weight as yieldHint; always pass the neutral training nominal (2.0 * dose). Standard
             // profiles keep their explicit target yield (e.g. 58 g Soup, 28 g Ristretto).
@@ -910,18 +913,23 @@ bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted cons
             if (dose <= 1.0f) {
                 dose = 18.0f;
             }
+            stylePrior = EspressoRL::applyControlModeOverride(
+                stylePrior, EspressoRL::sanitizeControlModeOverride(
+                                static_cast<std::uint8_t>(controller_->getSettings().getRLLiveAssistPumpMode())));
             yieldHint = stylePrior.suggestedYieldG(dose);
         }
     }
 
     liveDoseG_ = dose;
     liveTargetYieldG_ = std::clamp(yieldHint, 15.0f, 85.0f);
-    livePrevPressureTargetBar_ = std::clamp(stylePrior.minPressureBar + 0.5f, 0.5f, stylePrior.maxPressureBar);
-    livePrevFlowTargetMlS_ = std::clamp(stylePrior.maxFlowMlS * 0.6f, stylePrior.minFlowMlS, stylePrior.maxFlowMlS);
+    {
+        const EspressoRL::InitialLiveTargets initPreview = EspressoRL::resolveInitialLiveTargets(
+            true, stylePrior, EspressoRL::PolicySafetyConfig{}, EspressoRL::PumpMode::PRESSURE, 0.0f, 0.0f);
+        livePrevPressureTargetBar_ = initPreview.pressureTargetBar;
+        livePrevFlowTargetMlS_ = initPreview.flowTargetMlS;
+        livePrevPumpMode_ = static_cast<std::uint8_t>(initPreview.pumpMode);
+    }
     livePrevYieldStopG_ = liveTargetYieldG_;
-    livePrevPumpMode_ = (stylePrior.primaryPumpMode == EspressoRL::StylePumpMode::Flow)
-                            ? static_cast<std::uint8_t>(EspressoRL::PumpMode::FLOW)
-                            : static_cast<std::uint8_t>(EspressoRL::PumpMode::PRESSURE);
 
     std::string activeBeanId;
     bool cpboDialInActive = false;
@@ -2613,6 +2621,13 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
     bool hasSeqObs = false;
     double obsConductance = -1.0;
     if (shot.samples.size() >= 2u && !shot.excludeFromOptimization) {
+        std::uint8_t seqFeatureVersion = 1u;
+        {
+            std::lock_guard<std::mutex> lock(workspaceMutex_);
+            if (workspace_->a3.isLoaded()) {
+                seqFeatureVersion = workspace_->a3.featureVersion();
+            }
+        }
         std::vector<EspressoRL::RewardTrajectorySample, PsramStlAllocator<EspressoRL::RewardTrajectorySample>> rSamples(
             shot.samples.size());
         for (std::size_t i = 0; i < shot.samples.size(); ++i) {
@@ -2625,6 +2640,7 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
             rSamples[i].temperatureC = s.temperature;
             rSamples[i].valveOpen = s.valveOpen;
             rSamples[i].systemInfo = static_cast<std::uint8_t>(s.systemInfo & 0xFFu);
+            rSamples[i].pumpFlowMlS = s.pumpFlow;
         }
         hasRewardFeat = EspressoRL::extractRewardFeatures22d(rSamples.data(), rSamples.size(), shot.doseG, rewardFeat22,
                                                              0.0f, shot.beverageOutG, shot.shotTimeS, true);
@@ -2636,7 +2652,8 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
             }
         }
         if (rSamples.size() >= 4u) {
-            hasSeqObs = EspressoRL::extractSequenceTrajectory(rSamples.data(), rSamples.size(), shot.doseG, seqObs, 0.0f);
+            hasSeqObs = EspressoRL::extractSequenceTrajectory(rSamples.data(), rSamples.size(), shot.doseG, seqObs,
+                                                              0.0f, seqFeatureVersion);
         }
     }
 

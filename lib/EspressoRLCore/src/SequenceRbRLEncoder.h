@@ -11,10 +11,15 @@
 namespace EspressoRL {
 
 constexpr std::uint32_t A3_BIN_MAGIC = 0x31453341u; // "A3E1" little-endian
+constexpr std::uint32_t A3_FLAG_TCN_V2 = 0x0002u;
 constexpr std::size_t MAX_A3_BIN_BYTES = 512u * 1024u;
 
 constexpr std::size_t SEQ_REWARD_IN_DIM = 10u;
 constexpr std::size_t SEQ_REWARD_TERM_DIM = 8u;
+constexpr std::size_t SEQ_REWARD_V2_IN_DIM = 13u;
+constexpr std::size_t SEQ_REWARD_V2_TERM_DIM = 11u;
+constexpr std::size_t SEQ_REWARD_TCN_KERNEL_SIZE = 5u;
+constexpr std::size_t SEQ_REWARD_TCN_DILATION2 = 2u;
 constexpr std::size_t SEQ_REWARD_MAX_LEN = 128u;
 constexpr float SEQ_REWARD_DT_S = 0.5f;
 constexpr double SEQ_REWARD_STEP_BOUND = 3.0;
@@ -22,13 +27,16 @@ constexpr double SEQ_REWARD_TERM_BOUND = 3.0;
 constexpr std::size_t A3_PHYS_SUMMARY_DIM = 8u;
 constexpr std::size_t A3_DEFAULT_EMB_DIM = 32u;
 
-/// Canonical 2 Hz hydraulic trajectory observation for Sequence RbRL (`A3E1`) encoding and scoring.
+/// Canonical 2 Hz hydraulic trajectory observation for Sequence RbRL (`A3E1` v1 10D/8D or v2 13D/11D).
 struct SequenceShotObservation {
     std::size_t stepCount = 0; // [2, SEQ_REWARD_MAX_LEN]
-    std::vector<float> seq;    // stepCount * SEQ_REWARD_IN_DIM (row-major)
+    std::size_t inDim = SEQ_REWARD_IN_DIM;
+    std::size_t termDim = SEQ_REWARD_TERM_DIM;
+    std::vector<float> seq;    // stepCount * inDim (row-major)
     std::vector<float> mass;   // stepCount (strictly > 0)
-    std::array<float, SEQ_REWARD_TERM_DIM> term{};
+    std::array<float, SEQ_REWARD_V2_TERM_DIM> term{}; // valid prefix length = termDim
 
+    std::uint8_t featureVersion() const { return (inDim == SEQ_REWARD_V2_IN_DIM) ? 2u : 1u; }
     bool isValid() const;
 };
 
@@ -56,9 +64,10 @@ struct SequencePrecomputedHistory {
 };
 
 /// Build a canonical 2 Hz `SequenceShotObservation` from raw telemetry samples with zero-trust filtering
-/// (matches Python `extract_sequence_reward_observation` identically).
+/// (matches Python `extract_sequence_reward_observation` identically for v1 10D/8D and v2 13D/11D).
 bool extractSequenceTrajectory(const RewardTrajectorySample *samples, std::size_t count, float doseG,
-                               SequenceShotObservation &outObs, float roastLevelCode = 0.0f);
+                               SequenceShotObservation &outObs, float roastLevelCode = 0.0f,
+                               std::uint8_t featureVersion = 1u);
 
 /// Extract 8 normalized physical control-axis summary scalars directly from a 2 Hz `SequenceShotObservation`
 /// (matches Python `extract_shot_physical_summary_8d_from_sequence` identically).
@@ -79,6 +88,12 @@ class SequenceRbRLEncoder {
     void clear();
 
     bool isLoaded() const { return loaded_; }
+    bool isTcnV2() const { return isTcnV2_; }
+    std::uint8_t featureVersion() const { return isTcnV2_ ? 2u : 1u; }
+    std::size_t inDim() const { return inDim_; }
+    std::size_t termDim() const { return termDim_; }
+    std::size_t tcnKernelSize() const { return tcnKernelSize_; }
+    std::size_t tcnDilation2() const { return tcnDilation2_; }
     std::size_t stepHiddenDim() const { return stepHiddenDim_; }
     std::size_t embDim() const { return embDim_; }
     std::size_t phiHiddenDim() const { return phiHiddenDim_; }
@@ -110,6 +125,11 @@ class SequenceRbRLEncoder {
 
   private:
     bool loaded_ = false;
+    bool isTcnV2_ = false;
+    std::size_t inDim_ = SEQ_REWARD_IN_DIM;
+    std::size_t termDim_ = SEQ_REWARD_TERM_DIM;
+    std::size_t tcnKernelSize_ = 1u;
+    std::size_t tcnDilation2_ = 1u;
     std::size_t stepHiddenDim_ = 0;
     std::size_t embDim_ = 0;
     std::size_t phiHiddenDim_ = 0;
@@ -121,7 +141,9 @@ class SequenceRbRLEncoder {
     float priorStrength_ = 2.0f;
     float localPriorDecay_ = 0.0f;
 
-    std::vector<float> stepFc1W_; // [H * 10]
+    std::vector<float> stepSkipW_; // [H * 13] when isTcnV2_
+    std::vector<float> stepSkipB_; // [H] when isTcnV2_
+    std::vector<float> stepFc1W_;  // [H * 10] (v1) or [H * (5*13)] (v2)
     std::vector<float> stepFc1B_; // [H]
     std::vector<float> stepLn1W_; // [H]
     std::vector<float> stepLn1B_; // [H]

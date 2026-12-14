@@ -67,6 +67,7 @@ static void populateLiveShotStartContext(Controller *controller, AutoTuning::Liv
     const AutoTuning::Router router(settings.getRLOptimizerConfiguration(), controller->getOptimizerTransport());
     event.beanContextId = settings.getRLBeanContextId().c_str();
     event.liveAssistEnabled = !settings.isRLOnBoardShadowOnly();
+    event.liveAssistPumpMode = static_cast<std::uint8_t>(settings.getRLLiveAssistPumpMode());
     event.dialInActive = router.optimizationActive();
     event.tasteLearningEnabled = settings.isRLOnBoardTasteLearning();
 
@@ -168,7 +169,9 @@ static void populateLiveShotStartContext(Controller *controller, AutoTuning::Liv
             event.styleMinPressureBar = minP;
             event.styleMaxPressureBar = std::max(minP + 0.5f, maxP);
             event.styleMaxFlowMlS = maxQ;
-            event.stylePrimaryMode = primaryMode;
+            event.stylePrimaryMode = (event.liveAssistPumpMode == 1u || event.liveAssistPumpMode == 2u)
+                                         ? event.liveAssistPumpMode
+                                         : primaryMode;
 
             const float totalVol = sel.getTotalVolume();
             if (std::isfinite(totalVol) && totalVol >= 10.0f) {
@@ -181,7 +184,8 @@ static void populateLiveShotStartContext(Controller *controller, AutoTuning::Liv
             event.styleMinPressureBar = 0.5f;
             event.styleMaxPressureBar = 10.5f;
             event.styleMaxFlowMlS = 8.0f;
-            event.stylePrimaryMode = 0;
+            event.stylePrimaryMode =
+                (event.liveAssistPumpMode == 1u || event.liveAssistPumpMode == 2u) ? event.liveAssistPumpMode : 0u;
             event.targetYieldG = std::clamp(2.0f * dose, 15.0f, 85.0f);
         }
     } else {

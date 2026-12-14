@@ -52,6 +52,20 @@ enum class StylePumpMode : std::uint8_t {
     Flow = 2,
 };
 
+/// Zero-trust sanitize a raw control-mode byte into StylePumpMode (out-of-range defaults to Adaptive).
+StylePumpMode sanitizeControlModeOverride(std::uint8_t rawMode);
+
+/// Canonical string key ("adaptive", "pressure_only", or "flow_only") for a StylePumpMode override.
+const char *controlModeOverrideKey(StylePumpMode mode);
+
+/// Parse a canonical control-mode string key into StylePumpMode (returns false on invalid input).
+bool parseControlModeOverrideKey(const char *key, StylePumpMode &outMode);
+
+/// Apply an Adaptive / Pressure-Only / Flow-Only override to a BrewStylePrior while preserving its corridor.
+/// Adaptive returns `base` unchanged; Pressure/Flow pins `primaryPumpMode` so single-mode ceiling semantics apply.
+struct BrewStylePrior;
+BrewStylePrior applyControlModeOverride(const BrewStylePrior &base, StylePumpMode overrideMode);
+
 /// User-equipped starting profile / brew style corridor conditioning closed-loop Dual-Limit RL.
 struct BrewStylePrior {
     float minPressureBar = 0.5f;

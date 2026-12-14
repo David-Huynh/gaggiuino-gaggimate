@@ -141,6 +141,7 @@ struct LiveShotStarted {
     float styleMaxPressureBar = 10.5f;
     float styleMaxFlowMlS = 8.0f;
     std::uint8_t stylePrimaryMode = 0; // 0=adaptive, 1=pressure, 2=flow
+    std::uint8_t liveAssistPumpMode = 0; // 0=adaptive, 1=pressure_only, 2=flow_only
     bool liveAssistEnabled = false;
     bool dialInActive = false;
     bool tasteLearningEnabled = false;

@@ -415,6 +415,8 @@ class Settings {
     bool isRLOnBoardShadowOnly() const { return rlOnBoardShadowOnly.get(); }
     bool isRLOnBoardShadowLogging() const { return rlOnBoardShadowLogging.get(); }
     bool isRLOnBoardTasteLearning() const { return rlOnBoardTasteLearning.get(); }
+    int getRLLiveAssistPumpMode() const;
+    String getRLLiveAssistPumpModeKey() const;
     String getRLBeanContextId() const { return rlBeanContextId.get(); }
     String getRLBeanContextName() const { return rlBeanContextName.get(); }
     String getRLBeanContextsJson() const { return rlBeanContextsJson.get(); }
@@ -541,6 +543,8 @@ class Settings {
     void setRLOnBoardShadowOnly(bool shadowOnly);
     void setRLOnBoardShadowLogging(bool enabled);
     void setRLOnBoardTasteLearning(bool enabled);
+    void setRLLiveAssistPumpMode(int mode);
+    bool setRLLiveAssistPumpModeKey(const String &modeKey);
     void setRLBeanContextId(const String &contextId);
     void setRLBeanContextName(const String &contextName);
     void setRLBeanContextsJson(const String &contextsJson);
@@ -735,6 +739,8 @@ class Settings {
     Property<bool> rlOnBoardShadowOnly{registry, "rl_ob_shad", true};
     Property<bool> rlOnBoardShadowLogging{registry, "rl_ob_slog", true};
     Property<bool> rlOnBoardTasteLearning{registry, "rl_ob_tlearn", false};
+    // Live Assist pump control mode override: 0=adaptive (auto), 1=pressure_only, 2=flow_only.
+    Property<int> rlLiveAssistPumpMode{registry, "rl_la_pmode", 0};
     Property<String> rlBeanContextId{registry, "rl_ctx_id", ""};
     Property<String> rlBeanContextName{registry, "rl_ctx_nm", ""};
     Property<String> rlBeanContextsJson{registry, "rl_ctxs", "[]"};

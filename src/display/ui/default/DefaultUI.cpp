@@ -344,6 +344,11 @@ static void recipeDomainShadowLogChanged(lv_event_t *event) {
     ui->setAutoTuningShadowLogging(lv_obj_has_state(lv_event_get_target(event), LV_STATE_CHECKED));
 }
 
+static void recipeDomainPumpModeChanged(lv_event_t *event) {
+    auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
+    ui->setAutoTuningPumpModeFromIndex(lv_dropdown_get_selected(lv_event_get_target(event)));
+}
+
 static void recipeDomainClearTasteClicked(lv_event_t *event) {
     auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
     ui->clearAutoTuningTasteHistory();
@@ -1341,6 +1346,33 @@ void DefaultUI::setAutoTuningShadowLogging(const bool enabled) {
     markDirty();
 }
 
+void DefaultUI::setAutoTuningPumpModeFromIndex(const uint16_t index) {
+    if (controller == nullptr) {
+        return;
+    }
+    if (controller->isActive()) {
+        if (recipeDomainStatusLabel != nullptr) {
+            lv_label_set_text(recipeDomainStatusLabel, "Stop brewing first");
+        }
+        updateAutoTuningSettingsModal();
+        return;
+    }
+    const int mode = (index == 1u) ? 1 : ((index == 2u) ? 2 : 0);
+    controller->getSettings().setRLLiveAssistPumpMode(mode);
+    controller->getSettings().save(true);
+    if (pluginManager != nullptr) {
+        pluginManager->trigger("rl:settings:changed");
+        pluginManager->trigger("rl:restore:state");
+    }
+    if (recipeDomainStatusLabel != nullptr) {
+        lv_label_set_text(recipeDomainStatusLabel,
+                          mode == 1 ? "Control: Pressure only"
+                                    : (mode == 2 ? "Control: Flow only" : "Control: Adaptive"));
+    }
+    updateAutoTuningSettingsModal();
+    markDirty();
+}
+
 void DefaultUI::setAutoTuningDoseTarget(const float doseG) {
     Settings &settings = controller->getSettings();
     const AutoTuning::RecipeDomain domain = settings.getRLRecipeDomain();
@@ -1428,8 +1460,24 @@ void DefaultUI::showRecipeDomainSettings() {
     setAutoTuningSwitchState(recipeDomainShadowLogSwitch, controller->getSettings().isRLOnBoardShadowLogging(), true);
     lv_obj_add_event_cb(recipeDomainShadowLogSwitch, recipeDomainShadowLogChanged, LV_EVENT_VALUE_CHANGED, this);
 
+    createAutoTuningLabel(body, "Control mode", 4, 304, 128, &lv_font_montserrat_16, themeColor(0));
+    recipeDomainPumpModeDropdown = lv_dropdown_create(body);
+    lv_obj_set_pos(recipeDomainPumpModeDropdown, 134, 294);
+    lv_obj_set_size(recipeDomainPumpModeDropdown, bodyWidth - 142, 40);
+    lv_dropdown_set_options(recipeDomainPumpModeDropdown, "Adaptive\nPressure only\nFlow only");
+    lv_dropdown_set_selected(recipeDomainPumpModeDropdown,
+                             static_cast<uint16_t>(controller->getSettings().getRLLiveAssistPumpMode()));
+    lv_obj_set_style_bg_color(recipeDomainPumpModeDropdown, themeColor(1), 0);
+    lv_obj_set_style_text_color(recipeDomainPumpModeDropdown, themeColor(0), 0);
+    lv_obj_set_style_border_color(recipeDomainPumpModeDropdown, themeColor(0), 0);
+    lv_obj_set_style_radius(recipeDomainPumpModeDropdown, 8, 0);
+    lv_obj_add_event_cb(recipeDomainPumpModeDropdown, recipeDomainPumpModeChanged, LV_EVENT_VALUE_CHANGED, this);
+    if (controller->isActive()) {
+        lv_obj_add_state(recipeDomainPumpModeDropdown, LV_STATE_DISABLED);
+    }
+
     recipeDomainClearTasteButton = lv_btn_create(body);
-    lv_obj_set_pos(recipeDomainClearTasteButton, 4, 294);
+    lv_obj_set_pos(recipeDomainClearTasteButton, 4, 348);
     lv_obj_set_size(recipeDomainClearTasteButton, bodyWidth - 12, 42);
     lv_obj_set_style_radius(recipeDomainClearTasteButton, 8, 0);
     lv_obj_set_style_bg_color(recipeDomainClearTasteButton, themeColor(0), 0);
@@ -1471,6 +1519,7 @@ void DefaultUI::closeRecipeDomainSettings() {
     recipeDomainOutputMax = nullptr;
     recipeDomainStatusLabel = nullptr;
     recipeDomainShadowLogSwitch = nullptr;
+    recipeDomainPumpModeDropdown = nullptr;
     recipeDomainClearTasteButton = nullptr;
 }
 
@@ -1771,6 +1820,15 @@ void DefaultUI::updateAutoTuningSettingsModal() {
     setAutoTuningSwitchState(autoTuningTasteLearningSwitch, tasteLearnOn, canToggleTasteLearn);
     if (recipeDomainShadowLogSwitch != nullptr) {
         setAutoTuningSwitchState(recipeDomainShadowLogSwitch, settings.isRLOnBoardShadowLogging(), liveAssistReady);
+    }
+    if (recipeDomainPumpModeDropdown != nullptr) {
+        lv_dropdown_set_selected(recipeDomainPumpModeDropdown,
+                                 static_cast<uint16_t>(settings.getRLLiveAssistPumpMode()));
+        if (liveAssistReady && !controller->isActive()) {
+            lv_obj_clear_state(recipeDomainPumpModeDropdown, LV_STATE_DISABLED);
+        } else {
+            lv_obj_add_state(recipeDomainPumpModeDropdown, LV_STATE_DISABLED);
+        }
     }
     if (recipeDomainClearTasteButton != nullptr) {
         if (rlActorHistoryPairs > 0 && !controller->isActive()) {

@@ -793,6 +793,7 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
         doc["rlOnBoardShadowOnly"] = settings.isRLOnBoardShadowOnly();
         doc["rlOnBoardShadowLogging"] = settings.isRLOnBoardShadowLogging();
         doc["rlOnBoardTasteLearning"] = settings.isRLOnBoardTasteLearning();
+        doc["rlLiveAssistPumpMode"] = settings.getRLLiveAssistPumpModeKey();
         doc["rlOnBoardActorHistoryPairs"] = rlOnBoardActorHistoryPairs;
         doc["rlOnBoardPriorLoaded"] = rlOnBoardPriorLoaded;
         doc["rlOnBoardControlMode"] =
@@ -1156,6 +1157,7 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
         doc["rlOnBoardShadowOnly"] = settings.isRLOnBoardShadowOnly();
         doc["rlOnBoardShadowLogging"] = settings.isRLOnBoardShadowLogging();
         doc["rlOnBoardTasteLearning"] = settings.isRLOnBoardTasteLearning();
+        doc["rlLiveAssistPumpMode"] = settings.getRLLiveAssistPumpModeKey();
         doc["rlOnBoardControlMode"] =
             liveAssistControlModeStr(rlOnBoardPriorLoaded, settings.isRLOnBoardShadowOnly());
         doc["rlOnBoardActorHistoryPairs"] = rlOnBoardActorHistoryPairs;
@@ -3068,6 +3070,7 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
             const bool hasShadow = request["shadow_only"].is<bool>();
             const bool hasShadowLogging = request["shadow_logging"].is<bool>();
             const bool hasTasteLearning = request["taste_learning"].is<bool>();
+            const bool hasPumpMode = request["live_assist_pump_mode"].is<const char *>();
             const bool hasClearTasteHistory =
                 request["clear_taste_history"].is<bool>() && request["clear_taste_history"].as<bool>();
             const bool hasResetSpline = request["reset_spline"].is<bool>() && request["reset_spline"].as<bool>();
@@ -3082,8 +3085,9 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
             const bool offBoardMode = router.routeOffBoardTransport();
             const bool offBoardLiveReady = offBoardMode && rlAddonOnline && rlOffBoardLiveAssistReady;
             const bool liveAssistAvailable = onBoardReady || offBoardLiveReady;
-            if (!hasShadow && !hasShadowLogging && !hasTasteLearning && !hasClearTasteHistory && !hasResetSpline) {
-                response["error"] = F("shadow_only, shadow_logging, taste_learning, clear_taste_history, or reset_spline is required");
+            if (!hasShadow && !hasShadowLogging && !hasTasteLearning && !hasPumpMode && !hasClearTasteHistory &&
+                !hasResetSpline) {
+                response["error"] = F("shadow_only, shadow_logging, taste_learning, live_assist_pump_mode, clear_taste_history, or reset_spline is required");
             } else if (!liveAssistAvailable && !offBoardMode) {
                 response["error"] = F("EspressoRL Live Assist is not available in the current provider mode");
             } else {
@@ -3136,6 +3140,18 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
                         settings.setRLOnBoardTasteLearning(tasteLearning);
                         rlOnBoardTasteLearning = tasteLearning;
                         response["onboard_taste_learning"] = tasteLearning;
+                    }
+                }
+                if (ok && hasPumpMode) {
+                    const String pumpModeKey = String(request["live_assist_pump_mode"].as<const char *>());
+                    if (controller->isActive()) {
+                        response["error"] = F("Stop brewing before changing Live Assist control mode");
+                        ok = false;
+                    } else if (!settings.setRLLiveAssistPumpModeKey(pumpModeKey)) {
+                        response["error"] = F("live_assist_pump_mode must be adaptive, pressure_only, or flow_only");
+                        ok = false;
+                    } else {
+                        response["live_assist_pump_mode"] = settings.getRLLiveAssistPumpModeKey();
                     }
                 }
                 if (ok && hasClearTasteHistory) {
@@ -3891,6 +3907,7 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
         doc["rlOnBoardShadowOnly"] = obTele.shadowModeOnly;
         doc["rlOnBoardShadowLogging"] = obTele.shadowLoggingEnabled;
         doc["rlOnBoardTasteLearning"] = settings.isRLOnBoardTasteLearning();
+        doc["rlLiveAssistPumpMode"] = settings.getRLLiveAssistPumpModeKey();
         doc["rlOnBoardControlMode"] = OnBoardOpt::controlModeKey(OnBoardOpt::controlModeFromByte(obTele.controlMode));
         JsonArray activeSpl = doc["rlOnBoardActiveSpline"].to<JsonArray>();
         activeSpl.add(obTele.activeSplineDelta[0]);
@@ -3915,6 +3932,7 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
         doc["rlOnBoardShadowOnly"] = settings.isRLOnBoardShadowOnly();
         doc["rlOnBoardShadowLogging"] = settings.isRLOnBoardShadowLogging();
         doc["rlOnBoardTasteLearning"] = settings.isRLOnBoardTasteLearning();
+        doc["rlLiveAssistPumpMode"] = settings.getRLLiveAssistPumpModeKey();
         doc["rlOnBoardControlMode"] =
             liveAssistControlModeStr(rlOnBoardPriorLoaded, settings.isRLOnBoardShadowOnly());
         doc["rlOnBoardActorHistoryPairs"] = rlOnBoardActorHistoryPairs;

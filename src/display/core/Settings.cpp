@@ -498,6 +498,45 @@ void Settings::setRLOnBoardShadowLogging(const bool enabled) { rlOnBoardShadowLo
 
 void Settings::setRLOnBoardTasteLearning(const bool enabled) { rlOnBoardTasteLearning.set(enabled); }
 
+int Settings::getRLLiveAssistPumpMode() const {
+    const int raw = rlLiveAssistPumpMode.get();
+    return (raw == 1 || raw == 2) ? raw : 0;
+}
+
+String Settings::getRLLiveAssistPumpModeKey() const {
+    switch (getRLLiveAssistPumpMode()) {
+    case 1:
+        return "pressure_only";
+    case 2:
+        return "flow_only";
+    default:
+        return "adaptive";
+    }
+}
+
+void Settings::setRLLiveAssistPumpMode(const int mode) {
+    rlLiveAssistPumpMode.set((mode == 1 || mode == 2) ? mode : 0);
+}
+
+bool Settings::setRLLiveAssistPumpModeKey(const String &modeKey) {
+    String key = modeKey;
+    key.trim();
+    key.toLowerCase();
+    if (key == "adaptive") {
+        rlLiveAssistPumpMode.set(0);
+        return true;
+    }
+    if (key == "pressure_only") {
+        rlLiveAssistPumpMode.set(1);
+        return true;
+    }
+    if (key == "flow_only") {
+        rlLiveAssistPumpMode.set(2);
+        return true;
+    }
+    return false;
+}
+
 void Settings::setRLBeanContextId(const String &contextId) {
     // Reset manual Taste Learning whenever switching to a new/different bean so fresh-bag
     // manual grind dial-in shots never inadvertently pollute H_bean.

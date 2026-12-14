@@ -839,6 +839,10 @@ bool MQTTPlugin::publishLiveEvent() {
         doc["style_max_pressure_bar"] = event.started.styleMaxPressureBar;
         doc["style_max_flow_ml_s"] = event.started.styleMaxFlowMlS;
         doc["style_primary_mode"] = event.started.stylePrimaryMode;
+        doc["live_assist_pump_mode"] =
+            (event.started.liveAssistPumpMode == 1u)
+                ? "pressure_only"
+                : ((event.started.liveAssistPumpMode == 2u) ? "flow_only" : "adaptive");
         doc["live_assist_enabled"] = event.started.liveAssistEnabled;
         doc["dial_in_active"] = event.started.dialInActive;
         doc["taste_learning_enabled"] = event.started.tasteLearningEnabled;
@@ -1043,6 +1047,7 @@ void MQTTPlugin::publishOptimizerSettings() {
         doc["profile_label"] = profile.label;
     }
     doc["live_assist_enabled"] = !settings.isRLOnBoardShadowOnly();
+    doc["live_assist_pump_mode"] = settings.getRLLiveAssistPumpModeKey();
     doc["taste_learning_enabled"] = settings.isRLOnBoardTasteLearning();
     doc["local_optimization_enabled"] = localOptimizationEnabled();
     doc["source"] = "gaggimate_mqtt";
