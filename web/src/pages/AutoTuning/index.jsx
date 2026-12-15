@@ -1039,14 +1039,14 @@ export function AutoTuning() {
             <p className='text-sm opacity-80'>
               {dialInOn
                 ? liveAssistOn
-                  ? 'Stage 1 (Full Auto-Tuning): tunes grind and dose (2D) while Live Assist stays steady on live puck physics, then hands off automatically to taste learning when converged or locked.'
-                  : 'Active (Dial-In Only): asks post-shot taste comparisons and tunes grind, dose, and yield (3D) on your static profile.'
+                  ? 'Stage 1 (Full Auto-Tuning): tunes grind and dose (2D) using hydraulic Kalman + follower value surface while Live Assist stays steady on live puck physics, then hands off automatically to taste learning when converged or locked.'
+                  : 'Active (Dial-In Only): asks post-shot taste comparisons and tunes grind and dose (2D) while keeping your profile target yield locked.'
                 : liveAssistOn && activeBean && tasteLearningOn
                   ? settings.rlCPBOLocallyConverged || settings.rlRestoreBestStatus === 'restored'
                     ? 'Stage 2 (Recipe Locked): Dial-In is done; Live Assist is learning your per-bean taste with no grind or dose prompts.'
                     : 'Off (manual grind & dose): Live Assist is learning your per-bean taste from lightweight post-shot comparisons.'
                   : activeBean
-                    ? 'Off: grind, dose, and yield stay manual with no Dial-In prompts.'
+                    ? 'Off: grind and dose stay manual with no Dial-In prompts.'
                     : 'Select a bean below to enable Dial-In or per-bean taste learning.'}
             </p>
             <div className='flex flex-wrap items-center gap-2'>
@@ -1457,14 +1457,7 @@ export function AutoTuning() {
         >
           <div className='space-y-4'>
             <div className='grid grid-cols-2 gap-3 sm:grid-cols-4'>
-              <StatCard
-                label='Dial-In space'
-                value={
-                  liveAssistOn && settings.rlOnBoardPriorLoaded
-                    ? '2D (Grind / Dose)'
-                    : '3D (Grind / Dose / Yield)'
-                }
-              />
+              <StatCard label='Dial-In space' value='2D (Grind / Dose)' />
               {isOnBoardReady ? (
                 <StatCard
                   label='CPBO pairs'
@@ -1487,13 +1480,13 @@ export function AutoTuning() {
               {isOnBoardReady ? (
                 <StatCard
                   label='Persistence / Policy'
-                  value={`${settings.rlOnBoardPersisted ? 'Saved' : 'Empty'} · ${settings.rlOnBoardPriorLoaded ? 'Models Loaded' : '3D Fallback'}`}
+                  value={`${settings.rlOnBoardPersisted ? 'Saved' : 'Empty'} · ${settings.rlOnBoardPriorLoaded ? 'Models Loaded' : '2D BO Fallback'}`}
                   tone={settings.rlOnBoardPersisted ? 'success' : 'neutral'}
                 />
               ) : (
                 <StatCard
                   label='Policy / Lease'
-                  value={`${settings.rlOnBoardPriorLoaded ? 'Models Loaded' : '3D Fallback'} · 750 ms`}
+                  value={`${settings.rlOnBoardPriorLoaded ? 'Models Loaded' : '2D BO Fallback'} · 750 ms`}
                   tone={settings.rlOnBoardPriorLoaded ? 'success' : 'neutral'}
                 />
               )}

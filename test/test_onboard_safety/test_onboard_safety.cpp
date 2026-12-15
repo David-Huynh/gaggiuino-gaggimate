@@ -505,6 +505,9 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
                 pt.a3Phys8d[k] = 0.1f * static_cast<float>(k + p);
             }
         }
+        pt.timestampS = 1794214000 + static_cast<std::int64_t>(p) * 86400;
+        pt.hasObservedLogG0 = (p > 0);
+        pt.observedLogG0 = -0.35 + 0.25 * static_cast<double>(p);
         src.points.push_back(pt);
     }
     src.comparisons.push_back({1u, 0u, 0u, false}); // Stage 1 CPBO Dial-In comparison (excluded from H_bean)
@@ -550,6 +553,11 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
     TEST_ASSERT_TRUE(dst.points[2].hasA3Embedding);
     TEST_ASSERT_FLOAT_WITHIN(1e-5f, src.points[2].a3BaseEmb[31], dst.points[2].a3BaseEmb[31]);
     TEST_ASSERT_FLOAT_WITHIN(1e-5f, src.points[2].a3Phys8d[7], dst.points[2].a3Phys8d[7]);
+    TEST_ASSERT_EQUAL_INT64(1794214000, dst.points[0].timestampS);
+    TEST_ASSERT_FALSE(dst.points[0].hasObservedLogG0);
+    TEST_ASSERT_EQUAL_INT64(1794214000 + 2 * 86400, dst.points[2].timestampS);
+    TEST_ASSERT_TRUE(dst.points[2].hasObservedLogG0);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.15, dst.points[2].observedLogG0);
     TEST_ASSERT_EQUAL_UINT32(2u, static_cast<uint32_t>(dst.comparisons.size()));
     TEST_ASSERT_FALSE(dst.comparisons[0].forActorHistory);
     TEST_ASSERT_TRUE(dst.comparisons[1].forActorHistory);
@@ -602,6 +610,12 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
     badState.points[2].a3Phys8d[3] = std::numeric_limits<float>::infinity();
     TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
     badState = src;
+    badState.points[2].observedLogG0 = std::numeric_limits<double>::quiet_NaN();
+    TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
+    badState = src;
+    badState.points[2].observedLogG0 = -5.0; // outside physical [-3.0, 3.5] bounds
+    TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
+    badState = src;
     badState.comparisons.push_back({0u, 0u, 0u, false}); // self-comparison invalid
     TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
 
@@ -640,32 +654,45 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
         TEST_ASSERT_FALSE(OnBoardStateCodec::decode(badFlagBytes.data(), badFlagBytes.size(), dst));
     }
 
-    // 7. Backward compatibility: valid V5 binary state WITH points (omitting V6 A3 fields) decodes cleanly!
+    // 7. Backward compatibility: valid V5 & V6 binary states WITH points decode cleanly under V7 codec!
     {
-        OnBoardStateCodec::PersistedState v5OnePt = src;
-        v5OnePt.points.resize(1);
-        v5OnePt.points[0].hasA3Embedding = false;
-        v5OnePt.comparisons.clear();
-        v5OnePt.bestPointIndex = 0u;
-        v5OnePt.hasLatestRecommendation = false;
-        std::vector<std::uint8_t> v6Bytes;
-        TEST_ASSERT_TRUE(OnBoardStateCodec::encode(v5OnePt, v6Bytes));
-        // Layout tail for 1 point + 0 comparisons + no rec: [recipeConfirmed(1), hasA3Embedding(1), cmpCount(2), hasRec(1)].
-        // Removing the single `hasA3Embedding` byte at size()-4 yields an exact V5 payload!
-        std::vector<std::uint8_t> v5Bytes = v6Bytes;
-        v5Bytes.erase(v5Bytes.end() - 4);
-        const std::uint16_t v5Ver = 5u;
-        const std::uint32_t v5PayloadLen = static_cast<std::uint32_t>(v5Bytes.size() - OnBoardStateCodec::HEADER_SIZE);
-        const std::uint32_t v5Crc =
-            OnBoardStateCodec::crc32(v5Bytes.data() + OnBoardStateCodec::HEADER_SIZE, v5PayloadLen);
-        std::memcpy(v5Bytes.data() + 4, &v5Ver, sizeof(v5Ver));
-        std::memcpy(v5Bytes.data() + 8, &v5PayloadLen, sizeof(v5PayloadLen));
-        std::memcpy(v5Bytes.data() + 12, &v5Crc, sizeof(v5Crc));
+        OnBoardStateCodec::PersistedState onePt = src;
+        onePt.points.resize(1);
+        onePt.points[0].hasA3Embedding = false;
+        onePt.comparisons.clear();
+        onePt.bestPointIndex = 0u;
+        onePt.hasLatestRecommendation = false;
+        std::vector<std::uint8_t> v7Bytes;
+        TEST_ASSERT_TRUE(OnBoardStateCodec::encode(onePt, v7Bytes));
+        // Tail layout for 1 point + 0 comparisons + no rec:
+        // [recipeConfirmed(1), hasA3Embedding(1), timestampS(8), hasObservedLogG0(1), observedLogG0(8), cmpCount(2), hasRec(1)].
+        // Removing the 17 V7 bytes [end()-20, end()-3) yields exact V6; removing 18 bytes [end()-21, end()-3) yields exact V5.
+        auto makeLegacy = [&](std::size_t removeCount, std::uint16_t legacyVer) {
+            std::vector<std::uint8_t> b = v7Bytes;
+            b.erase(b.end() - static_cast<std::ptrdiff_t>(3u + removeCount), b.end() - 3);
+            const std::uint32_t plen = static_cast<std::uint32_t>(b.size() - OnBoardStateCodec::HEADER_SIZE);
+            const std::uint32_t crc = OnBoardStateCodec::crc32(b.data() + OnBoardStateCodec::HEADER_SIZE, plen);
+            std::memcpy(b.data() + 4, &legacyVer, sizeof(legacyVer));
+            std::memcpy(b.data() + 8, &plen, sizeof(plen));
+            std::memcpy(b.data() + 12, &crc, sizeof(crc));
+            return b;
+        };
+
+        const auto v6Bytes = makeLegacy(17u, 6u);
+        OnBoardStateCodec::PersistedState v6Dst;
+        TEST_ASSERT_TRUE(OnBoardStateCodec::decode(v6Bytes.data(), v6Bytes.size(), v6Dst));
+        TEST_ASSERT_EQUAL_UINT32(1u, static_cast<uint32_t>(v6Dst.points.size()));
+        TEST_ASSERT_EQUAL_STRING("shot_001", v6Dst.points[0].shotId.c_str());
+        TEST_ASSERT_FALSE(v6Dst.points[0].hasObservedLogG0);
+        TEST_ASSERT_EQUAL_INT64(0, v6Dst.points[0].timestampS);
+
+        const auto v5Bytes = makeLegacy(18u, 5u);
         OnBoardStateCodec::PersistedState v5Dst;
         TEST_ASSERT_TRUE(OnBoardStateCodec::decode(v5Bytes.data(), v5Bytes.size(), v5Dst));
         TEST_ASSERT_EQUAL_UINT32(1u, static_cast<uint32_t>(v5Dst.points.size()));
         TEST_ASSERT_EQUAL_STRING("shot_001", v5Dst.points[0].shotId.c_str());
         TEST_ASSERT_FALSE(v5Dst.points[0].hasA3Embedding);
+        TEST_ASSERT_FALSE(v5Dst.points[0].hasObservedLogG0);
         TEST_ASSERT_TRUE(v5Dst.points[0].hasRewardFeatures);
     }
 }
@@ -814,127 +841,35 @@ static void test_grinder_rebase_and_intended_position_staging_zero_trust() {
 // Group E: 2-Mode On-Board Optimization (NeubayRL2D & StaticProfile3D)
 // ---------------------------------------------------------------------------
 
-static void test_onboard_optimization_modes_2d_rl_and_3d_static_fallback(void) {
-    // 1. Mode parsing, legacy recipe_only fallback mapping, and invalid-input rejection.
+static void test_onboard_optimization_modes_2d_only(void) {
+    // 1. 3D CPBO removed: all valid keys & legacy bytes map cleanly to 2D [grind, dose] (yield always locked).
     OnBoardOpt::ControlMode parsed = OnBoardOpt::ControlMode::StaticProfile3D;
     TEST_ASSERT_TRUE(OnBoardOpt::parseControlModeKey("neubay_rl_2d", parsed));
     TEST_ASSERT_EQUAL_UINT8(0u, static_cast<uint8_t>(parsed));
     TEST_ASSERT_TRUE(OnBoardOpt::modeLocksYieldToActor(parsed));
+    TEST_ASSERT_TRUE(OnBoardOpt::parseControlModeKey("stackelberg_2d", parsed));
+    TEST_ASSERT_EQUAL_UINT8(0u, static_cast<uint8_t>(parsed));
     TEST_ASSERT_TRUE(OnBoardOpt::parseControlModeKey("static_profile_3d", parsed));
-    TEST_ASSERT_EQUAL_UINT8(1u, static_cast<uint8_t>(parsed));
-    TEST_ASSERT_FALSE(OnBoardOpt::modeLocksYieldToActor(parsed));
+    TEST_ASSERT_EQUAL_UINT8(0u, static_cast<uint8_t>(parsed));
+    TEST_ASSERT_TRUE(OnBoardOpt::modeLocksYieldToActor(OnBoardOpt::ControlMode::StaticProfile3D));
+    TEST_ASSERT_EQUAL_UINT8(0u, static_cast<uint8_t>(OnBoardOpt::controlModeFromByte(1u)));
+    TEST_ASSERT_EQUAL_STRING("neubay_rl_2d", OnBoardOpt::controlModeKey(OnBoardOpt::ControlMode::StaticProfile3D));
     TEST_ASSERT_TRUE(OnBoardOpt::parseControlModeKey("recipe_only", parsed));
-    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OnBoardOpt::ControlMode::StaticProfile3D),
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OnBoardOpt::ControlMode::NeubayRL2D),
                             static_cast<uint8_t>(parsed));
     TEST_ASSERT_FALSE(OnBoardOpt::parseControlModeKey("spline_only", parsed));
     TEST_ASSERT_FALSE(OnBoardOpt::parseControlModeKey("joint_6d", parsed));
     TEST_ASSERT_FALSE(OnBoardOpt::parseControlModeKey("", parsed));
 
-    // Automatic 2D vs 3D derivation: only Live Assist ON with verified models uses 2D.
+    // Automatic mode derivation ALWAYS resolves to 2D [grind, dose] whether Live Assist is ON or OFF.
     TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OnBoardOpt::ControlMode::NeubayRL2D),
                             static_cast<uint8_t>(OnBoardOpt::deriveEffectiveControlMode(true, false)));
-    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OnBoardOpt::ControlMode::StaticProfile3D),
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OnBoardOpt::ControlMode::NeubayRL2D),
                             static_cast<uint8_t>(OnBoardOpt::deriveEffectiveControlMode(true, true)));
-    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OnBoardOpt::ControlMode::StaticProfile3D),
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OnBoardOpt::ControlMode::NeubayRL2D),
                             static_cast<uint8_t>(OnBoardOpt::deriveEffectiveControlMode(false, false)));
-    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OnBoardOpt::ControlMode::StaticProfile3D),
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(OnBoardOpt::ControlMode::NeubayRL2D),
                             static_cast<uint8_t>(OnBoardOpt::deriveEffectiveControlMode(false, true)));
-
-    // Shared 3x3x3 phi0 robust scaler.
-    std::vector<double> phiGrid;
-    for (double f : {0.0, 0.5, 1.0}) {
-        for (double d : {0.0, 0.5, 1.0}) {
-            for (double o : {0.0, 0.5, 1.0}) {
-                const auto p0 = EspressoRL::computePhi0(f, 16.0 + 4.0 * d, 30.0 + 20.0 * o);
-                phiGrid.insert(phiGrid.end(), p0.begin(), p0.end());
-            }
-        }
-    }
-    EspressoRL::EmbeddedRobustScaler scaler;
-    TEST_ASSERT_TRUE(scaler.fit(phiGrid.data(), phiGrid.size() / EspressoRL::PHYSICS_PROXY_DIM,
-                                EspressoRL::PHYSICS_PROXY_DIM));
-
-    const std::array<std::array<double, 3>, 4> pts = {{
-        {0.50, 0.50, 0.50},
-        {0.58, 0.50, 0.52},
-        {0.40, 0.45, 0.60},
-        {0.62, 0.52, 0.48},
-    }};
-    constexpr std::size_t stride = 3 + EspressoRL::PHYSICS_PROXY_DIM;
-    std::vector<double> trainX(4 * stride, 0.0);
-    for (std::size_t i = 0; i < 4; ++i) {
-        double *row = trainX.data() + i * stride;
-        row[0] = pts[i][0];
-        row[1] = pts[i][1];
-        row[2] = pts[i][2];
-        const auto p0 = EspressoRL::computePhi0(pts[i][0], 16.0 + 4.0 * pts[i][1], 30.0 + 20.0 * pts[i][2]);
-        scaler.transformRow(p0.data(), row + 3);
-    }
-    const std::array<EspressoRL::ComparisonPair, 3> comps = {{
-        {1u, 0u, EspressoRL::PreferenceLabel::NEW_BETTER},
-        {2u, 1u, EspressoRL::PreferenceLabel::ANCHOR_BETTER},
-        {3u, 1u, EspressoRL::PreferenceLabel::NEW_BETTER},
-    }};
-    EspressoRL::PreferenceGPConfig gpCfg;
-    gpCfg.maxOuterIters = 25;
-    EspressoRL::EmbeddedPreferenceGPModel model;
-    TEST_ASSERT_TRUE(EspressoRL::fitEmbeddedPreferenceGP(trainX.data(), 4, 3, EspressoRL::PHYSICS_PROXY_DIM, 0,
-                                                         comps.data(), comps.size(), gpCfg, model));
-    TEST_ASSERT_TRUE(model.valid && std::isfinite(model.elbo));
-
-    std::vector<double> anc(pts[3].begin(), pts[3].end());
-    std::vector<double> lo(3, 0.15), hi(3, 0.85);
-
-    // 2. NeubayRL2D: 8x8 = 64 candidates (+ anchor = 65), every candidate strictly locks yield == anchor[2].
-    {
-        std::vector<std::array<double, 3>> cands;
-        TEST_ASSERT_TRUE(
-            OnBoardOpt::generateTrustRegionCandidates(OnBoardOpt::ControlMode::NeubayRL2D, anc, lo, hi, cands));
-        TEST_ASSERT_EQUAL_UINT32(65u, static_cast<uint32_t>(cands.size()));
-        for (std::size_t i = 0; i < cands.size(); ++i) {
-            TEST_ASSERT_DOUBLE_WITHIN(1e-12, anc[2], cands[i][2]);
-        }
-        std::vector<double> qIn(cands.size() * stride, 0.0);
-        for (std::size_t i = 0; i < cands.size(); ++i) {
-            double *row = qIn.data() + i * stride;
-            row[0] = cands[i][0];
-            row[1] = cands[i][1];
-            row[2] = cands[i][2];
-            const auto p0 = EspressoRL::computePhi0(cands[i][0], 16.0 + 4.0 * cands[i][1], 30.0 + 20.0 * cands[i][2]);
-            scaler.transformRow(p0.data(), row + 3);
-        }
-        std::vector<double> pm, pc;
-        TEST_ASSERT_TRUE(model.predict(qIn.data(), cands.size(), pm, pc));
-        std::vector<std::size_t> candIdx(cands.size() - 1);
-        for (std::size_t i = 1; i < cands.size(); ++i) candIdx[i - 1] = i;
-        EspressoRL::MESConfig mesCfg;
-        mesCfg.posteriorMaxFunctionSamples = 128;
-        mesCfg.gumbelMaximumSamples = 500;
-        EspressoRL::EmbeddedMESResult mes;
-        TEST_ASSERT_TRUE(EspressoRL::evaluateEmbeddedCpboMes(pm.data(), pc.data(), cands.size(), candIdx.data(),
-                                                             candIdx.size(), nullptr, 0, 0, model.gamma,
-                                                             model.sigmaPref, mesCfg, 17u, mes));
-        TEST_ASSERT_TRUE(mes.candidateIndex >= 1u && mes.candidateIndex < cands.size());
-        TEST_ASSERT_DOUBLE_WITHIN(1e-12, anc[2], cands[mes.candidateIndex][2]);
-    }
-
-    // 3. StaticProfile3D fallback: 4x4x4 = 64 candidates (+ anchor = 65), varies all 3 recipe dimensions.
-    {
-        std::vector<std::array<double, 3>> cands;
-        TEST_ASSERT_TRUE(
-            OnBoardOpt::generateTrustRegionCandidates(OnBoardOpt::ControlMode::StaticProfile3D, anc, lo, hi, cands));
-        TEST_ASSERT_EQUAL_UINT32(65u, static_cast<uint32_t>(cands.size()));
-        bool yieldVaried = false;
-        for (std::size_t i = 1; i < cands.size(); ++i) {
-            for (std::size_t d = 0; d < 3; ++d) {
-                TEST_ASSERT_TRUE(cands[i][d] >= lo[d] - 1e-9 && cands[i][d] <= hi[d] + 1e-9);
-            }
-            if (std::fabs(cands[i][2] - anc[2]) > 1e-3) {
-                yieldVaried = true;
-            }
-        }
-        TEST_ASSERT_TRUE(yieldVaried);
-    }
 }
 
 static void test_canonical_machine_id_and_recommendation_context_matching(void) {
@@ -1041,7 +976,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_onboard_state_codec_roundtrip_and_zero_trust_corruption);
     RUN_TEST(test_event_set_overwrites_in_place_without_shadowing);
     RUN_TEST(test_grinder_rebase_and_intended_position_staging_zero_trust);
-    RUN_TEST(test_onboard_optimization_modes_2d_rl_and_3d_static_fallback);
+    RUN_TEST(test_onboard_optimization_modes_2d_only);
     RUN_TEST(test_canonical_machine_id_and_recommendation_context_matching);
     RUN_TEST(test_pumped_water_tracker_protects_descale_from_stale_pre_tare_samples);
     return UNITY_END();

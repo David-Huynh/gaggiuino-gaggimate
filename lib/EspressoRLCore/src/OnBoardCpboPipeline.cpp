@@ -30,6 +30,50 @@ double relGrindToNormFineness(double relativeGrindSteps, double grindRadiusSteps
     return higherIsCoarser ? (1.0 - physNorm) : physNorm;
 }
 
+bool extractPointLogG0(const CpboObservedPoint &pt, double &outLogG0) {
+    if (pt.hasObservedLogG0 && std::isfinite(pt.observedLogG0) && pt.observedLogG0 >= PUCK_LOG_G0_MIN - 0.5 &&
+        pt.observedLogG0 <= PUCK_LOG_G0_MAX + 0.5) {
+        outLogG0 = std::clamp(pt.observedLogG0, PUCK_LOG_G0_MIN, PUCK_LOG_G0_MAX);
+        return true;
+    }
+    if (pt.hasObservedConductance && std::isfinite(pt.observedConductance) && pt.observedConductance > 0.02 &&
+        pt.observedConductance <= 14.0) {
+        outLogG0 = std::clamp(std::log(pt.observedConductance), PUCK_LOG_G0_MIN, PUCK_LOG_G0_MAX);
+        return true;
+    }
+    outLogG0 = PUCK_LOG_G0_DEFAULT;
+    return false;
+}
+
+GrinderHydraulicsPrior buildGrinderPrior(const HydraulicPriorConfig &hp) {
+    GrinderHydraulicsPrior prior{};
+    if (std::isfinite(hp.minGrinderSlope) && hp.minGrinderSlope > 0.0) {
+        prior.betaGMin = hp.minGrinderSlope;
+    }
+    if (std::isfinite(hp.maxGrinderSlope) && hp.maxGrinderSlope > prior.betaGMin) {
+        prior.betaGMax = hp.maxGrinderSlope;
+    }
+    if (std::isfinite(hp.defaultGrinderSlope) && hp.defaultGrinderSlope > 0.0) {
+        prior.betaGMean = std::clamp(hp.defaultGrinderSlope, prior.betaGMin, prior.betaGMax);
+    }
+    if (std::isfinite(hp.priorSlopeStd) && hp.priorSlopeStd > 1e-4) {
+        prior.betaGStd = hp.priorSlopeStd;
+    }
+    if (std::isfinite(hp.doseConductanceSlope) && hp.doseConductanceSlope > 0.0) {
+        prior.betaDMean = std::clamp(hp.doseConductanceSlope, prior.betaDMin, prior.betaDMax);
+    }
+    return prior;
+}
+
+KalmanHydraulicsConfig buildKalmanConfig(const HydraulicPriorConfig &hp) {
+    KalmanHydraulicsConfig cfg{};
+    if (std::isfinite(hp.observationNoiseStd) && hp.observationNoiseStd > 0.02 && hp.observationNoiseStd <= 1.0) {
+        cfg.obsNoiseStd = hp.observationNoiseStd;
+    }
+    cfg.referenceDoseG = 18.0;
+    return cfg;
+}
+
 } // namespace
 
 CpboRecipeDomain CpboRecipeDomain::forBasket(double basketSizeG, double doseMarginG, double grindRadius) {
@@ -104,189 +148,143 @@ bool buildCpboObservedPoint(OnBoardOpt::ControlMode, const CpboRecipeDomain &dom
     outPoint.targetYieldG = targetYieldG;
     outPoint.beverageOutG = beverageOutG;
     outPoint.normX = {fineness, doseNorm, yieldNorm};
-    outPoint.phi0 = computePhi0(fineness, doseG, targetYieldG);
     return true;
 }
 
 bool runOnBoardCpboStep(const CpboStepInput &in, CpboStepResult &out, YieldCallback onYield, void *yieldCtx) {
     out = CpboStepResult{};
-    if (!isValidDomain(in.domain) || in.points == nullptr || in.pointCount < 2u || in.comparisons == nullptr ||
-        in.comparisonCount == 0u || in.anchorIndex >= in.pointCount) {
+    if (!isValidDomain(in.domain) || in.points == nullptr || in.pointCount < 2u ||
+        in.pointCount > STACKELBERG_MAX_POINTS || in.comparisons == nullptr || in.comparisonCount == 0u ||
+        in.anchorIndex >= in.pointCount) {
         return false;
     }
 
     constexpr std::size_t rawDim = 3u;
-    constexpr std::size_t physDim = PHYSICS_PROXY_DIM;
-    constexpr std::size_t stride = rawDim + physDim;
-
     std::set<long long> distinctGrinds;
-    for (std::size_t i = 0; i < in.pointCount; ++i) {
-        for (std::size_t d = 0; d < rawDim; ++d) {
-            if (!std::isfinite(in.points[i].normX[d])) {
+    std::vector<StackelbergShotPoint> stackPoints;
+    stackPoints.reserve(in.pointCount);
+    bool anyObsLogG0 = false;
+
+    for (std::size_t i = 0u; i < in.pointCount; ++i) {
+        const auto &pt = in.points[i];
+        if (!std::isfinite(pt.grindSteps) || !std::isfinite(pt.doseG) || pt.doseG <= 0.0 ||
+            !std::isfinite(pt.targetYieldG) || pt.targetYieldG <= 0.0) {
+            return false;
+        }
+        for (std::size_t d = 0u; d < rawDim; ++d) {
+            if (!std::isfinite(pt.normX[d])) {
                 return false;
             }
         }
-        distinctGrinds.insert(static_cast<long long>(std::llround(in.points[i].grindSteps * 1000.0)));
+        distinctGrinds.insert(static_cast<long long>(std::llround(pt.grindSteps * 1000.0)));
+
+        StackelbergShotPoint sp;
+        sp.grindStep = pt.grindSteps;
+        sp.doseG = pt.doseG;
+        sp.targetYieldG = pt.targetYieldG;
+        sp.timestampS = std::isfinite(pt.timestampS) ? pt.timestampS : 0.0;
+        sp.hasObservedLogG0 = extractPointLogG0(pt, sp.observedLogG0);
+        if (sp.hasObservedLogG0) {
+            anyObsLogG0 = true;
+        }
+        stackPoints.push_back(sp);
     }
-    for (std::size_t i = 0; i < in.comparisonCount; ++i) {
+
+    for (std::size_t i = 0u; i < in.comparisonCount; ++i) {
         if (in.comparisons[i].newIdx >= in.pointCount || in.comparisons[i].anchorIdx >= in.pointCount ||
             in.comparisons[i].newIdx == in.comparisons[i].anchorIdx) {
             return false;
         }
     }
 
-    // 1. Fit robust physics scaler over evaluated points + deterministic 3x3x3 domain scaffold.
-    std::vector<double> physGrid;
-    physGrid.reserve((in.pointCount + 27u) * physDim);
-    for (std::size_t i = 0; i < in.pointCount; ++i) {
-        physGrid.insert(physGrid.end(), in.points[i].phi0.begin(), in.points[i].phi0.end());
-    }
-    for (double f : {0.0, 0.5, 1.0}) {
-        for (double d : {0.0, 0.5, 1.0}) {
-            for (double o : {0.0, 0.5, 1.0}) {
-                const double dose = in.domain.doseMinG + d * (in.domain.doseMaxG - in.domain.doseMinG);
-                const double yield =
-                    in.domain.targetOutputMinG + o * (in.domain.targetOutputMaxG - in.domain.targetOutputMinG);
-                const auto p0 = computePhi0(f, dose, yield);
-                physGrid.insert(physGrid.end(), p0.begin(), p0.end());
-            }
-        }
-    }
-
-    EmbeddedRobustScaler scaler;
-    if (!scaler.fit(physGrid.data(), physGrid.size() / physDim, physDim)) {
-        return false;
-    }
-
-    std::vector<double> trainInputs(in.pointCount * stride, 0.0);
-    for (std::size_t i = 0; i < in.pointCount; ++i) {
-        double *row = trainInputs.data() + i * stride;
-        for (std::size_t d = 0; d < rawDim; ++d) {
-            row[d] = in.points[i].normX[d];
-        }
-        scaler.transformRow(in.points[i].phi0.data(), row + rawDim);
-    }
-
-    // 2. Fit 20-pt Gauss-Hermite VI Preference GP.
-    const bool fitOk = fitEmbeddedPreferenceGP(trainInputs.data(), in.pointCount, rawDim, physDim, 0u, in.comparisons,
-                                               in.comparisonCount, in.gpConfig, out.model, onYield, yieldCtx, nullptr);
-    if (!fitOk || out.model.cancelled) {
-        out.cancelled = out.model.cancelled;
-        return false;
-    }
-
-    // 3. Compute lengthscale-shaped trust-region bounds + safe per-shot physical step caps.
-    std::vector<double> lo(rawDim, 0.0), hi(rawDim, 1.0);
-    if (!in.trustRegion.locallyConverged && in.trustRegion.center.size() == rawDim) {
-        computeLevel1TrustRegionBounds(in.trustRegion, out.model.hyperparams.rawLengthscales(), in.trustRegionConfig, lo,
-                                       hi);
-    }
-    std::vector<double> anchorNorm(in.points[in.anchorIndex].normX.begin(), in.points[in.anchorIndex].normX.end());
+    // 1. Intersect Level-1 trust-region bounds with safe per-shot physical step caps (strictly 2D [grind, dose]).
+    const auto &anchorPt = in.points[in.anchorIndex];
     const double grindSpan = 2.0 * in.domain.grindRadiusSteps;
     const double doseSpan = in.domain.doseMaxG - in.domain.doseMinG;
+
+    std::vector<double> lo(rawDim, 0.0), hi(rawDim, 1.0);
+    if (!in.trustRegion.locallyConverged && in.trustRegion.center.size() == rawDim) {
+        const std::vector<double> unitLs{1.0, 1.0, 1.0};
+        computeLevel1TrustRegionBounds(in.trustRegion, unitLs, in.trustRegionConfig, lo, hi);
+    }
+    std::vector<double> anchorNorm{
+        relGrindToNormFineness(anchorPt.grindSteps, in.domain.grindRadiusSteps, in.higherIsCoarser),
+        std::clamp((anchorPt.doseG - in.domain.doseMinG) / doseSpan, 0.0, 1.0),
+        std::clamp(anchorPt.normX[2], 0.0, 1.0),
+    };
     applyPerShotStepCap(lo, hi, anchorNorm, grindSpan, doseSpan, in.stepCapConfig, distinctGrinds.size() >= 2u);
 
-    if (OnBoardOpt::modeLocksYieldToActor(in.mode)) {
-        const double lockedY = std::clamp(anchorNorm[2], 0.0, 1.0);
-        lo[2] = lockedY;
-        hi[2] = lockedY;
+    const double gA = normFinenessToRelGrind(lo[0], in.domain.grindRadiusSteps, in.higherIsCoarser);
+    const double gB = normFinenessToRelGrind(hi[0], in.domain.grindRadiusSteps, in.higherIsCoarser);
+    double trGLo = std::max(-in.domain.grindRadiusSteps, std::min(gA, gB));
+    double trGHi = std::min(in.domain.grindRadiusSteps, std::max(gA, gB));
+    if (trGHi - trGLo < 1e-6) {
+        trGLo = -in.domain.grindRadiusSteps;
+        trGHi = in.domain.grindRadiusSteps;
+    }
+    double trDLo = std::max(in.domain.doseMinG, in.domain.doseMinG + lo[1] * doseSpan);
+    double trDHi = std::min(in.domain.doseMaxG, in.domain.doseMinG + hi[1] * doseSpan);
+    if (trDHi - trDLo < 1e-6) {
+        trDLo = in.domain.doseMinG;
+        trDHi = in.domain.doseMaxG;
     }
 
-    // 4. Generate deterministic 64-candidate discretization (+ anchor at index 0).
-    std::vector<std::array<double, 3>> cands;
-    if (!OnBoardOpt::generateTrustRegionCandidates(in.mode, anchorNorm, lo, hi, cands) || cands.size() < 2u) {
+    const double maxBlindStep = in.stepCapConfig.enabled
+                                    ? std::clamp(in.stepCapConfig.maxGrindStepPerShot, 0.5, grindSpan)
+                                    : grindSpan;
+    const double maxCalStep =
+        in.stepCapConfig.enabled
+            ? std::clamp(maxBlindStep * std::max(1.0, in.stepCapConfig.calibratedStepExpansionMult), maxBlindStep,
+                         grindSpan)
+            : grindSpan;
+    const double maxDoseStep = in.stepCapConfig.enabled
+                                   ? std::clamp(in.stepCapConfig.maxDoseStepPerShotG, 0.1, doseSpan)
+                                   : doseSpan;
+
+    StackelbergStepConfig cfg;
+    cfg.grindMin = trGLo;
+    cfg.grindMax = trGHi;
+    cfg.grindResolution = in.domain.grindResolutionSteps;
+    cfg.doseMinG = trDLo;
+    cfg.doseMaxG = trDHi;
+    cfg.doseResolutionG = in.domain.doseResolutionG;
+    cfg.higherIsCoarser = in.higherIsCoarser;
+    cfg.maxGrindStepUncalibrated = maxBlindStep;
+    cfg.maxGrindStepCalibrated = maxCalStep;
+    cfg.maxDoseStepG = maxDoseStep;
+    cfg.gpNoiseSigma = std::max(0.08, in.gpNoiseSigma);
+    cfg.gpJndGamma = std::clamp(in.gpJndGamma, 0.02, 0.25);
+
+    const BrewStylePrior *effStyle = (in.hydraulicPriorConfig.enabled) ? in.stylePrior : nullptr;
+    const GrinderHydraulicsPrior gPrior = buildGrinderPrior(in.hydraulicPriorConfig);
+    const KalmanHydraulicsConfig kCfg = buildKalmanConfig(in.hydraulicPriorConfig);
+
+    StackelbergStepResult res;
+    if (!runStackelberg2dBoStep(stackPoints.data(), stackPoints.size(), in.comparisons, in.comparisonCount,
+                                in.anchorIndex, cfg, effStyle, in.followerValue, gPrior, kCfg, in.hasQueryTimestamp,
+                                in.queryTimestampS, res, onYield, yieldCtx) ||
+        res.cancelled || !res.valid) {
+        out.cancelled = res.cancelled;
         return false;
     }
 
-    std::vector<double> queryInputs(cands.size() * stride, 0.0);
-    for (std::size_t i = 0; i < cands.size(); ++i) {
-        double *row = queryInputs.data() + i * stride;
-        for (std::size_t d = 0; d < rawDim; ++d) {
-            row[d] = cands[i][d];
-        }
-        const double dose = quantizeStep(in.domain.doseMinG + cands[i][1] * doseSpan, in.domain.doseMinG,
-                                         in.domain.doseMaxG, in.domain.doseResolutionG);
-        const double yield = quantizeStep(
-            in.domain.targetOutputMinG + cands[i][2] * (in.domain.targetOutputMaxG - in.domain.targetOutputMinG),
-            in.domain.targetOutputMinG, in.domain.targetOutputMaxG, in.domain.yieldResolutionG);
-        const auto p0 = computePhi0(cands[i][0], dose, yield);
-        scaler.transformRow(p0.data(), row + rawDim);
-    }
-
-    // 5. Exact GP posterior prediction + optional decaying PiBO monotonic hydraulic prior weights.
-    std::vector<double> postMean, postCov;
-    if (!out.model.predict(queryInputs.data(), cands.size(), postMean, postCov, nullptr)) {
-        return false;
-    }
-
-    std::vector<std::size_t> candIndices;
-    candIndices.reserve(cands.size() - 1u);
-    for (std::size_t i = 1; i < cands.size(); ++i) {
-        candIndices.push_back(i);
-    }
-
-    std::vector<double> priorLogWeights;
-    bool useHydraulicPrior = false;
-    if (in.stylePrior != nullptr && in.hydraulicPriorConfig.enabled && in.hydraulicPriorConfig.priorWeight > 0.0) {
-        const auto target = deriveProfileHydraulicTarget(*in.stylePrior, in.points[in.anchorIndex].doseG);
-        if (target.isInformative) {
-            std::vector<ConductanceObservation> obsList;
-            obsList.reserve(in.pointCount);
-            for (std::size_t i = 0; i < in.pointCount; ++i) {
-                if (in.points[i].hasObservedConductance && in.points[i].observedConductance > 0.02 &&
-                    in.points[i].observedConductance <= 10.0) {
-                    const double coarserSteps = (1.0 - in.points[i].normX[0]) * grindSpan;
-                    obsList.push_back(ConductanceObservation{coarserSteps, in.points[i].doseG,
-                                                             in.points[i].observedConductance});
-                }
-            }
-            MonotonicConductanceModel condModel;
-            if (!obsList.empty() &&
-                MonotonicConductanceModel::fit(obsList.data(), obsList.size(), in.hydraulicPriorConfig, condModel)) {
-                priorLogWeights.resize(candIndices.size(), 0.0);
-                for (std::size_t k = 0; k < candIndices.size(); ++k) {
-                    const auto &c = cands[candIndices[k]];
-                    const double candCoarser = (1.0 - c[0]) * grindSpan;
-                    const double candDose = in.domain.doseMinG + c[1] * doseSpan;
-                    priorLogWeights[k] = condModel.priorLogWeight(candCoarser, candDose, target, in.comparisonCount,
-                                                                  in.hydraulicPriorConfig);
-                }
-                useHydraulicPrior = true;
-            }
-        }
-    }
-
-    EmbeddedMESResult mes;
-    if (!evaluateEmbeddedCpboMes(postMean.data(), postCov.data(), cands.size(), candIndices.data(), candIndices.size(),
-                                 nullptr, 0u, 0u, out.model.gamma, out.model.sigmaPref, in.mesConfig, in.mesSeed, mes,
-                                 onYield, yieldCtx, useHydraulicPrior ? priorLogWeights.data() : nullptr) ||
-        mes.cancelled || mes.candidateIndex >= cands.size()) {
-        out.cancelled = mes.cancelled;
-        return false;
-    }
-
-    // 6. Quantize & validate winning physical recipe.
-    const auto &chosen = cands[mes.candidateIndex];
-    const auto &anchorPt = in.points[in.anchorIndex];
-
-    out.nextGrindRel =
-        quantizeStep(normFinenessToRelGrind(chosen[0], in.domain.grindRadiusSteps, in.higherIsCoarser),
-                     -in.domain.grindRadiusSteps, in.domain.grindRadiusSteps, in.domain.grindResolutionSteps);
-    out.nextDoseG = quantizeStep(in.domain.doseMinG + chosen[1] * doseSpan, in.domain.doseMinG, in.domain.doseMaxG,
-                                 in.domain.doseResolutionG);
-    if (OnBoardOpt::modeLocksYieldToActor(in.mode)) {
-        out.nextYieldG = anchorPt.targetYieldG;
-    } else {
-        out.nextYieldG = quantizeStep(
-            in.domain.targetOutputMinG + chosen[2] * (in.domain.targetOutputMaxG - in.domain.targetOutputMinG),
-            in.domain.targetOutputMinG, in.domain.targetOutputMaxG, in.domain.yieldResolutionG);
-    }
-
-    out.nextGrindDeltaFromAnchor = out.nextGrindRel - anchorPt.grindSteps;
-    out.usedHydraulicPrior = useHydraulicPrior;
-    out.confidence = std::clamp(mes.outcomeProbabilities[0], 0.0, 1.0);
-    out.acquisitionValue = mes.acquisitionValue;
     out.valid = true;
+    out.cancelled = false;
+    out.usedFollowerValue = res.usedFollowerValue;
+    out.usedHydraulicPrior =
+        res.usedFollowerValue || (effStyle != nullptr && anyObsLogG0 &&
+                                  deriveProfileHydraulicTarget(*effStyle, anchorPt.doseG).isInformative);
+    out.prepOutlierCount = res.prepOutlierCount;
+    out.kalmanTheta0 = res.kalmanTheta0;
+    out.kalmanBetaG = res.kalmanBetaG;
+    out.nextGrindRel = quantizeStep(res.nextGrindStep, -in.domain.grindRadiusSteps, in.domain.grindRadiusSteps,
+                                    in.domain.grindResolutionSteps);
+    out.nextDoseG = quantizeStep(res.nextDoseG, in.domain.doseMinG, in.domain.doseMaxG, in.domain.doseResolutionG);
+    // 2D [grind, dose] strictly locks yield to anchor!
+    out.nextYieldG = anchorPt.targetYieldG;
+    out.nextGrindDeltaFromAnchor = out.nextGrindRel - anchorPt.grindSteps;
+    out.confidence = std::clamp(res.outcomeProbabilities[0], 0.0, 1.0);
+    out.acquisitionValue = res.acquisitionValue;
     return true;
 }
 
@@ -302,11 +300,8 @@ bool proposeInitialCpboExploration(const InitialCpboExplorationInput &in, Initia
                                           in.domain.grindRadiusSteps, in.domain.grindResolutionSteps);
     const double baseDose =
         quantizeStep(in.baselinePoint.doseG, in.domain.doseMinG, in.domain.doseMaxG, in.domain.doseResolutionG);
-    const double baseYield =
-        OnBoardOpt::modeLocksYieldToActor(in.mode)
-            ? in.baselinePoint.targetYieldG
-            : quantizeStep(in.baselinePoint.targetYieldG, in.domain.targetOutputMinG, in.domain.targetOutputMaxG,
-                           in.domain.yieldResolutionG);
+    // 2D [grind, dose] strictly locks target yield to baseline!
+    const double baseYield = in.baselinePoint.targetYieldG;
 
     const double maxBlindStep = in.stepCapConfig.enabled
                                     ? std::clamp(in.stepCapConfig.maxGrindStepPerShot, 0.5, in.domain.grindRadiusSteps)
@@ -318,86 +313,91 @@ bool proposeInitialCpboExploration(const InitialCpboExplorationInput &in, Initia
         return false;
     }
 
-    // If an informative BrewStylePrior AND Shot 1's Darcy conductance are available, use MonotonicConductanceModel
-    // to step safely toward the target grind island within +/- maxBlindStep on Shot 1 -> Shot 2!
-    if (in.stylePrior != nullptr && in.hydraulicPriorConfig.enabled && in.hydraulicPriorConfig.priorWeight > 0.0 &&
-        in.baselinePoint.hasObservedConductance && in.baselinePoint.observedConductance > 0.02 &&
-        in.baselinePoint.observedConductance <= 10.0) {
-        const auto target = deriveProfileHydraulicTarget(*in.stylePrior, baseDose);
-        if (target.isInformative) {
-            const double grindSpan = 2.0 * in.domain.grindRadiusSteps;
-            const double baseCoarser = (1.0 - in.baselinePoint.normX[0]) * grindSpan;
-            const ConductanceObservation obs{baseCoarser, baseDose, in.baselinePoint.observedConductance};
-            MonotonicConductanceModel model;
-            if (MonotonicConductanceModel::fit(&obs, 1u, in.hydraulicPriorConfig, model)) {
-                // Desired coarser step delta = (log G_target - log G_1) / slope_a, safely capped to +/- maxBlindStep!
-                const double logErr = target.logConductanceTarget - std::log(in.baselinePoint.observedConductance);
-                const double rawCoarserDelta = logErr / std::max(model.slopeA, 0.015);
-                const double cappedCoarserDelta = std::clamp(rawCoarserDelta, -maxBlindStep, maxBlindStep);
-                const double coarserSign = in.higherIsCoarser ? 1.0 : -1.0;
-                double candGrind = quantizeStep(baseGrind + coarserSign * cappedCoarserDelta,
-                                                -in.domain.grindRadiusSteps, in.domain.grindRadiusSteps,
-                                                in.domain.grindResolutionSteps);
-                // If already close to target conductance (zero quantized delta), take a gentle 1-step probe.
-                if (std::fabs(candGrind - baseGrind) < 1e-6) {
-                    const double dir = (logErr >= 0.0) ? coarserSign : -coarserSign;
-                    const double gStep = std::min(std::max(1.0, in.domain.grindResolutionSteps), maxBlindStep);
-                    candGrind = quantizeStep(baseGrind + dir * gStep, -in.domain.grindRadiusSteps,
-                                             in.domain.grindRadiusSteps, in.domain.grindResolutionSteps);
-                }
-                if (std::fabs(candGrind - baseGrind) > 1e-6 &&
-                    std::fabs(candGrind - in.baselinePoint.grindSteps) <= maxBlindStep + 1e-6) {
-                    out.valid = true;
-                    out.usedHydraulicPrior = true;
-                    out.nextGrindRel = candGrind;
-                    out.nextDoseG = std::clamp(baseDose, in.domain.doseMinG, in.domain.doseMaxG);
-                    out.nextYieldG = baseYield;
-                    out.nextGrindDeltaFromBaseline = candGrind - in.baselinePoint.grindSteps;
-                    out.confidence = 0.60;
-                    return true;
-                }
+    double obsLogG0 = PUCK_LOG_G0_DEFAULT;
+    const bool hasObsLogG0 = extractPointLogG0(in.baselinePoint, obsLogG0);
+    const bool hasFv = (in.followerValue != nullptr && in.followerValue->isLoaded());
+    const bool hasInformativeDarcy =
+        (in.stylePrior != nullptr && in.hydraulicPriorConfig.enabled && in.hydraulicPriorConfig.priorWeight > 0.0 &&
+         deriveProfileHydraulicTarget(*in.stylePrior, baseDose).isInformative);
+
+    // Candidate A Shot 1->2 jump: use Kalman + Gauss-Hermite V^{pi*} (or Darcy target fallback) whenever
+    // Shot 1 permeability telemetry is present AND either `fv.bin` or an informative style prior is active.
+    if (hasObsLogG0 && (hasFv || hasInformativeDarcy)) {
+        StackelbergShotPoint sp;
+        sp.grindStep = baseGrind;
+        sp.doseG = baseDose;
+        sp.targetYieldG = baseYield;
+        sp.timestampS = std::isfinite(in.baselinePoint.timestampS) ? in.baselinePoint.timestampS : 0.0;
+        sp.hasObservedLogG0 = true;
+        sp.observedLogG0 = obsLogG0;
+
+        StackelbergStepConfig cfg;
+        cfg.grindMin = -in.domain.grindRadiusSteps;
+        cfg.grindMax = in.domain.grindRadiusSteps;
+        cfg.grindResolution = in.domain.grindResolutionSteps;
+        cfg.doseMinG = in.domain.doseMinG;
+        cfg.doseMaxG = in.domain.doseMaxG;
+        cfg.doseResolutionG = in.domain.doseResolutionG;
+        cfg.higherIsCoarser = in.higherIsCoarser;
+        cfg.maxGrindStepUncalibrated = maxBlindStep;
+        cfg.maxGrindStepCalibrated = maxBlindStep;
+        cfg.maxDoseStepG = maxBlindDose;
+
+        StackelbergStepResult res;
+        if (runStackelberg2dBoStep(&sp, 1u, nullptr, 0u, 0u, cfg, in.stylePrior, hasFv ? in.followerValue : nullptr,
+                                   buildGrinderPrior(in.hydraulicPriorConfig), buildKalmanConfig(in.hydraulicPriorConfig),
+                                   in.hasQueryTimestamp, in.queryTimestampS, res) &&
+            res.valid) {
+            const double candGrind = quantizeStep(res.nextGrindStep, -in.domain.grindRadiusSteps,
+                                                  in.domain.grindRadiusSteps, in.domain.grindResolutionSteps);
+            const double candDose =
+                quantizeStep(res.nextDoseG, in.domain.doseMinG, in.domain.doseMaxG, in.domain.doseResolutionG);
+            if ((std::fabs(candGrind - baseGrind) > 1e-6 || std::fabs(candDose - baseDose) > 1e-6) &&
+                std::fabs(candGrind - in.baselinePoint.grindSteps) <= maxBlindStep + 1e-6 &&
+                std::fabs(candDose - in.baselinePoint.doseG) <= maxBlindDose + 1e-6) {
+                out.valid = true;
+                out.usedHydraulicPrior = true;
+                out.usedFollowerValue = res.usedFollowerValue;
+                out.kalmanTheta0 = res.kalmanTheta0;
+                out.kalmanBetaG = res.kalmanBetaG;
+                out.nextGrindRel = candGrind;
+                out.nextDoseG = candDose;
+                out.nextYieldG = baseYield;
+                out.nextGrindDeltaFromBaseline = candGrind - in.baselinePoint.grindSteps;
+                out.confidence = res.usedFollowerValue ? 0.65 : 0.60;
+                return true;
             }
         }
     }
 
-    // Fallback when Open Adaptive or conductance telemetry is unavailable: deterministic gentle +/- 1 step probe.
+    // Fallback when permeability telemetry or prior is unavailable: deterministic gentle +/- 1 step 2D probe.
     const double finerSign = in.higherIsCoarser ? -1.0 : 1.0;
     const double gStep = std::min(std::max(1.0, in.domain.grindResolutionSteps), maxBlindStep);
     const double dStep = std::min(std::max(0.5, in.domain.doseResolutionG), maxBlindDose);
-    const double ySpan = in.domain.targetOutputMaxG - in.domain.targetOutputMinG;
-    const double yStep = std::min(std::max(2.0, in.domain.yieldResolutionG), 0.5 * ySpan);
 
     struct Probe {
         double g;
         double d;
-        double y;
     };
-    std::vector<Probe> probes = {
-        {baseGrind + finerSign * gStep, baseDose, baseYield},
-        {baseGrind - finerSign * gStep, baseDose, baseYield},
-        {baseGrind, baseDose + dStep, baseYield},
-        {baseGrind, baseDose - dStep, baseYield},
+    const Probe probes[4] = {
+        {baseGrind + finerSign * gStep, baseDose},
+        {baseGrind - finerSign * gStep, baseDose},
+        {baseGrind, baseDose + dStep},
+        {baseGrind, baseDose - dStep},
     };
-    if (!OnBoardOpt::modeLocksYieldToActor(in.mode)) {
-        probes.push_back({baseGrind, baseDose, baseYield + yStep});
-        probes.push_back({baseGrind, baseDose, baseYield - yStep});
-    }
 
     for (const auto &p : probes) {
         const double g = quantizeStep(p.g, -in.domain.grindRadiusSteps, in.domain.grindRadiusSteps,
                                       in.domain.grindResolutionSteps);
         const double d = quantizeStep(p.d, in.domain.doseMinG, in.domain.doseMaxG, in.domain.doseResolutionG);
-        const double y = OnBoardOpt::modeLocksYieldToActor(in.mode)
-                             ? baseYield
-                             : quantizeStep(p.y, in.domain.targetOutputMinG, in.domain.targetOutputMaxG,
-                                            in.domain.yieldResolutionG);
-        if ((std::fabs(g - baseGrind) > 1e-6 || std::fabs(d - baseDose) > 1e-6 || std::fabs(y - baseYield) > 1e-6) &&
+        if ((std::fabs(g - baseGrind) > 1e-6 || std::fabs(d - baseDose) > 1e-6) &&
             std::fabs(g - in.baselinePoint.grindSteps) <= maxBlindStep + 1e-6) {
             out.valid = true;
             out.usedHydraulicPrior = false;
+            out.usedFollowerValue = false;
             out.nextGrindRel = g;
             out.nextDoseG = d;
-            out.nextYieldG = y;
+            out.nextYieldG = baseYield;
             out.nextGrindDeltaFromBaseline = g - in.baselinePoint.grindSteps;
             out.confidence = 0.50;
             return true;

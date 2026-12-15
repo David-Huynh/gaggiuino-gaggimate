@@ -2,14 +2,14 @@
 
 #include <algorithm>
 #include <cmath>
-#include <set>
 
 namespace EspressoRL {
 
 double priorSlopeFromMicrons(double micronsPerStep, double defaultSlope, double minSlope, double maxSlope) {
     const double lo = std::max(1e-4, minSlope);
     const double hi = std::max(lo, maxSlope);
-    const double fallback = std::clamp(std::isfinite(defaultSlope) ? defaultSlope : DEFAULT_MONOTONIC_GRINDER_SLOPE, lo, hi);
+    const double fallback =
+        std::clamp(std::isfinite(defaultSlope) ? defaultSlope : DEFAULT_MONOTONIC_GRINDER_SLOPE, lo, hi);
     if (!std::isfinite(micronsPerStep) || micronsPerStep <= 0.0) {
         return fallback;
     }
@@ -123,147 +123,6 @@ ProfileHydraulicTarget deriveProfileHydraulicTarget(const BrewStylePrior &styleP
     out.isInformative = true;
     out.reason = "classic_high_pressure";
     return out;
-}
-
-bool MonotonicConductanceModel::fit(const ConductanceObservation *observations, std::size_t count,
-                                    const HydraulicPriorConfig &cfg, MonotonicConductanceModel &outModel) {
-    outModel = MonotonicConductanceModel{};
-    if (observations == nullptr || count == 0u) {
-        return false;
-    }
-    const double minSlope = std::max(1e-4, cfg.minGrinderSlope);
-    const double maxSlope = std::max(minSlope, cfg.maxGrinderSlope);
-    const double a0 = std::clamp(cfg.defaultGrinderSlope, minSlope, maxSlope);
-    const double sigA0 = std::max({1e-4, cfg.priorSlopeStd, 0.50 * a0});
-    const double sigY = std::max(1e-3, cfg.observationNoiseStd);
-    const double betaD = std::max(0.0, cfg.doseConductanceSlope);
-    const double noiseVar = sigY * sigY;
-
-    std::vector<double> sVec, dVec, yRaw;
-    sVec.reserve(count);
-    dVec.reserve(count);
-    yRaw.reserve(count);
-    std::set<long long> distinctGrinds;
-
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto &o = observations[i];
-        if (!std::isfinite(o.coarserSteps) || !std::isfinite(o.doseG) || !std::isfinite(o.conductance) ||
-            o.doseG <= 0.0 || o.conductance <= 0.0) {
-            continue;
-        }
-        sVec.push_back(o.coarserSteps);
-        dVec.push_back(o.doseG);
-        yRaw.push_back(std::log(o.conductance));
-        distinctGrinds.insert(static_cast<long long>(std::llround(o.coarserSteps * 1000.0)));
-    }
-    const std::size_t n = sVec.size();
-    if (n == 0u) {
-        return false;
-    }
-
-    double sRef = 0.0, dRef = 0.0;
-    for (std::size_t i = 0; i < n; ++i) {
-        sRef += sVec[i];
-        dRef += dVec[i];
-    }
-    sRef /= static_cast<double>(n);
-    dRef /= static_cast<double>(n);
-
-    std::vector<double> sC(n), yAdj(n);
-    double yBar = 0.0;
-    for (std::size_t i = 0; i < n; ++i) {
-        sC[i] = sVec[i] - sRef;
-        yAdj[i] = yRaw[i] + betaD * (dVec[i] - dRef);
-        yBar += yAdj[i];
-    }
-    yBar /= static_cast<double>(n);
-
-    outModel.refCoarserSteps = sRef;
-    outModel.refDoseG = dRef;
-    outModel.doseSlopeBeta = betaD;
-    outModel.obsNoiseVar = noiseVar;
-    outModel.observationCount = n;
-    outModel.distinctGrindCount = distinctGrinds.size();
-
-    if (n == 1u || distinctGrinds.size() < 2u) {
-        outModel.slopeA = a0;
-        outModel.interceptB = yBar;
-        outModel.varA = sigA0 * sigA0;
-        outModel.varB = noiseVar / static_cast<double>(n);
-        outModel.covAB = 0.0;
-        outModel.valid = true;
-        return true;
-    }
-
-    // Closed-form 2x2 conjugate Bayesian linear update over [a, b].
-    double s2 = 0.0, sSum = 0.0, sy = 0.0, ySum = 0.0;
-    for (std::size_t i = 0; i < n; ++i) {
-        s2 += sC[i] * sC[i];
-        sSum += sC[i];
-        sy += sC[i] * yAdj[i];
-        ySum += yAdj[i];
-    }
-    const double p00 = (1.0 / (sigA0 * sigA0)) + s2 / noiseVar;
-    const double p01 = sSum / noiseVar;
-    const double p11 = 0.25 + static_cast<double>(n) / noiseVar;
-    const double det = p00 * p11 - p01 * p01;
-    if (!std::isfinite(det) || det <= 1e-18) {
-        return false;
-    }
-    const double c00 = p11 / det;
-    const double c01 = -p01 / det;
-    const double c11 = p00 / det;
-
-    const double r0 = (a0 / (sigA0 * sigA0)) + sy / noiseVar;
-    const double r1 = (0.25 * yBar) + ySum / noiseVar;
-    const double muA = c00 * r0 + c01 * r1;
-
-    // Enforce strict Darcy monotonicity: coarser grind MUST increase predicted conductance.
-    const double aClamped = std::clamp(muA, minSlope, maxSlope);
-    double bPost = 0.0;
-    for (std::size_t i = 0; i < n; ++i) {
-        bPost += yAdj[i] - aClamped * sC[i];
-    }
-    bPost /= static_cast<double>(n);
-
-    outModel.slopeA = aClamped;
-    outModel.interceptB = bPost;
-    outModel.varA = std::max(1e-6, c00);
-    outModel.varB = std::max(1e-6, c11);
-    outModel.covAB = c01;
-    outModel.valid = true;
-    return true;
-}
-
-void MonotonicConductanceModel::predictLogConductance(double coarserSteps, double doseG, double &outMeanLogG,
-                                                      double &outVarLogG) const {
-    const double s = coarserSteps - refCoarserSteps;
-    const double d = doseG - refDoseG;
-    outMeanLogG = interceptB + slopeA * s - doseSlopeBeta * d;
-    const double v = obsNoiseVar + varB + varA * (s * s) + 2.0 * covAB * s;
-    outVarLogG = std::max(v, 1e-6);
-}
-
-double MonotonicConductanceModel::priorLogWeight(double coarserSteps, double doseG,
-                                                 const ProfileHydraulicTarget &target, std::size_t comparisonCount,
-                                                 const HydraulicPriorConfig &cfg) const {
-    if (!valid || !cfg.enabled || !target.isInformative || cfg.priorWeight <= 0.0) {
-        return 0.0;
-    }
-    const double decay = std::max(1e-3, cfg.comparisonDecayScale);
-    const double ratio = static_cast<double>(comparisonCount) / decay;
-    const double wEff = cfg.priorWeight / (1.0 + ratio * ratio);
-
-    double muLg = 0.0, varLg = 0.0;
-    predictLogConductance(coarserSteps, doseG, muLg, varLg);
-    const double sigma = std::max(target.logConductanceSigma, 1e-3);
-    const double z = (muLg - target.logConductanceTarget) / sigma;
-    constexpr double kDelta = 1.5;
-    const double huberErr = (kDelta * kDelta) * (std::sqrt(1.0 + (z / kDelta) * (z / kDelta)) - 1.0);
-    const double varPen = 0.25 * std::log1p(varLg / (sigma * sigma));
-    const double raw = -wEff * (huberErr + varPen);
-    const double cap = std::fabs(cfg.maxAbsLogPrior);
-    return std::max(raw, -cap);
 }
 
 void applyPerShotStepCap(std::vector<double> &lo, std::vector<double> &hi, const std::vector<double> &anchorNorm,

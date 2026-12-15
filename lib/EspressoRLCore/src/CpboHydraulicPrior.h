@@ -51,45 +51,12 @@ struct ProfileHydraulicTarget {
     const char *reason = "uninformative";
 };
 
-struct ConductanceObservation {
-    double coarserSteps = 0.0; // strictly positive in coarser direction
-    double doseG = 18.0;
-    double conductance = 0.5;  // Darcy G = Q / sqrt(max(P, 0.25))
-};
-
 /// Compute canonical Darcy puck conductance `G = Q / sqrt(max(P, 0.25))`; returns <= 0 if invalid.
 double computeShotConductance(double meanBeverageFlowGS, double meanPressureBar);
 
-/// Derive canonical Darcy conductance target `G_target` from an equipped `BrewStylePrior`.
+/// Derive canonical Darcy conductance target `G_target` from an equipped `BrewStylePrior` (used as fallback when `fv.bin` is absent).
 /// Returns `isInformative = false` for Open Adaptive and ambiguous moderate-flow profiles.
 ProfileHydraulicTarget deriveProfileHydraulicTarget(const BrewStylePrior &stylePrior, double doseG = 18.0);
-
-/// Closed-form conjugate Bayesian linear model `log(G) = b + a * (s - s_ref) - beta_d * (d - d_ref)`
-/// strictly enforcing `a >= minGrinderSlope > 0` from Shot 1 (`n = 1`).
-struct MonotonicConductanceModel {
-    bool valid = false;
-    double slopeA = DEFAULT_MONOTONIC_GRINDER_SLOPE;
-    double interceptB = -0.5;
-    double refCoarserSteps = 0.0;
-    double refDoseG = 18.0;
-    double doseSlopeBeta = DEFAULT_DOSE_CONDUCTANCE_SLOPE;
-    double varA = DEFAULT_PRIOR_SLOPE_STD * DEFAULT_PRIOR_SLOPE_STD;
-    double varB = DEFAULT_OBS_NOISE_LOG_G * DEFAULT_OBS_NOISE_LOG_G;
-    double covAB = 0.0;
-    double obsNoiseVar = DEFAULT_OBS_NOISE_LOG_G * DEFAULT_OBS_NOISE_LOG_G;
-    std::size_t observationCount = 0;
-    std::size_t distinctGrindCount = 0;
-
-    static bool fit(const ConductanceObservation *observations, std::size_t count, const HydraulicPriorConfig &cfg,
-                    MonotonicConductanceModel &outModel);
-
-    void predictLogConductance(double coarserSteps, double doseG, double &outMeanLogG, double &outVarLogG) const;
-
-    /// Smooth Pseudo-Huber hydraulic log-prior used as PiBO acquisition log-weight.
-    /// Decays quadratically as real user taste comparisons accumulate so local taste always overrides priors.
-    double priorLogWeight(double coarserSteps, double doseG, const ProfileHydraulicTarget &target,
-                          std::size_t comparisonCount, const HydraulicPriorConfig &cfg) const;
-};
 
 /// Intersect normalized trust-region bounds `[lo, hi]` with safe per-shot physical step caps
 /// around `anchorNorm`, preventing blind leaps on wide `+/- 25` step default grind spaces.

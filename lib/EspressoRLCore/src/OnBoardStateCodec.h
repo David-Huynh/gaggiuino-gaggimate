@@ -14,7 +14,7 @@ namespace OnBoardStateCodec {
 
 constexpr std::uint32_t MAGIC = 0x314C5245u; // "ERL1"
 constexpr std::uint16_t MIN_SUPPORTED_FORMAT_VERSION = 5u;
-constexpr std::uint16_t FORMAT_VERSION = 6u; // V6: persists pre-encoded A3E1 trajectory embeddings per shot
+constexpr std::uint16_t FORMAT_VERSION = 7u; // V7: persists shot timestamp + canonical Darcy-Forchheimer log(G_0)
 constexpr std::size_t HEADER_SIZE = 16;
 constexpr std::size_t MAX_ENCODED_BYTES = 64u * 1024u;
 constexpr std::size_t MAX_POINTS = 40;
@@ -42,6 +42,9 @@ struct PersistedPoint {
     bool hasA3Embedding = false;
     std::array<float, A3_EMB_DIM> a3BaseEmb{};
     std::array<float, A3_PHYS_DIM> a3Phys8d{};
+    std::int64_t timestampS = 0;
+    bool hasObservedLogG0 = false;
+    double observedLogG0 = -0.25;
 };
 
 struct PersistedComparison {
@@ -233,6 +236,10 @@ inline bool validateState(const PersistedState &st) {
                 }
             }
         }
+        if (pt.hasObservedLogG0 &&
+            (!std::isfinite(pt.observedLogG0) || pt.observedLogG0 < -3.0 || pt.observedLogG0 > 3.5)) {
+            return false;
+        }
     }
     for (const auto &cmp : st.comparisons) {
         if (cmp.newIndex >= st.points.size() || cmp.anchorIndex >= st.points.size() || cmp.newIndex == cmp.anchorIndex ||
@@ -339,6 +346,9 @@ inline bool encode(const PersistedState &st, std::vector<std::uint8_t> &outBytes
                 detail::appendPod<float>(payload, f);
             }
         }
+        detail::appendPod<std::int64_t>(payload, pt.timestampS);
+        detail::appendPod<std::uint8_t>(payload, pt.hasObservedLogG0 ? 1u : 0u);
+        detail::appendPod<double>(payload, pt.observedLogG0);
     }
 
     detail::appendPod<std::uint16_t>(payload, static_cast<std::uint16_t>(st.comparisons.size()));
@@ -518,6 +528,19 @@ inline bool decode(const std::uint8_t *data, std::size_t size, PersistedState &o
             }
         } else {
             pt.hasA3Embedding = false;
+        }
+        if (version >= 7u) {
+            if (!rd.readPod(pt.timestampS) || !rd.readPod(bFlag) || bFlag > 1u) {
+                return false;
+            }
+            pt.hasObservedLogG0 = (bFlag != 0u);
+            if (!rd.readPod(pt.observedLogG0)) {
+                return false;
+            }
+        } else {
+            pt.timestampS = 0;
+            pt.hasObservedLogG0 = false;
+            pt.observedLogG0 = -0.25;
         }
     }
 

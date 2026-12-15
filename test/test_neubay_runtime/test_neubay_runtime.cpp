@@ -19,10 +19,14 @@
 #include <vector>
 
 // Direct-include EspressoRLCore pure-STL TUs (standard PlatformIO native Unity pattern).
+#include "CpboHydraulicPrior.cpp"
 #include "Ed25519Verify.cpp"
+#include "FollowerValueSurface.cpp"
 #include "NeubayActorRuntime.cpp"
 #include "PreferenceH3Encoder.cpp"
+#include "PuckHydraulicsKalman.cpp"
 #include "SequenceRbRLEncoder.cpp"
+#include "StackelbergOuterOptimizer.cpp"
 
 using namespace EspressoRL;
 
@@ -1504,6 +1508,213 @@ void test_a3_tcn_v2_synthetic_load_encode_and_zero_trust_rejection() {
     TEST_ASSERT_FALSE(bad.loadFromBinary(truncBin.data(), truncBin.size()));
 }
 
+static BrewStylePrior parseStylePriorFromJson(const JsonVal &spObj) {
+    BrewStylePrior sp = BrewStylePrior::openAdaptive();
+    sp.minPressureBar = static_cast<float>(spObj.at("min_pressure_bar").num);
+    sp.maxPressureBar = static_cast<float>(spObj.at("max_pressure_bar").num);
+    sp.minFlowMlS = static_cast<float>(spObj.at("min_flow_ml_s").num);
+    sp.maxFlowMlS = static_cast<float>(spObj.at("max_flow_ml_s").num);
+    sp.defaultBrewRatio = static_cast<float>(spObj.at("default_brew_ratio").num);
+    const int modeInt = static_cast<int>(std::llround(spObj.at("primary_pump_mode").num));
+    sp.primaryPumpMode = (modeInt == 2) ? StylePumpMode::Flow
+                                        : ((modeInt == 1) ? StylePumpMode::Pressure : StylePumpMode::Adaptive);
+    sp.defaultTemperatureC = static_cast<float>(spObj.at("default_temperature_c").num);
+    return sp;
+}
+
+static void test_stackelberg_fvs1_and_candidate_a_golden_parity(void) {
+    // 1. Load production models/rl/fv.bin and verify zero-trust header/CRC32/Ed25519 checks.
+    std::vector<std::uint8_t> fvBytes;
+    TEST_ASSERT_TRUE(loadFirstExistingBytes(
+        {"models/rl/fv.bin", "../models/rl/fv.bin", "../espressorl/src/espresso_rl/models/rl/fv.bin"}, fvBytes));
+
+    FollowerValueSurface fv;
+    TEST_ASSERT_TRUE(fv.loadFromBinary(fvBytes.data(), fvBytes.size()));
+    TEST_ASSERT_TRUE(fv.isLoaded());
+    TEST_ASSERT_EQUAL_UINT32(8u, static_cast<std::uint32_t>(fv.inputDim()));
+    TEST_ASSERT_EQUAL_UINT32(64u, static_cast<std::uint32_t>(fv.hiddenDim()));
+    TEST_ASSERT_EQUAL_UINT32(0u, static_cast<std::uint32_t>(fv.historyDim()));
+
+    // 1-bit payload tamper MUST fail CRC32 cleanly.
+    auto badFv = fvBytes;
+    badFv[fvBytes.size() / 2u] ^= 0x01u;
+    FollowerValueSurface bad;
+    TEST_ASSERT_FALSE(bad.loadFromBinary(badFv.data(), badFv.size()));
+    TEST_ASSERT_FALSE(bad.isLoaded());
+
+    // Truncation MUST fail.
+    TEST_ASSERT_FALSE(bad.loadFromBinary(fvBytes.data(), fvBytes.size() - 4u));
+
+    // Ed25519 signing + verification + tamper/wrong-key/unsigned rejection on FVS1.
+    std::uint8_t seed[ED25519_SEED_BYTES]{};
+    for (std::size_t i = 0; i < ED25519_SEED_BYTES; ++i) {
+        seed[i] = static_cast<std::uint8_t>(0x31u + i);
+    }
+    std::uint8_t pubKey[ED25519_PUBLIC_KEY_BYTES]{};
+    TEST_ASSERT_TRUE(ed25519DerivePublicKey(seed, pubKey));
+
+    // Unsigned binary rejected when requireSignature=true.
+    TEST_ASSERT_FALSE(bad.loadFromBinary(fvBytes.data(), fvBytes.size(), pubKey, true));
+
+    // Sign FVS1 buffer (set BIN_FLAG_SIGNED in flags word and append 64-byte signature).
+    std::vector<std::uint8_t> signedFv = fvBytes;
+    signedFv[8u] |= static_cast<std::uint8_t>(BIN_FLAG_SIGNED & 0xFFu);
+    std::uint8_t sig[ED25519_SIGNATURE_BYTES]{};
+    TEST_ASSERT_TRUE(ed25519Sign(seed, signedFv.data(), signedFv.size(), sig));
+    signedFv.insert(signedFv.end(), sig, sig + ED25519_SIGNATURE_BYTES);
+
+    FollowerValueSurface fvSigned;
+    TEST_ASSERT_TRUE(fvSigned.loadFromBinary(signedFv.data(), signedFv.size(), pubKey, true));
+    TEST_ASSERT_TRUE(fvSigned.isLoaded());
+
+    // Flip 1 bit of signature -> rejected.
+    auto badSigFv = signedFv;
+    badSigFv.back() ^= 0x01u;
+    TEST_ASSERT_FALSE(bad.loadFromBinary(badSigFv.data(), badSigFv.size(), pubKey, true));
+
+    // Wrong pubkey -> rejected.
+    std::uint8_t wrongPub[ED25519_PUBLIC_KEY_BYTES]{};
+    std::memcpy(wrongPub, pubKey, sizeof(wrongPub));
+    wrongPub[0] ^= 0xFFu;
+    TEST_ASSERT_FALSE(bad.loadFromBinary(signedFv.data(), signedFv.size(), wrongPub, true));
+
+    // 2. Load Python golden parity fixture and verify bit-exact parity across FVS1 + Kalman + Candidate A.
+    std::string jsonText;
+    const std::vector<std::string> fixturePaths = {
+        "../espressorl/tests/fixtures/esp32_stackelberg_outer_golden_v1.json",
+        "../../espressorl/tests/fixtures/esp32_stackelberg_outer_golden_v1.json",
+    };
+    bool foundFixture = false;
+    for (const auto &p : fixturePaths) {
+        if (readFileText(p, jsonText)) {
+            foundFixture = true;
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(foundFixture, "Missing esp32_stackelberg_outer_golden_v1.json");
+    JsonVal root;
+    JsonParser parser(jsonText);
+    TEST_ASSERT_TRUE(parser.parse(root));
+    TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(root.at("fv_bin_bytes").num),
+                             static_cast<std::uint32_t>(fvBytes.size()));
+
+    // 2a. Verify FVS1 point + 5-pt Gauss-Hermite predictions across all golden style cases.
+    double maxFvDiff = 0.0;
+    for (const auto &c : root.at("fv_cases").arr) {
+        const BrewStylePrior sp = parseStylePriorFromJson(c.at("style_prior"));
+        const double lg = c.at("log_g0").num;
+        const double stdLg = c.at("std_log_g0").num;
+        const double dose = c.at("dose_g").num;
+
+        FollowerValuePrediction ptPred{};
+        TEST_ASSERT_TRUE(fv.predict(lg, dose, sp, ptPred));
+        const auto &expPt = c.at("point");
+        maxFvDiff = std::max(maxFvDiff, std::fabs(ptPred.expectedReward - expPt.at("expected_reward").num));
+        maxFvDiff = std::max(maxFvDiff, std::fabs(ptPred.rewardStd - expPt.at("reward_std").num));
+        maxFvDiff = std::max(maxFvDiff, std::fabs(ptPred.timeoutProb - expPt.at("timeout_prob").num));
+        maxFvDiff = std::max(maxFvDiff, std::fabs(ptPred.expectedDurationS - expPt.at("expected_duration_s").num));
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, expPt.at("expected_reward").num, ptPred.expectedReward);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, expPt.at("reward_std").num, ptPred.rewardStd);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, expPt.at("timeout_prob").num, ptPred.timeoutProb);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-3, expPt.at("expected_duration_s").num, ptPred.expectedDurationS);
+
+        FollowerValuePrediction ghPred{};
+        TEST_ASSERT_TRUE(fv.expectedValueUnderGaussianLogG0(lg, stdLg, dose, sp, ghPred));
+        const auto &expGh = c.at("gauss_hermite");
+        maxFvDiff = std::max(maxFvDiff, std::fabs(ghPred.expectedReward - expGh.at("expected_reward").num));
+        maxFvDiff = std::max(maxFvDiff, std::fabs(ghPred.rewardStd - expGh.at("reward_std").num));
+        maxFvDiff = std::max(maxFvDiff, std::fabs(ghPred.timeoutProb - expGh.at("timeout_prob").num));
+        maxFvDiff = std::max(maxFvDiff, std::fabs(ghPred.expectedDurationS - expGh.at("expected_duration_s").num));
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, expGh.at("expected_reward").num, ghPred.expectedReward);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, expGh.at("reward_std").num, ghPred.rewardStd);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, expGh.at("timeout_prob").num, ghPred.timeoutProb);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-3, expGh.at("expected_duration_s").num, ghPred.expectedDurationS);
+    }
+    std::printf("[Parity] FVS1 max_abs_diff vs Python = %.3e\n", maxFvDiff);
+
+    // 2b. Verify end-to-end Candidate A 2D [grind, dose] scenarios (Kalman + Outlier + Aging + Laplace Residual GP).
+    for (const auto &sc : root.at("scenarios").arr) {
+        const BrewStylePrior sp = parseStylePriorFromJson(sc.at("style_prior"));
+        const auto &cfgObj = sc.at("config");
+        StackelbergStepConfig cfg;
+        cfg.grindMin = cfgObj.at("grind_min").num;
+        cfg.grindMax = cfgObj.at("grind_max").num;
+        cfg.grindResolution = cfgObj.at("grind_resolution").num;
+        cfg.doseMinG = cfgObj.at("dose_min_g").num;
+        cfg.doseMaxG = cfgObj.at("dose_max_g").num;
+        cfg.doseResolutionG = cfgObj.at("dose_resolution_g").num;
+        cfg.higherIsCoarser = sc.at("higher_is_coarser").b;
+        cfg.maxGrindStepUncalibrated = cfgObj.at("max_grind_step_uncalibrated").num;
+        cfg.maxGrindStepCalibrated = cfgObj.at("max_grind_step_calibrated").num;
+
+        std::vector<StackelbergShotPoint> pts;
+        for (const auto &po : sc.at("points").arr) {
+            StackelbergShotPoint p;
+            p.grindStep = po.at("grind_step").num;
+            p.doseG = po.at("dose_g").num;
+            p.targetYieldG = po.at("target_yield_g").num;
+            p.timestampS = po.at("timestamp_s").num;
+            p.hasObservedLogG0 = po.at("has_observed_log_g0").b;
+            p.observedLogG0 = po.at("observed_log_g0").num;
+            pts.push_back(p);
+        }
+        std::vector<ComparisonPair> comps;
+        for (const auto &co : sc.at("comparisons").arr) {
+            ComparisonPair cp;
+            cp.newIdx = static_cast<std::size_t>(std::llround(co.at("new_idx").num));
+            cp.anchorIdx = static_cast<std::size_t>(std::llround(co.at("anchor_idx").num));
+            const std::string &lbl = co.at("label").str;
+            cp.label = (lbl == "new_better")
+                           ? PreferenceLabel::NEW_BETTER
+                           : ((lbl == "anchor_better") ? PreferenceLabel::ANCHOR_BETTER : PreferenceLabel::TIE);
+            comps.push_back(cp);
+        }
+
+        const std::size_t anchorIdx = static_cast<std::size_t>(std::llround(sc.at("anchor_index").num));
+        const double queryTs = sc.at("query_timestamp_s").num;
+
+        StackelbergStepResult res;
+        TEST_ASSERT_TRUE(runStackelberg2dBoStep(pts.data(), pts.size(), comps.empty() ? nullptr : comps.data(),
+                                                comps.size(), anchorIdx, cfg, &sp, &fv, GrinderHydraulicsPrior{},
+                                                KalmanHydraulicsConfig{}, true, queryTs, res));
+        TEST_ASSERT_TRUE(res.valid && !res.cancelled && res.usedFollowerValue);
+
+        const auto &exp = sc.at("expected");
+        TEST_ASSERT_DOUBLE_WITHIN(1e-9, exp.at("next_grind_step").num, res.nextGrindStep);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-9, exp.at("next_dose_g").num, res.nextDoseG);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-9, exp.at("next_target_yield_g").num, res.nextTargetYieldG);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-5, exp.at("kalman_theta0").num, res.kalmanTheta0);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-5, exp.at("kalman_beta_g").num, res.kalmanBetaG);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-5, exp.at("kalman_beta_d").num, res.kalmanBetaD);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, exp.at("predicted_log_g0").num, res.predictedLogG0);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, exp.at("prior_mean").num, res.priorMean);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, exp.at("residual_mean").num, res.residualMean);
+        TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(std::llround(exp.at("prep_outlier_count").num)),
+                                 static_cast<std::uint32_t>(res.prepOutlierCount));
+        std::printf("[Parity] Candidate A '%s': grind=%.2f dose=%.1f yield=%.1f theta0=%.5f betaG=%.5f resMean=%.5f (outliers=%u)\n",
+                    sc.at("name").str.c_str(), res.nextGrindStep, res.nextDoseG, res.nextTargetYieldG,
+                    res.kalmanTheta0, res.kalmanBetaG, res.residualMean,
+                    static_cast<unsigned>(res.prepOutlierCount));
+    }
+
+    // 3. Verify computeDarcyForchheimerLogG0 on synthetic steady flow + reject empty/invalid traces.
+    std::vector<RewardTrajectorySample> smps(20u);
+    float w = 0.0f;
+    for (std::size_t i = 0; i < smps.size(); ++i) {
+        smps[i].elapsedS = 0.5f * static_cast<float>(i);
+        smps[i].pressureBar = 8.0f; // phi(8) = 8 / sqrt(9) = 8/3 = 2.6667
+        smps[i].beverageFlowGS = 1.6f; // G = 1.6 / (8/3) = 0.60 -> log(0.60) = -0.51083
+        w += 0.5f * smps[i].beverageFlowGS;
+        smps[i].weightG = w;
+        smps[i].pumpFlowMlS = 1.8f;
+        smps[i].valveOpen = true;
+    }
+    double obsLg = 0.0;
+    TEST_ASSERT_TRUE(computeDarcyForchheimerLogG0(smps.data(), smps.size(), obsLg));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-4, std::log(0.60), obsLg);
+    TEST_ASSERT_FALSE(computeDarcyForchheimerLogG0(nullptr, 0u, obsLg));
+}
+
 extern "C" {
 void setUp(void) {}
 void tearDown(void) {}
@@ -1523,5 +1734,6 @@ int main() {
     RUN_TEST(test_h3_v2_interaction_prior_load_scoring_and_tamper);
     RUN_TEST(test_three_mode_control_override_and_single_mode_ceilings);
     RUN_TEST(test_a3_tcn_v2_synthetic_load_encode_and_zero_trust_rejection);
+    RUN_TEST(test_stackelberg_fvs1_and_candidate_a_golden_parity);
     return UNITY_END();
 }

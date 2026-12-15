@@ -25,7 +25,7 @@ subprocess.check_call(
 )
 
 blob_obj = os.path.join(env.subst("$BUILD_DIR"), "src", "display", "rlmodels", "rl_models_blob.S.o")
-for fname in ("actor.bin", "h3.bin"):
+for fname in ("actor.bin", "h3.bin", "fv.bin"):
     fpath = os.path.join(models_dir, fname)
     if os.path.isfile(fpath):
         env.Depends(blob_obj, fpath)

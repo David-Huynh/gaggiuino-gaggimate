@@ -3,8 +3,11 @@
 
 #include "CpboHydraulicPrior.h"
 #include "EmbeddedCpbo.h"
+#include "FollowerValueSurface.h"
 #include "OnBoardOptimizationMode.h"
 #include "PreferenceH3Encoder.h"
+#include "PuckHydraulicsKalman.h"
+#include "StackelbergOuterOptimizer.h"
 
 #include <array>
 #include <cstddef>
@@ -27,7 +30,7 @@ double quantizeStep(double val, double minVal, double maxVal, double resolution)
 /// Deterministic FNV-1a 64-bit optimization run identifier from an active context key.
 std::string makeDeterministicRunId(const std::string &contextKey);
 
-/// Canonical numeric bounds & step resolutions for CPBO recipe normalization and quantization.
+/// Canonical numeric bounds & step resolutions for 2D `[grind, dose]` recipe normalization and quantization.
 struct CpboRecipeDomain {
     double grindRadiusSteps = 25.0;
     double doseMinG = 16.0;
@@ -42,16 +45,18 @@ struct CpboRecipeDomain {
                                       double grindRadius = 25.0);
 };
 
-/// Normalized point stored in an active on-board CPBO run.
+/// Normalized point stored in an active on-board 2D `[grind, dose]` Stackelberg BO run.
 struct CpboObservedPoint {
     double grindSteps = 0.0; // relative grind steps in grinder's native numeric direction
     double doseG = 18.0;
     double targetYieldG = 36.0;
     double beverageOutG = 0.0;
     std::array<double, 3> normX{0.5, 0.5, 0.5}; // [fineness_norm, dose_norm, yield_norm]
-    std::array<double, PHYSICS_PROXY_DIM> phi0{};
     bool hasObservedConductance = false;
-    double observedConductance = 0.0; // Darcy G = Q / sqrt(max(P, 0.25))
+    double observedConductance = 0.0; // Legacy Darcy G = Q / sqrt(max(P, 0.25))
+    double timestampS = 0.0;
+    bool hasObservedLogG0 = false;
+    double observedLogG0 = PUCK_LOG_G0_DEFAULT; // Canonical Darcy-Forchheimer log(G_0)
     bool hasRewardFeatures = false;
     RewardShotFeatures22 rewardFeatures{};
 };
@@ -71,38 +76,42 @@ struct CpboStepInput {
     std::size_t comparisonCount = 0;
     std::size_t anchorIndex = 0;
     Level1TrustRegionState trustRegion{};
-    PreferenceGPConfig gpConfig{};
     TrustRegionConfig trustRegionConfig{};
     PerShotStepCapConfig stepCapConfig{};
-    MESConfig mesConfig{};
-    std::uint64_t mesSeed = 17ULL;
+    double gpNoiseSigma = 0.16;
+    double gpJndGamma = 0.05;
 
-    // Optional style prior for early Shot-1..3 monotonic Darcy hydraulic prior (PiBO weighting).
+    // Optional style prior, distilled follower value surface (`fv.bin`), and current timestamp for Candidate A.
     const BrewStylePrior *stylePrior = nullptr;
     HydraulicPriorConfig hydraulicPriorConfig{};
+    const FollowerValueSurface *followerValue = nullptr;
+    bool hasQueryTimestamp = false;
+    double queryTimestampS = 0.0;
 };
 
 struct CpboStepResult {
     bool valid = false;
     bool cancelled = false;
     bool usedHydraulicPrior = false;
+    bool usedFollowerValue = false;
+    std::size_t prepOutlierCount = 0u;
+    double kalmanTheta0 = PUCK_LOG_G0_DEFAULT;
+    double kalmanBetaG = KALMAN_DEFAULT_BETA_G_MEAN;
     double nextGrindRel = 0.0;
     double nextDoseG = 18.0;
     double nextYieldG = 36.0;
     double nextGrindDeltaFromAnchor = 0.0;
     double confidence = 0.0;
     double acquisitionValue = 0.0;
-    EmbeddedPreferenceGPModel model{};
 };
 
-/// Pure-STL end-to-end on-board CPBO optimization step:
+/// Pure-STL end-to-end on-board Candidate A 2D `[grind, dose]` Stackelberg Prior-Mean BO step:
 ///   1. Zero-trust input/domain validation.
-///   2. Fits EmbeddedRobustScaler over observed points + 3x3x3 domain scaffold.
-///   3. Fits 20-pt Gauss-Hermite VI Preference GP and computes lengthscale-shaped trust region bounds.
-///   4. Applies safe per-shot physical step caps (+/- 4 steps uncalibrated, +/- 8 once calibrated).
-///   5. Locks yield to anchor in NeubayRL2D (2D [grind, dose]), or allows 3D [grind, dose, yield] in StaticProfile3D.
-///   6. Evaluates CPBO-MES with optional decaying PiBO monotonic hydraulic prior weights.
-///   7. Quantizes and validates the winning physical recipe.
+///   2. Intersects Level-1 trust-region bounds with safe per-shot physical step caps (+/-4 uncalibrated, +/-8 calibrated).
+///   3. Assimilates chronological permeability observations (`logG0`, `timestampS`) into `PuckHydraulicsKalmanFilter`.
+///   4. Evaluates 5-point Gauss-Hermite `V^{pi*}` prior mean (or Darcy hydraulic fallback when `fv.bin` is absent).
+///   5. Fits exact Newton-Laplace local residual preference GP so user taste always overrides population priors.
+///   6. Strictly locks `nextYieldG = anchor.targetYieldG` (3D yield search removed) and quantizes to grid.
 bool runOnBoardCpboStep(const CpboStepInput &in, CpboStepResult &out, YieldCallback onYield = nullptr,
                         void *yieldCtx = nullptr);
 
@@ -113,14 +122,20 @@ struct InitialCpboExplorationInput {
     bool higherIsCoarser = false;
     PerShotStepCapConfig stepCapConfig{};
 
-    // Optional style prior for Shot-1 Darcy hydraulic direction guidance.
+    // Optional style prior, distilled follower value surface (`fv.bin`), and query timestamp for Shot 1->2 guidance.
     const BrewStylePrior *stylePrior = nullptr;
     HydraulicPriorConfig hydraulicPriorConfig{};
+    const FollowerValueSurface *followerValue = nullptr;
+    bool hasQueryTimestamp = false;
+    double queryTimestampS = 0.0;
 };
 
 struct InitialCpboExplorationResult {
     bool valid = false;
     bool usedHydraulicPrior = false;
+    bool usedFollowerValue = false;
+    double kalmanTheta0 = PUCK_LOG_G0_DEFAULT;
+    double kalmanBetaG = KALMAN_DEFAULT_BETA_G_MEAN;
     double nextGrindRel = 0.0;
     double nextDoseG = 18.0;
     double nextYieldG = 36.0;
@@ -128,10 +143,9 @@ struct InitialCpboExplorationResult {
     double confidence = 0.5;
 };
 
-/// Propose a domain-clamped, step-capped Shot #2 exploration recommendation after Shot #1.
-/// Uses the Shot-1 MonotonicConductanceModel when an informative BrewStylePrior + observed conductance exist
-/// (moving safely up to +/- maxGrindStepPerShot in the physically correct direction), or falls back to a
-/// deterministic gentle probe (+/- 1.0 grind step) when style is Open Adaptive / conductance unavailable.
+/// Propose a domain-clamped, step-capped Shot #2 exploration recommendation after Shot #1 (strictly 2D `[grind, dose]`).
+/// Uses Candidate A (`runStackelberg2dBoStep`) with `fv.bin` (or informative Darcy hydraulic prior fallback) when
+/// permeability telemetry is available, falling back to a deterministic gentle +/- 1.0 grind step 2D probe otherwise.
 bool proposeInitialCpboExploration(const InitialCpboExplorationInput &in, InitialCpboExplorationResult &out);
 
 } // namespace EspressoRL

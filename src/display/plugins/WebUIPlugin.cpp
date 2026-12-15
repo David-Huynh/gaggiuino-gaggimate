@@ -135,9 +135,7 @@ bool validShotLogRequest(const String &url, String &path) {
     return true;
 }
 
-const char *liveAssistControlModeStr(bool modelsLoaded, bool shadowOnly) {
-    return (modelsLoaded && !shadowOnly) ? "neubay_rl_2d" : "static_profile_3d";
-}
+const char *liveAssistControlModeStr(bool, bool) { return "neubay_rl_2d"; }
 } // namespace
 static WebUIPlugin *g_webUIPlugin = nullptr;
 
