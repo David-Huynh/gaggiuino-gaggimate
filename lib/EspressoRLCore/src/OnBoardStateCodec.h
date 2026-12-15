@@ -81,7 +81,7 @@ struct PersistedState {
     std::string activeProfileLabel;
     std::string activeRawProfileHash;
 
-    std::uint8_t controlMode = 0;   // 0=neubay_rl_2d, 1=static_profile_3d
+    std::uint8_t controlMode = 0;   // 0=neubay_rl_2d (legacy byte 1 also maps to 2D)
     std::uint8_t tasteGoalMode = 0; // 0=Balanced, 1=Custom
     std::array<std::uint8_t, TASTE_TARGET_COUNT> tasteGoalTargets{};
 

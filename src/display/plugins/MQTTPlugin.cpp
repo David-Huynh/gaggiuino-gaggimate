@@ -1483,7 +1483,7 @@ void MQTTPlugin::handleStatus(const String &payload) {
     latestStatusLiveAssistModelsLoaded = doc["live_assist_models_loaded"] | false;
     {
         const String laMode = mqttJsonString(doc["live_assist_control_mode"]);
-        latestStatusLiveAssistControlMode = laMode.isEmpty() ? String("static_profile_3d") : laMode;
+        latestStatusLiveAssistControlMode = laMode.isEmpty() ? String("neubay_rl_2d") : laMode;
     }
     latestStatusLiveAssistActorHistoryPairs = std::max(0, doc["live_assist_actor_history_pairs"] | 0);
     latestStatusLiveAssistLastTickUs = std::max(0, doc["live_assist_last_tick_us"] | 0);

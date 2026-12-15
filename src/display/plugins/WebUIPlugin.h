@@ -198,7 +198,7 @@ class WebUIPlugin : public Plugin {
     bool rlOnBoardShadowOnly = true;
     bool rlOnBoardShadowLogging = true;
     bool rlOnBoardTasteLearning = false;
-    String rlOnBoardControlMode = "static_profile_3d";
+    String rlOnBoardControlMode = "neubay_rl_2d";
     int rlOnBoardActorHistoryPairs = 0;
     int rlOnBoardLastMpcUs = 0;
     bool rlOnBoardPriorLoaded = false;

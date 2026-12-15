@@ -15,9 +15,8 @@ static String normalizeRLOptimizerMode(String optimizerMode) {
     return "cpbo";
 }
 
-static String normalizeRLCPBOProfileName(String profileName) {
-    profileName.trim();
-    return profileName == "paper_fidelity" ? "paper_fidelity" : "application";
+static String normalizeRLCPBOProfileName(String) {
+    return "application";
 }
 
 static String normalizeRLCPBOComparisonMode(String comparisonMode) {

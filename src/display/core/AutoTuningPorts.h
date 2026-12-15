@@ -64,7 +64,7 @@ struct OnBoardRuntimeTelemetry {
     bool ready = false;
     bool shadowModeOnly = true;
     bool shadowLoggingEnabled = true;
-    std::uint8_t controlMode = 0; // 0=neubay_rl_2d, 1=static_profile_3d
+    std::uint8_t controlMode = 0; // 0=neubay_rl_2d
     bool persistedStateLoaded = false;
     bool persistenceAvailable = false;
     bool priorLoaded = false;

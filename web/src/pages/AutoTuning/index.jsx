@@ -51,12 +51,7 @@ const RECIPE_DOMAIN_ENVELOPE = {
   target_output_min_g: [0.1, 1000],
   target_output_max_g: [0.1, 1000],
 };
-const CPBO_PROFILES = new Set(['application', 'paper_fidelity']);
 const CPBO_COMPARISON_MODES = new Set(['best_incumbent', 'global_previous']);
-
-function cpboProfileName(value) {
-  return CPBO_PROFILES.has(value) ? value : 'application';
-}
 
 function cpboComparisonMode(value) {
   return CPBO_COMPARISON_MODES.has(value) ? value : 'best_incumbent';
@@ -649,7 +644,6 @@ export function AutoTuning() {
   const [grinderForm, setGrinderForm] = useState(emptyGrinderForm());
   const [tasteGoalDraft, setTasteGoalDraft] = useState({ ...BALANCED_TASTE_GOAL, targets: {} });
   const [recipeDomainDraft, setRecipeDomainDraft] = useState(recipeDomainForm());
-  const [cpboProfileDraft, setCpboProfileDraft] = useState('application');
   const [cpboComparisonDraft, setCpboComparisonDraft] = useState('best_incumbent');
   const [doseTargetDraft, setDoseTargetDraft] = useState('18');
   const [onBoardLive, setOnBoardLive] = useState(null);
@@ -947,7 +941,6 @@ export function AutoTuning() {
   };
   const openAdvancedDrawer = () => {
     setRecipeDomainDraft(recipeDomainForm(settings.rlRecipeDomain));
-    setCpboProfileDraft(cpboProfileName(settings.rlCPBOProfileName));
     setCpboComparisonDraft(cpboComparisonMode(settings.rlCPBOComparisonMode));
     setDrawer('advanced');
   };
@@ -1725,18 +1718,6 @@ export function AutoTuning() {
             </section>
 
             <section className='space-y-3'>
-              <h3 className='text-sm font-semibold tracking-wide uppercase'>Compute profile</h3>
-              <select
-                className='select select-bordered w-full'
-                value={cpboProfileDraft}
-                onChange={event => setCpboProfileDraft(event.currentTarget.value)}
-              >
-                <option value='application'>Application</option>
-                <option value='paper_fidelity'>Paper fidelity (slow)</option>
-              </select>
-            </section>
-
-            <section className='space-y-3'>
               <h3 className='text-sm font-semibold tracking-wide uppercase'>Grinder</h3>
               <label className='form-control'>
                 <span className='label-text mb-1 text-sm'>Radius from baseline (steps)</span>
@@ -1820,7 +1801,6 @@ export function AutoTuning() {
                 disabled={busy}
                 onClick={() => {
                   setRecipeDomainDraft(recipeDomainForm());
-                  setCpboProfileDraft('application');
                   setCpboComparisonDraft('best_incumbent');
                 }}
               >
@@ -1832,7 +1812,7 @@ export function AutoTuning() {
                 disabled={busy || !validRecipeDomainForm(recipeDomainDraft, settings.rlDoseTargetG)}
                 onClick={async () => {
                   const saved = await run('req:rl:cpbo-config:set', {
-                    cpbo_profile_name: cpboProfileDraft,
+                    cpbo_profile_name: 'application',
                     cpbo_comparison_mode: cpboComparisonDraft,
                     recipe_domain: recipeDomainPayload(recipeDomainDraft),
                   });

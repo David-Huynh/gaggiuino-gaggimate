@@ -2983,10 +2983,11 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
                 }
             }
         } else if (type == "req:rl:cpbo-config:set") {
-            const String profileName = request["cpbo_profile_name"].as<String>();
+            const String rawProfileName = request["cpbo_profile_name"].as<String>();
+            const String profileName = rawProfileName.isEmpty() ? String("application") : rawProfileName;
             const String comparisonMode = request["cpbo_comparison_mode"].as<String>();
             JsonVariant value = request["recipe_domain"];
-            if (profileName != "application" && profileName != "paper_fidelity") {
+            if (profileName != "application") {
                 response["error"] = F("Unsupported CPBO compute profile");
             } else if (comparisonMode != "best_incumbent" && comparisonMode != "global_previous") {
                 response["error"] = F("Unsupported CPBO comparison policy");

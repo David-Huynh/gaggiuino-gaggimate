@@ -213,7 +213,7 @@ class MQTTPlugin : public Plugin, public AutoTuning::OptimizerTransportPort {
     String latestStatusRecentShotsJson = "[]";
     bool latestStatusLiveAssistReady = false;
     bool latestStatusLiveAssistModelsLoaded = false;
-    String latestStatusLiveAssistControlMode = "static_profile_3d";
+    String latestStatusLiveAssistControlMode = "neubay_rl_2d";
     int latestStatusLiveAssistActorHistoryPairs = 0;
     int latestStatusLiveAssistLastTickUs = 0;
 
