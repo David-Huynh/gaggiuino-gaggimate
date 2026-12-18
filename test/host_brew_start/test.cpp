@@ -64,6 +64,7 @@ struct BrewProcess : Process {
     ProcessTarget target = ProcessTarget::TIME;
     unsigned long finished = 0;
     struct { void clear() {} } liveLease;
+    void clearLiveControlLease() { liveLease.clear(); }
     #include "brew_interrupt.inc"
     void updatePressure(float) {} void updateFlow(float) {} void updateWaterPumped(float) {}
     float getTotalPumped() const { return 0.0f; }
