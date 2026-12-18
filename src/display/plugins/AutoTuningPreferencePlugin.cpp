@@ -222,14 +222,27 @@ void AutoTuningPreferencePlugin::setup(Controller *ctrl, PluginManager *pm) {
     pm->on("controller:brew:end", [this](Event const &) { showNextPendingOverlay(); });
 
     auto closeWhenDisabled = [this](Event const &) {
-        if (!autoTuningEnabled()) {
+        const bool recActive = autoTuningEnabled();
+        const bool prefActive = preferenceLearningEnabled();
+        if (!recActive) {
             hasPendingRecommendation = false;
             pendingDosePrompts.clear();
-            pendingPreferencePrompts.clear();
             pendingDoseShotId = "";
             pendingDosePromptRevision = 0;
             pendingDoseTargetG = 0.0f;
-            closeOverlay();
+            if (overlayMode == AutoTuningOverlayMode::DOSE_CONFIRMATION ||
+                overlayMode == AutoTuningOverlayMode::RECOMMENDATION) {
+                clearOverlay(false);
+            }
+        }
+        if (!prefActive) {
+            pendingPreferencePrompts.clear();
+            if (overlayMode == AutoTuningOverlayMode::PREFERENCE || !pendingShotId.isEmpty()) {
+                clearOverlay(true);
+            }
+        }
+        if (overlayMode == AutoTuningOverlayMode::NONE && (recActive || prefActive)) {
+            showNextPendingOverlay();
         }
     };
     pm->on("settings:changed", closeWhenDisabled);

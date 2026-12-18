@@ -1443,7 +1443,9 @@ bool LocalAutoTuningStorePlugin::prepareShotComplete(const String &shotId, JsonD
         return false;
     }
     AutoTuning::ShotCompletion completionRecord = artifact.completion;
-    const bool doseUsable = artifact.record.hasUsableDose();
+    // Stage-1 CPBO Dial-In requires a confirmed/observed dose before requesting pairwise preference;
+    // Stage-2 Live Assist taste learning skips dose confirmation and relies on 4 Hz shot telemetry.
+    const bool doseUsable = !artifact.record.localOptimizationEnabled || artifact.record.hasUsableDose();
     if (!doseUsable) {
         completionRecord.preferenceRequest.reset();
     }

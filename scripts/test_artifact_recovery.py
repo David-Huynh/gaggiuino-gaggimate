@@ -54,16 +54,25 @@ def main():
     store_helpers = "\n".join(next(line for line in store.splitlines() if line.startswith(prefix)) for prefix in (
         "constexpr const char *STORE_DIR", "constexpr const char *REPLAY_DIR", "using EpochSeconds", "using LocalStoreLock",
         "static EpochSeconds nowEpoch(",
-    )) + "\n" + extract_methods(store, ("static String jsonStringOrEmpty(",))
+    )) + "\n" + extract_methods(store, (
+        "static String jsonStringOrEmpty(",
+        "static bool jsonEpoch(",
+        "static EpochSeconds jsonEpochOrZero(",
+        "static AutoTuning::DeliveryState deliveryState(",
+        "static AutoTuning::PromptState promptState(",
+    ))
     recovery = build / "recovery.cpp"
     recovery.write_text('#include "RecoveryHarness.h"\nnamespace {\n' + store_helpers + "\n}\n" +
                         extract_methods(store, (
                             "bool LocalAutoTuningStorePlugin::ensureDirectories(",
                             "bool LocalAutoTuningStorePlugin::loadReplaySnapshot(",
+                            "bool LocalAutoTuningStorePlugin::loadCommittedShot(",
                             "bool LocalAutoTuningStorePlugin::saveReplaySnapshot(",
+                            "bool LocalAutoTuningStorePlugin::transitionPrompt(",
                             "bool LocalAutoTuningStorePlugin::updateReplayArtifactIdentity(",
                             "bool LocalAutoTuningStorePlugin::upsertArtifactSummary(",
                             "bool LocalAutoTuningStorePlugin::recoverCommittedArtifacts(",
+                            "bool LocalAutoTuningStorePlugin::prepareShotComplete(",
                         )), encoding="utf-8")
     mqtt = (ROOT / "src/display/plugins/MQTTPlugin.cpp").read_text(encoding="utf-8")
     recipe_methods = []

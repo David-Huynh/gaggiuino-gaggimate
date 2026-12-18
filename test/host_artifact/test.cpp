@@ -664,4 +664,63 @@ int main(int argc, char **argv) {
         assert(LittleFSUtil::pathFromEntry("/h", "h/000191.slog") == "/h/000191.slog");
     }
     puts("PASS artifacts: 240 samples, repeated pending-write recovery, invalid temp/backup recovery, O(N) dir listing, revision and input validation");
+
+    // Stage-2 Live Assist taste-learning shots skip dose confirmation (`doseObserved=false`, `doseTargetConfirmed=false`,
+    // `localOptimizationEnabled=false`) and must STILL emit their pairwise PreferenceRequest, whereas Stage-1 Dial-In shots
+    // with an unconfirmed/unknown dose must still suppress the comparison prompt.
+    {
+        LocalAutoTuningStorePlugin storePlugin;
+        CompletedShotArtifactStore artStore;
+        assert(artStore.begin());
+
+        auto makePromptShot = [](const char *id, bool stage1DialIn) {
+            auto art = fixture();
+            art.record.shotId = id;
+            art.record.localOptimizationEnabled = stage1DialIn;
+            art.record.excludeFromLocalOptimization = false;
+            art.record.doseObserved = false;
+            art.record.doseTargetConfirmed = false;
+            art.completion.shotId = id;
+            AutoTuning::PreferenceRequest req;
+            req.installId = "on_board_esp32s3";
+            req.optimizationRunId = "run_stage2_test";
+            req.newShotId = id;
+            req.anchorShotId = "anchor_shot_1";
+            req.comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
+            req.tasteGoal = AutoTuning::TasteGoal::balanced();
+            assert(req.valid());
+            art.completion.preferenceRequest = req;
+            art.bindSamples();
+            return art;
+        };
+
+        auto makeAcceptedReplay = [](const char *id) {
+            JsonDocument env;
+            env["schema_version"] = 3;
+            env["shot_id"] = id;
+            env["local_delivery_state"] = "accepted";
+            env["prompt_state"] = AutoTuning::promptStatusKey(AutoTuning::PromptStatus::ComparisonAvailable);
+            env["prompt_revision"] = 2;
+            env["completion_emitted"] = false;
+            return env;
+        };
+
+        auto stage2Art = makePromptShot("stage2-no-gbw-shot", false);
+        assert(artStore.write(stage2Art));
+        auto stage2Replay = makeAcceptedReplay("stage2-no-gbw-shot");
+        assert(storePlugin.prepareShotComplete("stage2-no-gbw-shot", stage2Replay));
+        assert(storePlugin.completionNotices.size() == 1);
+        assert(storePlugin.completionNotices.back().shotId == "stage2-no-gbw-shot");
+        assert(storePlugin.completionNotices.back().completion.preferenceRequest.has_value());
+        assert(storePlugin.completionNotices.back().promptRevision == 2);
+
+        auto stage1Unconfirmed = makePromptShot("stage1-unconfirmed-dose-shot", true);
+        assert(artStore.write(stage1Unconfirmed));
+        auto stage1Replay = makeAcceptedReplay("stage1-unconfirmed-dose-shot");
+        assert(!storePlugin.prepareShotComplete("stage1-unconfirmed-dose-shot", stage1Replay));
+        assert(storePlugin.completionNotices.size() == 1); // Unchanged: Stage-1 unconfirmed dose suppressed
+        assert(String(stage1Replay["prompt_state"].as<const char *>()) ==
+               AutoTuning::promptStatusKey(AutoTuning::PromptStatus::Resolved));
+    }
+    puts("PASS stage-2 prompt delivery: preserves Stage-2 preferenceRequest without GBW dose while keeping Stage-1 dose gate");
 }
