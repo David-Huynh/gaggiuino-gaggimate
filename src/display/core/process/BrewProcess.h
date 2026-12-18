@@ -34,7 +34,7 @@ class BrewProcess : public Process {
     float waterPumped = 0.0f;
     float phaseStartedPumped = 0.0f;
     PumpedWaterTracker pumpedTracker{0.0f};
-    VolumetricRateCalculator volumetricRateCalculator{PREDICTIVE_TIME};
+    VolumetricRateCalculator volumetricRateCalculator{BREW_PREDICTIVE_RATE_WINDOW_MS};
     double currentPredictedAddedVolume = 0.0;
     double currentPredictedVolume = 0.0;
     double currentVolumetricRate = 0.0;

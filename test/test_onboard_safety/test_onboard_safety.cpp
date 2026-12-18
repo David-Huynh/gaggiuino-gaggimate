@@ -15,12 +15,19 @@
 #include <string>
 
 using String = std::string;
+#ifndef ESP_LOGW
+#define ESP_LOGW(tag, fmt, ...) ((void)0)
+#endif
+static unsigned long gTestPredictiveMillis = 0UL;
+inline unsigned long millis() { return gTestPredictiveMillis; }
 #include "display/core/Event.h"
 #include "display/core/AutoTuningModels.cpp"
 #include "display/core/AutoTuning.cpp"
 #include "display/core/LiveBrewLease.h"
 #include "display/core/PumpedWaterTracker.h"
 #include "display/core/RecommendationContext.h"
+#include "display/core/predictive.h"
+#include "display/core/process/Process.h"
 #include "OnBoardOptimizationMode.h"
 #include "OnBoardStateCodec.h"
 #include "EmbeddedCpbo.cpp"
@@ -1062,6 +1069,54 @@ static void test_live_lease_yield_stop_persistence_ratio_replacement_and_phase_c
     TEST_ASSERT_FLOAT_WITHIN(1e-4f, 43.0f, currentTargets[0].value);
 }
 
+static void test_volumetric_rate_calculator_responsive_window_wraparound_and_invalid_inputs() {
+    // Post-stop settle constant must stay 4000 ms while responsive brew rate window is 1250 ms.
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 4000.0, PREDICTIVE_TIME);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-6, 1250.0, BREW_PREDICTIVE_RATE_WINDOW_MS);
+
+    // 1. Step-change responsiveness: flow ramps from 1.0 g/s to 3.0 g/s at t = 4000 ms.
+    // After 1.25 s at 3.0 g/s (t = 5250 ms), the 1250 ms window fully tracks 3.0 g/s,
+    // whereas the old 4000 ms window still severely lags behind.
+    VolumetricRateCalculator fastCalc(BREW_PREDICTIVE_RATE_WINDOW_MS);
+    VolumetricRateCalculator slowCalc(PREDICTIVE_TIME);
+    double w = 0.0;
+    for (unsigned long t = 1000UL; t <= 5300UL; t += 100UL) {
+        if (t > 1000UL) {
+            const double rateGPerS = (t <= 4000UL) ? 1.0 : 3.0;
+            w += rateGPerS * 0.1;
+        }
+        fastCalc.addMeasurementAt(w, t);
+        slowCalc.addMeasurementAt(w, t);
+    }
+    const double fastRateGPerS = fastCalc.getRate(5300UL) * 1000.0;
+    const double slowRateGPerS = slowCalc.getRate(5300UL) * 1000.0;
+    TEST_ASSERT_DOUBLE_WITHIN(0.05, 3.0, fastRateGPerS);
+    TEST_ASSERT_TRUE(slowRateGPerS < 2.0); // old 4s window lags >1 g/s behind!
+
+    // 2. Wrap-safe millis() rollover across 0xFFFFFFFFUL -> 0 at steady 2.0 g/s.
+    VolumetricRateCalculator wrapCalc(BREW_PREDICTIVE_RATE_WINDOW_MS);
+    const unsigned long startWrap = 0xFFFFFF00UL;
+    double wWrap = 10.0;
+    for (unsigned long step = 0; step <= 10UL; ++step) {
+        const unsigned long ts = startWrap + step * 100UL;
+        if (step > 0) {
+            wWrap += 0.2; // 2.0 g/s
+        }
+        wrapCalc.addMeasurementAt(wWrap, ts);
+    }
+    TEST_ASSERT_DOUBLE_WITHIN(0.01, 2.0, wrapCalc.getRate(startWrap + 1000UL) * 1000.0);
+
+    // 3. Invalid-input zero-trust: NaN/Inf ignored, flat/decreasing weights return 0.0, single sample returns 0.0.
+    VolumetricRateCalculator badCalc(BREW_PREDICTIVE_RATE_WINDOW_MS);
+    badCalc.addMeasurementAt(std::numeric_limits<double>::quiet_NaN(), 100UL);
+    badCalc.addMeasurementAt(std::numeric_limits<double>::infinity(), 200UL);
+    badCalc.addMeasurementAt(5.0, 300UL);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.0, badCalc.getRate(300UL));
+    badCalc.addMeasurementAt(4.0, 400UL); // decreasing weight -> clamped to 0.0
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.0, badCalc.getRate(400UL));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.0, badCalc.getOvershootAdjustMillis(36.0, std::numeric_limits<double>::quiet_NaN()));
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -1082,5 +1137,6 @@ int main(int argc, char **argv) {
     RUN_TEST(test_canonical_machine_id_and_recommendation_context_matching);
     RUN_TEST(test_pumped_water_tracker_protects_descale_from_stale_pre_tare_samples);
     RUN_TEST(test_live_lease_yield_stop_persistence_ratio_replacement_and_phase_carryover);
+    RUN_TEST(test_volumetric_rate_calculator_responsive_window_wraparound_and_invalid_inputs);
     return UNITY_END();
 }

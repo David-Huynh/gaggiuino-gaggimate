@@ -1,8 +1,8 @@
 #ifndef PROCESS_H
 #define PROCESS_H
 
-constexpr double PREDICTIVE_TIME = 4000.0; // time window for the prediction
-// constexpr double PREDICTIVE_TIME_MS = 1000.0;
+constexpr double PREDICTIVE_TIME = 4000.0;                // post-stop settle window and delay sanity cap (ms)
+constexpr double BREW_PREDICTIVE_RATE_WINDOW_MS = 1250.0; // responsive brew flow-rate regression window (ms)
 
 class Process {
   public:
