@@ -121,6 +121,8 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
     void processWorkItem(WorkItem &item);
     void handleIngestShot(PendingShotWork const &shot);
     void handleProcessPreference(AutoTuning::PreferenceFeedback const &feedback);
+    bool runUnifiedOuterStepAndPublish(const std::string &sourceShotId, const char *reasonSuffix,
+                                       bool onlyIfNoActiveRec, bool allowHardwareMoves);
     bool proposeExplorationFallback(const std::string &sourceShotId, const char *reasonSuffix, bool onlyIfNoActiveRec);
     void maybeBackfillInitialRecommendation();
     void syncCachedTelemetryLocked();
@@ -189,6 +191,10 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
     std::uint8_t livePrevPumpMode_ = 1u; // 1=PRESSURE, 2=FLOW
     bool liveValveLatchStarted_ = false;
     bool liveIsAdaptiveProfile_ = false;
+    bool liveUseFullEnvelope_ = false;
+    bool liveHasTightYieldCorridor_ = false;
+    float liveYieldMinMult_ = -1.0f;
+    float liveYieldMaxMult_ = -1.0f;
     std::uint32_t liveSampleCount_ = 0;
     float maxLiveWeightG_ = 0.0f;
     std::string currentLiveShotId_;

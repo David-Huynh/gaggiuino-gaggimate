@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <limits>
 #include <numeric>
 #include <string>
@@ -29,6 +30,7 @@
 #include "NeubayActorRuntime.cpp"
 #include "PuckHydraulicsKalman.cpp"
 #include "StackelbergOuterOptimizer.cpp"
+#include "UnifiedStackelbergController.cpp"
 #include "OnBoardCpboPipeline.cpp"
 #include "OnBoardOptimizationMode.h"
 #include "OnBoardStateCodec.h"
@@ -647,6 +649,310 @@ static void test_widened_grinder_slopes_and_blank_microns_prior(void) {
     TEST_ASSERT_GREATER_OR_EQUAL_DOUBLE(KALMAN_DEFAULT_BETA_G_MIN, kfFine.betaG());
 }
 
+// ---------------------------------------------------------------------------
+// Group E — Unified Switching-Cost Block-Coordinate Stackelberg (Python Parity)
+// ---------------------------------------------------------------------------
+
+static bool loadBundledFollowerValueForTest(FollowerValueSurface &outFv) {
+    std::ifstream ifs("models/rl/fv.bin", std::ios::binary | std::ios::ate);
+    if (!ifs.is_open()) {
+        return false;
+    }
+    const std::streamsize sz = ifs.tellg();
+    if (sz <= 0 || static_cast<std::size_t>(sz) > MAX_FV_BIN_BYTES) {
+        return false;
+    }
+    ifs.seekg(0, std::ios::beg);
+    std::vector<std::uint8_t> buf(static_cast<std::size_t>(sz));
+    if (!ifs.read(reinterpret_cast<char *>(buf.data()), sz)) {
+        return false;
+    }
+    return outFv.loadFromBinary(buf.data(), buf.size(), nullptr, false);
+}
+
+static void test_unified_stackelberg_python_bit_exact_parity_with_fv() {
+    FollowerValueSurface fv;
+    TEST_ASSERT_TRUE_MESSAGE(loadBundledFollowerValueForTest(fv), "models/rl/fv.bin must load for parity test");
+
+    // 1. Exact 12-shot FULL_ADAPTIVE Fine Classic (-0.45) -> Flow-Mode SOUP parity against Python!
+    struct GoldenFullStep {
+        int axis; // 0=HW, 1=Intent
+        double grindStep;
+        double ratio;
+        double maxP;
+        int pumpMode;
+        int unlock;
+        const char *regime;
+    };
+    const GoldenFullStep kGoldenFull[12] = {
+        {1, 0.000000, 2.000000, 10.200000, 0, 0, "shot1_baseline"},
+        {1, 0.000000, 3.138000, 6.350000, 0, 0, "initial_contrast_probe"},
+        {0, 2.500000, 3.138000, 6.350000, 0, 1, "hw_corridor_unlock"},
+        {1, 2.500000, 2.388000, 4.425000, 0, 0, "post_unlock_eubo"},
+        {0, 6.500000, 2.388000, 4.425000, 0, 1, "hw_corridor_unlock"},
+        {1, 6.500000, 1.450000, 3.142000, 2, 0, "post_unlock_eubo"},
+        {1, 6.500000, 2.950000, 3.783000, 2, 0, "post_unlock_eubo"},
+        {1, 6.500000, 2.763000, 3.783000, 2, 0, "trust_region_refine"},
+        {1, 6.500000, 2.950000, 3.783000, 2, 0, "incumbent_lock_in"},
+        {1, 6.500000, 2.950000, 3.783000, 2, 0, "incumbent_lock_in"},
+        {1, 6.500000, 2.950000, 3.783000, 2, 0, "incumbent_lock_in"},
+        {1, 6.500000, 2.950000, 3.783000, 2, 0, "incumbent_lock_in"},
+    };
+
+    UnifiedStackelbergConfig cfg{};
+    cfg.mode = UnifiedControlMode::FullAdaptive;
+    cfg.allowDoseOptimization = false;
+    cfg.higherIsCoarser = true;
+
+    GrinderHydraulicsPrior gPrior{};
+    gPrior.betaGMean = 0.10;
+    gPrior.betaGStd = 0.03;
+    KalmanHydraulicsConfig kCfg{};
+    kCfg.referenceDoseG = 18.0;
+
+    auto soupScore = [](double lg, double r, double p) {
+        return -0.50 * std::fabs(p - 3.0) - 0.80 * std::fabs(r - 3.2) - 0.40 * std::fabs(lg - 0.50);
+    };
+
+    std::vector<UnifiedShotObservation> obs;
+    std::vector<UnifiedComparison> cmps;
+    UnifiedReplayMemory mem{};
+    bool hasInc = false;
+    std::size_t incIdx = 0u;
+
+    for (std::size_t s = 0u; s < 12u; ++s) {
+        UnifiedStackelbergProposal prop{};
+        const double ts = static_cast<double>(s * 600u);
+        TEST_ASSERT_TRUE(runUnifiedStackelbergStep(obs.data(), obs.size(), cmps.data(), cmps.size(), hasInc, incIdx,
+                                                   mem, cfg, 0.0, 18.0, nullptr, &fv, gPrior, kCfg, true, ts, prop));
+        TEST_ASSERT_TRUE(prop.valid && !prop.cancelled);
+        TEST_ASSERT_EQUAL_INT(kGoldenFull[s].axis, static_cast<int>(prop.axis));
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, kGoldenFull[s].grindStep, prop.grindStep);
+        TEST_ASSERT_DOUBLE_WITHIN(2e-3, kGoldenFull[s].ratio, prop.intent.targetRatio);
+        TEST_ASSERT_DOUBLE_WITHIN(2e-3, kGoldenFull[s].maxP, prop.intent.maxPressureBar);
+        TEST_ASSERT_EQUAL_INT(kGoldenFull[s].pumpMode, static_cast<int>(prop.stylePrior.primaryPumpMode));
+        TEST_ASSERT_EQUAL_INT(kGoldenFull[s].unlock, prop.triggeredCorridorUnlock ? 1 : 0);
+        TEST_ASSERT_EQUAL_STRING(kGoldenFull[s].regime, prop.acquisitionRegime);
+
+        const double lg = -0.45 + 0.10 * prop.grindStep;
+        const double rReal = (s == 0u) ? 2.0 : prop.intent.targetRatio;
+        const double pReal = (s == 0u) ? 9.5 : prop.intent.maxPressureBar;
+        const double fm = (prop.stylePrior.primaryPumpMode == StylePumpMode::Flow) ? 1.0 : 0.0;
+
+        UnifiedShotObservation o{};
+        o.timestampS = ts;
+        o.actualGrindStep = prop.grindStep;
+        o.actualDoseG = 18.0;
+        o.hasObservedLogG0 = true;
+        o.observedLogG0 = lg;
+        o.realizedRatio = rReal;
+        o.realizedPeakPressureBar = pReal;
+        o.realizedFlowModeFrac = fm;
+        o.shotTimeS = (lg > 0.1) ? 20.0 : 36.0;
+        o.timedOut = false;
+        obs.push_back(o);
+        updateUnifiedMemoryOnShot(mem, &prop, cfg, s == 0u);
+        if (s == 0u) {
+            hasInc = true;
+            incIdx = 0u;
+        } else {
+            const double scNew = soupScore(lg, rReal, pReal);
+            const double scAnc =
+                soupScore(obs[incIdx].observedLogG0, obs[incIdx].realizedRatio, obs[incIdx].realizedPeakPressureBar);
+            const PreferenceLabel lbl =
+                (scNew > scAnc + 0.02) ? PreferenceLabel::NEW_BETTER : PreferenceLabel::ANCHOR_BETTER;
+            cmps.push_back({s, incIdx, lbl, 1.0});
+            updateUnifiedMemoryOnComparison(mem, &prop, lbl, true, true);
+            if (lbl == PreferenceLabel::NEW_BETTER) {
+                incIdx = s;
+            }
+        }
+    }
+
+    // 2. Exact 8-shot PROFILE_LOCKED Big Sur SOUP from Fine (-0.45) parity against Python!
+    struct GoldenLockedStep {
+        double grindStep;
+        double delta;
+        double predLg;
+        const char *regime;
+    };
+    const GoldenLockedStep kGoldenLocked[8] = {
+        {0.000000, 0.000000, -0.250000, "shot1_baseline"},
+        {4.000000, 4.000000, -0.045275, "profile_locked_hw_dial_in"},
+        {10.000000, 6.000000, 0.549822, "profile_locked_hw_dial_in"},
+        {10.500000, 0.500000, 0.599798, "profile_locked_hw_dial_in"},
+        {10.500000, 0.000000, 0.599888, "profile_locked_hold"},
+        {10.500000, 0.000000, 0.599923, "profile_locked_hold"},
+        {10.500000, 0.000000, 0.599941, "profile_locked_hold"},
+        {10.500000, 0.000000, 0.599952, "profile_locked_hold"},
+    };
+
+    UnifiedStackelbergConfig lCfg{};
+    lCfg.mode = UnifiedControlMode::ProfileLocked;
+    lCfg.grindMin = -20.0;
+    lCfg.grindMax = 20.0;
+    lCfg.allowDoseOptimization = false;
+    lCfg.higherIsCoarser = true;
+    const BrewStylePrior soupStyle = BrewStylePrior::soup();
+
+    obs.clear();
+    cmps.clear();
+    mem = UnifiedReplayMemory{};
+    hasInc = false;
+    incIdx = 0u;
+
+    for (std::size_t s = 0u; s < 8u; ++s) {
+        UnifiedStackelbergProposal prop{};
+        const double ts = static_cast<double>(s * 600u);
+        TEST_ASSERT_TRUE(runUnifiedStackelbergStep(obs.data(), obs.size(), cmps.data(), cmps.size(), hasInc, incIdx,
+                                                   mem, lCfg, 0.0, 18.0, &soupStyle, &fv, gPrior, kCfg, true, ts, prop));
+        TEST_ASSERT_TRUE(prop.valid);
+        TEST_ASSERT_EQUAL_INT(static_cast<int>(UnifiedDecisionAxis::HardwareGrindDose), static_cast<int>(prop.axis));
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, kGoldenLocked[s].grindStep, prop.grindStep);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, kGoldenLocked[s].delta, prop.grindDeltaSteps);
+        TEST_ASSERT_DOUBLE_WITHIN(5e-4, kGoldenLocked[s].predLg, prop.predictedLogG0);
+        TEST_ASSERT_EQUAL_STRING(kGoldenLocked[s].regime, prop.acquisitionRegime);
+
+        const double lg = -0.45 + 0.10 * prop.grindStep;
+        UnifiedShotObservation o{};
+        o.timestampS = ts;
+        o.actualGrindStep = prop.grindStep;
+        o.actualDoseG = 18.0;
+        o.hasObservedLogG0 = true;
+        o.observedLogG0 = lg;
+        o.realizedRatio = 3.2;
+        o.realizedPeakPressureBar = 3.2;
+        o.realizedFlowModeFrac = 1.0;
+        o.shotTimeS = (lg < -0.2) ? 58.0 : 22.0;
+        o.timedOut = (lg < -0.2);
+        obs.push_back(o);
+        updateUnifiedMemoryOnShot(mem, &prop, lCfg, s == 0u);
+        if (s == 0u) {
+            hasInc = true;
+            incIdx = 0u;
+        } else {
+            const bool better = std::fabs(lg - 0.55) < std::fabs(obs[incIdx].observedLogG0 - 0.55) - 0.05;
+            const PreferenceLabel lbl = better ? PreferenceLabel::NEW_BETTER : PreferenceLabel::ANCHOR_BETTER;
+            cmps.push_back({s, incIdx, lbl, 1.0});
+            updateUnifiedMemoryOnComparison(mem, &prop, lbl, true, true);
+            if (better) {
+                incIdx = s;
+            }
+        }
+    }
+}
+
+static void test_unified_stackelberg_zero_trust_aging_safety_and_tight_yield_corridor() {
+    FollowerValueSurface fv;
+    TEST_ASSERT_TRUE(loadBundledFollowerValueForTest(fv));
+
+    // 1. Aborted/ignored shots never corrupt Kalman/GP, and invalid inputs are rejected.
+    UnifiedStackelbergConfig cfg{};
+    cfg.mode = UnifiedControlMode::FullAdaptive;
+    cfg.allowDoseOptimization = false;
+    cfg.higherIsCoarser = true;
+
+    UnifiedShotObservation obs[2]{};
+    obs[0].timestampS = 100.0;
+    obs[0].actualGrindStep = 0.0;
+    obs[0].actualDoseG = 18.0;
+    obs[0].hasObservedLogG0 = true;
+    obs[0].observedLogG0 = -0.45;
+    obs[0].realizedRatio = 2.0;
+    obs[0].realizedPeakPressureBar = 9.0;
+
+    obs[1].timestampS = 200.0;
+    obs[1].actualGrindStep = 12.0;
+    obs[1].actualDoseG = 18.0;
+    obs[1].hasObservedLogG0 = true;
+    obs[1].observedLogG0 = 1.30;
+    obs[1].realizedRatio = 0.0;
+    obs[1].realizedPeakPressureBar = 0.0;
+    obs[1].abortedOrIgnored = true;
+
+    UnifiedReplayMemory mem{};
+    UnifiedStackelbergProposal p1{}, p2{};
+    TEST_ASSERT_TRUE(runUnifiedStackelbergStep(obs, 1u, nullptr, 0u, true, 0u, mem, cfg, 0.0, 18.0, nullptr, &fv,
+                                               GrinderHydraulicsPrior{}, KalmanHydraulicsConfig{}, true, 300.0, p1));
+    TEST_ASSERT_TRUE(runUnifiedStackelbergStep(obs, 2u, nullptr, 0u, true, 0u, mem, cfg, 0.0, 18.0, nullptr, &fv,
+                                               GrinderHydraulicsPrior{}, KalmanHydraulicsConfig{}, true, 300.0, p2));
+    TEST_ASSERT_EQUAL_UINT32(1u, static_cast<std::uint32_t>(p2.validObservationCount));
+    TEST_ASSERT_EQUAL_UINT32(1u, static_cast<std::uint32_t>(p2.ignoredObservationCount));
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, p1.kalmanTheta0, p2.kalmanTheta0);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, p1.intent.targetRatio, p2.intent.targetRatio);
+    TEST_ASSERT_DOUBLE_WITHIN(1e-9, p1.intent.maxPressureBar, p2.intent.maxPressureBar);
+
+    // Invalid NaN observation (not ignored) must be rejected cleanly.
+    UnifiedShotObservation badObs = obs[0];
+    badObs.observedLogG0 = std::numeric_limits<double>::quiet_NaN();
+    UnifiedStackelbergProposal pBad{};
+    TEST_ASSERT_FALSE(runUnifiedStackelbergStep(&badObs, 1u, nullptr, 0u, true, 0u, mem, cfg, 0.0, 18.0, nullptr, &fv,
+                                                GrinderHydraulicsPrior{}, KalmanHydraulicsConfig{}, true, 300.0, pBad));
+
+    // 2. Bean aging drift automatically wakes up HardwareGrindDose (finer) WITHOUT false corridor unlock!
+    GrinderHydraulicsPrior gPrior{};
+    gPrior.betaGMean = 0.10;
+    gPrior.betaGStd = 0.03;
+    std::vector<UnifiedShotObservation> agingObs;
+    std::vector<UnifiedComparison> agingCmps;
+    for (int s = 0; s < 3; ++s) {
+        UnifiedShotObservation o{};
+        o.timestampS = static_cast<double>(s) * 86400.0;
+        o.actualGrindStep = 0.0;
+        o.actualDoseG = 18.0;
+        o.hasObservedLogG0 = true;
+        o.observedLogG0 = -0.45;
+        o.realizedRatio = 2.0;
+        o.realizedPeakPressureBar = 9.2;
+        agingObs.push_back(o);
+        if (s > 0) {
+            agingCmps.push_back({static_cast<std::size_t>(s), 0u, PreferenceLabel::TIE, 1.0});
+        }
+    }
+    const double agedLgs[4] = {-0.25, -0.05, 0.15, 0.30};
+    bool wokeFiner = false;
+    for (int k = 0; k < 4; ++k) {
+        UnifiedShotObservation o{};
+        o.timestampS = static_cast<double>((k + 4) * 2) * 86400.0;
+        o.actualGrindStep = 0.0;
+        o.actualDoseG = 18.0;
+        o.hasObservedLogG0 = true;
+        o.observedLogG0 = agedLgs[k];
+        o.realizedRatio = 2.0;
+        o.realizedPeakPressureBar = 9.0;
+        o.shotTimeS = 15.0;
+        agingObs.push_back(o);
+        agingCmps.push_back({agingObs.size() - 1u, 0u, PreferenceLabel::ANCHOR_BETTER, 1.0});
+        UnifiedStackelbergProposal pAge{};
+        TEST_ASSERT_TRUE(runUnifiedStackelbergStep(agingObs.data(), agingObs.size(), agingCmps.data(), agingCmps.size(),
+                                                   true, 0u, mem, cfg, 0.0, 18.0, nullptr, &fv, gPrior,
+                                                   KalmanHydraulicsConfig{}, true, o.timestampS + 86400.0, pAge));
+        if (pAge.axis == UnifiedDecisionAxis::HardwareGrindDose && pAge.grindDeltaSteps < 0.0) {
+            wokeFiner = true;
+            TEST_ASSERT_FALSE(pAge.triggeredCorridorUnlock);
+            break;
+        }
+    }
+    TEST_ASSERT_TRUE(wokeFiner);
+
+    // 3. PolicySafetyConfig tightened yield corridor can ONLY tighten inside hard safety bounds (never widen!).
+    PolicySafetyConfig sc{};
+    sc.minYieldStopG = 15.0f;
+    sc.maxYieldStopG = 85.0f;
+    sc.minYieldRatioMult = 0.50f;
+    sc.maxYieldRatioMult = 2.00f;
+    const float rawHi[4] = {0.0f, 0.0f, +1.0f, -1.0f};
+    const float rawLo[4] = {0.0f, 0.0f, -1.0f, -1.0f};
+    ControlCommand cmdHi{}, cmdLo{}, cmdWiden{};
+    TEST_ASSERT_TRUE(sc.decodeSafeDualActionWithYieldCorridor(rawHi, 6.0f, 3.0f, 50.0f, nullptr, 0.88f, 1.12f, cmdHi));
+    TEST_ASSERT_TRUE(sc.decodeSafeDualActionWithYieldCorridor(rawLo, 6.0f, 3.0f, 50.0f, nullptr, 0.88f, 1.12f, cmdLo));
+    TEST_ASSERT_FLOAT_WITHIN(1e-3f, 56.0f, cmdHi.yieldStopG);
+    TEST_ASSERT_FLOAT_WITHIN(1e-3f, 44.0f, cmdLo.yieldStopG);
+    // Attempt to widen beyond [0.50, 2.00] is strictly clamped back inside hard safety bounds!
+    TEST_ASSERT_TRUE(sc.decodeSafeDualActionWithYieldCorridor(rawHi, 6.0f, 3.0f, 50.0f, nullptr, 0.10f, 4.00f, cmdWiden));
+    TEST_ASSERT_TRUE(cmdWiden.yieldStopG <= 85.0f + 1e-4f);
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -669,5 +975,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_propose_initial_cpbo_exploration_modes_hydraulic_prior_and_bounds);
     RUN_TEST(test_cpbo_identical_points_tie_2d_lock);
     RUN_TEST(test_widened_grinder_slopes_and_blank_microns_prior);
+    // Group E — Unified Switching-Cost Block-Coordinate Stackelberg (Python Bit-Exact Parity & Zero-Trust)
+    RUN_TEST(test_unified_stackelberg_python_bit_exact_parity_with_fv);
+    RUN_TEST(test_unified_stackelberg_zero_trust_aging_safety_and_tight_yield_corridor);
     return UNITY_END();
 }

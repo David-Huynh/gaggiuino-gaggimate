@@ -515,8 +515,26 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
         pt.timestampS = 1794214000 + static_cast<std::int64_t>(p) * 86400;
         pt.hasObservedLogG0 = (p > 0);
         pt.observedLogG0 = -0.35 + 0.25 * static_cast<double>(p);
+        pt.realizedPeakPressureBar = 9.0f - 1.5f * static_cast<float>(p);
+        pt.realizedFlowModeFrac = (p == 2) ? 0.85f : 0.05f;
+        pt.shotTimeS = 26.5f + 2.0f * static_cast<float>(p);
+        pt.timedOut = (p == 1);
         src.points.push_back(pt);
     }
+    src.hasActiveUnifiedIntent = true;
+    src.unifiedIntentRatio = 3.15f;
+    src.unifiedIntentMaxPressureBar = 3.4f;
+    src.unifiedIntentFlowModeBias = 0.80f;
+    src.unifiedIntentTemperatureC = 89.0f;
+    src.unifiedYieldMinMult = 0.88f;
+    src.unifiedYieldMaxMult = 1.12f;
+    src.unifiedLastAxis = 1u;
+    src.unifiedLastHwMoveLost = false;
+    src.unifiedPendingPostUnlock = true;
+    src.unifiedPostUnlockEuboRemaining = 2;
+    src.unifiedShotsSinceIncumbentChange = 1;
+    src.unifiedRequestedIntents.push_back({3.14f, 6.35f});
+    src.unifiedRequestedIntents.push_back({2.95f, 3.78f});
     src.comparisons.push_back({1u, 0u, 0u, false}); // Stage 1 CPBO Dial-In comparison (excluded from H_bean)
     src.comparisons.push_back({2u, 1u, 1u, true});  // Stage 2 Actor fine-tuning comparison (included in H_bean)
     src.hasLatestRecommendation = true;
@@ -577,6 +595,21 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
     TEST_ASSERT_FLOAT_WITHIN(1e-5f, 18.0f, dst.latestRecommendation.nextDoseG);
     TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.68f, dst.latestRecommendation.confidence);
     TEST_ASSERT_TRUE(dst.latestRecommendation.preferenceFeedbackRequired);
+    // V8 realized extraction metrics + unified Stackelberg intent/memory round-trip
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 6.0f, dst.points[2].realizedPeakPressureBar);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.85f, dst.points[2].realizedFlowModeFrac);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 30.5f, dst.points[2].shotTimeS);
+    TEST_ASSERT_TRUE(dst.points[1].timedOut);
+    TEST_ASSERT_FALSE(dst.points[2].timedOut);
+    TEST_ASSERT_TRUE(dst.hasActiveUnifiedIntent);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 3.15f, dst.unifiedIntentRatio);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 3.4f, dst.unifiedIntentMaxPressureBar);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 0.88f, dst.unifiedYieldMinMult);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 1.12f, dst.unifiedYieldMaxMult);
+    TEST_ASSERT_TRUE(dst.unifiedPendingPostUnlock);
+    TEST_ASSERT_EQUAL_INT32(2, dst.unifiedPostUnlockEuboRemaining);
+    TEST_ASSERT_EQUAL_UINT32(2u, static_cast<uint32_t>(dst.unifiedRequestedIntents.size()));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 3.78f, dst.unifiedRequestedIntents[1][1]);
 
     // 1. Single bit flip inside payload must fail CRC32 cleanly.
     auto badCrc = bytes;
@@ -645,14 +678,23 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
     badState = src;
     badState.latestRecommendation.confidence = 1.5f;
     TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
+    badState = src;
+    badState.unifiedIntentRatio = 9.0f;
+    TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
+    badState = src;
+    badState.unifiedLastAxis = 3u;
+    TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badState, tmp));
 
-    // 6. Invalid boolean flag (hasRecByte = 2) with valid CRC must be rejected on decode.
+    // 6. Invalid boolean flag (hasActiveUnifiedIntent = 2) with valid CRC must be rejected on decode.
     {
         OnBoardStateCodec::PersistedState noRecSrc = src;
         noRecSrc.hasLatestRecommendation = false;
+        noRecSrc.hasActiveUnifiedIntent = false;
+        noRecSrc.unifiedRequestedIntents.clear();
         std::vector<std::uint8_t> badFlagBytes;
         TEST_ASSERT_TRUE(OnBoardStateCodec::encode(noRecSrc, badFlagBytes));
-        badFlagBytes.back() = 2u;
+        // V8 tail (with 0 requested intents) is 38 bytes: [hasUnified(1), 6*float(24), axis(1), lost(1), pend(1), euboRem(4), sinceInc(4), reqCnt(2)].
+        badFlagBytes[badFlagBytes.size() - 38u] = 2u;
         const std::uint32_t payloadLen =
             static_cast<std::uint32_t>(badFlagBytes.size() - OnBoardStateCodec::HEADER_SIZE);
         const std::uint32_t crc =
@@ -661,7 +703,7 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
         TEST_ASSERT_FALSE(OnBoardStateCodec::decode(badFlagBytes.data(), badFlagBytes.size(), dst));
     }
 
-    // 7. Backward compatibility: valid V5 & V6 binary states WITH points decode cleanly under V7 codec!
+    // 7. Backward compatibility: valid V5, V6, & V7 binary states WITH points decode cleanly under V8 codec!
     {
         OnBoardStateCodec::PersistedState onePt = src;
         onePt.points.resize(1);
@@ -669,23 +711,37 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
         onePt.comparisons.clear();
         onePt.bestPointIndex = 0u;
         onePt.hasLatestRecommendation = false;
-        std::vector<std::uint8_t> v7Bytes;
-        TEST_ASSERT_TRUE(OnBoardStateCodec::encode(onePt, v7Bytes));
-        // Tail layout for 1 point + 0 comparisons + no rec:
-        // [recipeConfirmed(1), hasA3Embedding(1), timestampS(8), hasObservedLogG0(1), observedLogG0(8), cmpCount(2), hasRec(1)].
-        // Removing the 17 V7 bytes [end()-20, end()-3) yields exact V6; removing 18 bytes [end()-21, end()-3) yields exact V5.
-        auto makeLegacy = [&](std::size_t removeCount, std::uint16_t legacyVer) {
-            std::vector<std::uint8_t> b = v7Bytes;
-            b.erase(b.end() - static_cast<std::ptrdiff_t>(3u + removeCount), b.end() - 3);
+        onePt.hasActiveUnifiedIntent = false;
+        onePt.unifiedRequestedIntents.clear();
+        std::vector<std::uint8_t> v8Bytes;
+        TEST_ASSERT_TRUE(OnBoardStateCodec::encode(onePt, v8Bytes));
+        // Strip the 38-byte V8 state tail AND the 13-byte V8 point suffix [peakP(4), flowFrac(4), shotTime(4), timedOut(1)]
+        // immediately before [cmpCount(2), hasRec(1)] to produce an exact legacy V7 buffer!
+        std::vector<std::uint8_t> v7Bytes = v8Bytes;
+        v7Bytes.resize(v7Bytes.size() - 38u); // drop V8 unified tail
+        v7Bytes.erase(v7Bytes.end() - 16, v7Bytes.end() - 3); // drop 13-byte V8 point suffix before [cmpCount(2), hasRec(1)]
+        auto reheader = [](std::vector<std::uint8_t> b, std::uint16_t ver) {
             const std::uint32_t plen = static_cast<std::uint32_t>(b.size() - OnBoardStateCodec::HEADER_SIZE);
             const std::uint32_t crc = OnBoardStateCodec::crc32(b.data() + OnBoardStateCodec::HEADER_SIZE, plen);
-            std::memcpy(b.data() + 4, &legacyVer, sizeof(legacyVer));
+            std::memcpy(b.data() + 4, &ver, sizeof(ver));
             std::memcpy(b.data() + 8, &plen, sizeof(plen));
             std::memcpy(b.data() + 12, &crc, sizeof(crc));
             return b;
         };
+        v7Bytes = reheader(v7Bytes, 7u);
+        OnBoardStateCodec::PersistedState v7Dst;
+        TEST_ASSERT_TRUE(OnBoardStateCodec::decode(v7Bytes.data(), v7Bytes.size(), v7Dst));
+        TEST_ASSERT_EQUAL_UINT32(1u, static_cast<uint32_t>(v7Dst.points.size()));
+        TEST_ASSERT_FALSE(v7Dst.hasActiveUnifiedIntent);
+        TEST_ASSERT_FLOAT_WITHIN(1e-4f, 9.0f, v7Dst.points[0].realizedPeakPressureBar);
 
-        const auto v6Bytes = makeLegacy(17u, 6u);
+        auto makeLegacyFromV7 = [&](std::size_t removeCount, std::uint16_t legacyVer) {
+            std::vector<std::uint8_t> b = v7Bytes;
+            b.erase(b.end() - static_cast<std::ptrdiff_t>(3u + removeCount), b.end() - 3);
+            return reheader(b, legacyVer);
+        };
+
+        const auto v6Bytes = makeLegacyFromV7(17u, 6u);
         OnBoardStateCodec::PersistedState v6Dst;
         TEST_ASSERT_TRUE(OnBoardStateCodec::decode(v6Bytes.data(), v6Bytes.size(), v6Dst));
         TEST_ASSERT_EQUAL_UINT32(1u, static_cast<uint32_t>(v6Dst.points.size()));
@@ -693,7 +749,7 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
         TEST_ASSERT_FALSE(v6Dst.points[0].hasObservedLogG0);
         TEST_ASSERT_EQUAL_INT64(0, v6Dst.points[0].timestampS);
 
-        const auto v5Bytes = makeLegacy(18u, 5u);
+        const auto v5Bytes = makeLegacyFromV7(18u, 5u);
         OnBoardStateCodec::PersistedState v5Dst;
         TEST_ASSERT_TRUE(OnBoardStateCodec::decode(v5Bytes.data(), v5Bytes.size(), v5Dst));
         TEST_ASSERT_EQUAL_UINT32(1u, static_cast<uint32_t>(v5Dst.points.size()));

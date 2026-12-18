@@ -114,6 +114,15 @@ struct PolicySafetyConfig {
     bool decodeSafeDualAction(const float *rawActionNorm4, float previousPressureBar, float previousFlowMlS,
                               float targetYieldHintG, const BrewStylePrior *stylePrior, ControlCommand &outCmd,
                               float dtS = 0.25f) const;
+
+    /// Decode a dual-limit action with an optional tightened yield corridor `[overrideMinMult, overrideMaxMult]`.
+    /// Zero-trust invariant: overrides can ONLY tighten inside `[minYieldRatioMult, maxYieldRatioMult]` and
+    /// `[minYieldStopG, maxYieldStopG]` (never widen past hard safety bounds).
+    bool decodeSafeDualActionWithYieldCorridor(const float *rawActionNorm4, float previousPressureBar,
+                                               float previousFlowMlS, float targetYieldHintG,
+                                               const BrewStylePrior *stylePrior, float overrideMinYieldMult,
+                                               float overrideMaxYieldMult, ControlCommand &outCmd,
+                                               float dtS = 0.25f) const;
 };
 
 /// Canonical 4 Hz live telemetry inputs for one closed-loop NEUBAY Actor tick.
@@ -253,6 +262,12 @@ class NeubayActorRuntime {
     bool actSafe(const LivePolicyTelemetry &telemetry, const float *beanContext, std::size_t beanContextLen,
                  const BrewStylePrior *stylePrior, NeubayActorWorkspace &workspace, ControlCommand &outCmd,
                  float dtS = 0.25f) const;
+
+    /// Closed-loop step with an optional tightened yield ratio corridor (strictly intersected inside hard safety bounds).
+    bool actSafeWithYieldCorridor(const LivePolicyTelemetry &telemetry, const float *beanContext,
+                                  std::size_t beanContextLen, const BrewStylePrior *stylePrior,
+                                  float overrideMinYieldMult, float overrideMaxYieldMult,
+                                  NeubayActorWorkspace &workspace, ControlCommand &outCmd, float dtS = 0.25f) const;
 
   private:
     /// Compact 2D weight matrix supporting both legacy FP32 and per-channel symmetric INT8 (`[-127, +127]`).

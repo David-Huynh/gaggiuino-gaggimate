@@ -43,10 +43,10 @@ ProfileHydraulicTarget deriveProfileHydraulicTarget(const BrewStylePrior &styleP
     const double expectedYield = dose * ratio;
 
     // Open Adaptive (wide pressure + adaptive mode) -> intentionally uninformative.
-    if (stylePrior.primaryPumpMode == StylePumpMode::Adaptive && maxP >= 9.0 && minP <= 1.5 && maxQ >= 6.5) {
-        out.targetConductance = 0.70;
-        out.logConductanceTarget = std::log(0.70);
-        out.logConductanceSigma = 1.00;
+    if (stylePrior.primaryPumpMode == StylePumpMode::Adaptive && minP <= 1.0 && maxP >= 9.5) {
+        out.targetConductance = 0.60;
+        out.logConductanceTarget = std::log(0.60);
+        out.logConductanceSigma = 1.20;
         out.isInformative = false;
         out.reason = "open_adaptive_unconstrained";
         return out;
@@ -54,14 +54,14 @@ ProfileHydraulicTarget deriveProfileHydraulicTarget(const BrewStylePrior &styleP
 
     // Case 1: Low-pressure SOUP / sprover (max_p <= 3.8 bar).
     if (maxP <= 3.8) {
-        const double pRef = std::max(0.8, std::min(1.6, 0.45 * maxP));
-        const double qRef = std::max(1.8, std::min(3.5, std::min(expectedYield / 20.0, 0.50 * maxQ)));
-        const double gTarget = std::clamp(qRef / std::sqrt(pRef), 1.30, 2.60);
+        const double pRef = std::max(0.8, std::min(2.0, 0.58 * maxP));
+        const double qRef = std::max(1.8, std::min(3.2, expectedYield / 22.0));
+        const double gTarget = std::clamp(qRef / std::sqrt(pRef), 1.35, 2.60);
         out.targetConductance = gTarget;
         out.logConductanceTarget = std::log(gTarget);
         out.logConductanceSigma = 0.35;
         out.isInformative = true;
-        out.reason = "soup_low_pressure";
+        out.reason = "soup_low_pressure_high_flow";
         return out;
     }
 

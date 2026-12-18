@@ -536,6 +536,29 @@ bool Settings::setRLLiveAssistPumpModeKey(const String &modeKey) {
     return false;
 }
 
+int Settings::getRLUnifiedControlMode() const { return (rlUnifiedControlMode.get() == 1) ? 1 : 0; }
+
+String Settings::getRLUnifiedControlModeKey() const {
+    return (getRLUnifiedControlMode() == 1) ? "full_adaptive" : "profile_locked";
+}
+
+void Settings::setRLUnifiedControlMode(const int mode) { rlUnifiedControlMode.set((mode == 1) ? 1 : 0); }
+
+bool Settings::setRLUnifiedControlModeKey(const String &modeKey) {
+    String key = modeKey;
+    key.trim();
+    key.toLowerCase();
+    if (key == "profile_locked") {
+        rlUnifiedControlMode.set(0);
+        return true;
+    }
+    if (key == "full_adaptive") {
+        rlUnifiedControlMode.set(1);
+        return true;
+    }
+    return false;
+}
+
 void Settings::setRLBeanContextId(const String &contextId) {
     // Reset manual Taste Learning whenever switching to a new/different bean so fresh-bag
     // manual grind dial-in shots never inadvertently pollute H_bean.

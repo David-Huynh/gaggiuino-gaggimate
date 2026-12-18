@@ -14,11 +14,12 @@ namespace OnBoardStateCodec {
 
 constexpr std::uint32_t MAGIC = 0x314C5245u; // "ERL1"
 constexpr std::uint16_t MIN_SUPPORTED_FORMAT_VERSION = 5u;
-constexpr std::uint16_t FORMAT_VERSION = 7u; // V7: persists shot timestamp + canonical Darcy-Forchheimer log(G_0)
+constexpr std::uint16_t FORMAT_VERSION = 8u; // V8: persists realized extraction metrics + unified Stackelberg intent/memory
 constexpr std::size_t HEADER_SIZE = 16;
 constexpr std::size_t MAX_ENCODED_BYTES = 64u * 1024u;
 constexpr std::size_t MAX_POINTS = 40;
 constexpr std::size_t MAX_COMPARISONS = 48;
+constexpr std::size_t MAX_UNIFIED_REQUESTED_INTENTS = 16;
 constexpr std::size_t MAX_STRING_LEN = 256;
 constexpr std::size_t TASTE_TARGET_COUNT = 14;
 constexpr std::size_t PHI0_DIM = 9;
@@ -45,6 +46,11 @@ struct PersistedPoint {
     std::int64_t timestampS = 0;
     bool hasObservedLogG0 = false;
     double observedLogG0 = -0.25;
+    // V8 realized extraction telemetry for UnifiedStackelbergController
+    float realizedPeakPressureBar = 9.0f;
+    float realizedFlowModeFrac = 0.0f;
+    float shotTimeS = 28.0f;
+    bool timedOut = false;
 };
 
 struct PersistedComparison {
@@ -112,6 +118,21 @@ struct PersistedState {
 
     bool hasLatestRecommendation = false;
     PersistedRecommendation latestRecommendation;
+
+    // V8 Unified Switching-Cost Stackelberg active live intent + hysteresis memory
+    bool hasActiveUnifiedIntent = false;
+    float unifiedIntentRatio = 2.0f;
+    float unifiedIntentMaxPressureBar = 9.0f;
+    float unifiedIntentFlowModeBias = 0.45f;
+    float unifiedIntentTemperatureC = 92.5f;
+    float unifiedYieldMinMult = 0.88f;
+    float unifiedYieldMaxMult = 1.12f;
+    std::uint8_t unifiedLastAxis = 1u; // 0=HardwareGrindDose, 1=ProfileIntent
+    bool unifiedLastHwMoveLost = false;
+    bool unifiedPendingPostUnlock = false;
+    std::int32_t unifiedPostUnlockEuboRemaining = 0;
+    std::int32_t unifiedShotsSinceIncumbentChange = 0;
+    std::vector<std::array<float, 2>> unifiedRequestedIntents; // [ratio, maxP] at current hardware setting
 };
 
 inline std::uint32_t crc32(const std::uint8_t *data, std::size_t len) {
@@ -240,6 +261,34 @@ inline bool validateState(const PersistedState &st) {
             (!std::isfinite(pt.observedLogG0) || pt.observedLogG0 < -3.0 || pt.observedLogG0 > 3.5)) {
             return false;
         }
+        if (!std::isfinite(pt.realizedPeakPressureBar) || pt.realizedPeakPressureBar < 0.0f ||
+            pt.realizedPeakPressureBar > 14.0f || !std::isfinite(pt.realizedFlowModeFrac) ||
+            pt.realizedFlowModeFrac < 0.0f || pt.realizedFlowModeFrac > 1.0f || !std::isfinite(pt.shotTimeS) ||
+            pt.shotTimeS < 0.0f || pt.shotTimeS > 240.0f) {
+            return false;
+        }
+    }
+    if (st.unifiedLastAxis > 1u || st.unifiedPostUnlockEuboRemaining < 0 || st.unifiedPostUnlockEuboRemaining > 16 ||
+        st.unifiedShotsSinceIncumbentChange < 0 || st.unifiedRequestedIntents.size() > MAX_UNIFIED_REQUESTED_INTENTS) {
+        return false;
+    }
+    if (st.hasActiveUnifiedIntent) {
+        if (!std::isfinite(st.unifiedIntentRatio) || st.unifiedIntentRatio < 1.2f || st.unifiedIntentRatio > 4.2f ||
+            !std::isfinite(st.unifiedIntentMaxPressureBar) || st.unifiedIntentMaxPressureBar < 1.5f ||
+            st.unifiedIntentMaxPressureBar > 10.5f || !std::isfinite(st.unifiedIntentFlowModeBias) ||
+            st.unifiedIntentFlowModeBias < 0.0f || st.unifiedIntentFlowModeBias > 1.0f ||
+            !std::isfinite(st.unifiedIntentTemperatureC) || st.unifiedIntentTemperatureC < 80.0f ||
+            st.unifiedIntentTemperatureC > 100.0f || !std::isfinite(st.unifiedYieldMinMult) ||
+            !std::isfinite(st.unifiedYieldMaxMult) || st.unifiedYieldMinMult < 0.4f ||
+            st.unifiedYieldMaxMult > 2.2f || st.unifiedYieldMaxMult <= st.unifiedYieldMinMult) {
+            return false;
+        }
+    }
+    for (const auto &req : st.unifiedRequestedIntents) {
+        if (!std::isfinite(req[0]) || !std::isfinite(req[1]) || req[0] < 1.0f || req[0] > 5.0f || req[1] < 1.0f ||
+            req[1] > 12.0f) {
+            return false;
+        }
     }
     for (const auto &cmp : st.comparisons) {
         if (cmp.newIndex >= st.points.size() || cmp.anchorIndex >= st.points.size() || cmp.newIndex == cmp.anchorIndex ||
@@ -349,6 +398,10 @@ inline bool encode(const PersistedState &st, std::vector<std::uint8_t> &outBytes
         detail::appendPod<std::int64_t>(payload, pt.timestampS);
         detail::appendPod<std::uint8_t>(payload, pt.hasObservedLogG0 ? 1u : 0u);
         detail::appendPod<double>(payload, pt.observedLogG0);
+        detail::appendPod<float>(payload, pt.realizedPeakPressureBar);
+        detail::appendPod<float>(payload, pt.realizedFlowModeFrac);
+        detail::appendPod<float>(payload, pt.shotTimeS);
+        detail::appendPod<std::uint8_t>(payload, pt.timedOut ? 1u : 0u);
     }
 
     detail::appendPod<std::uint16_t>(payload, static_cast<std::uint16_t>(st.comparisons.size()));
@@ -377,6 +430,25 @@ inline bool encode(const PersistedState &st, std::vector<std::uint8_t> &outBytes
         detail::appendPod<float>(payload, r.targetRatio);
         detail::appendPod<float>(payload, r.confidence);
         detail::appendPod<std::uint8_t>(payload, r.preferenceFeedbackRequired ? 1u : 0u);
+    }
+
+    // V8 Unified Stackelberg active intent + replay hysteresis memory
+    detail::appendPod<std::uint8_t>(payload, st.hasActiveUnifiedIntent ? 1u : 0u);
+    detail::appendPod<float>(payload, st.unifiedIntentRatio);
+    detail::appendPod<float>(payload, st.unifiedIntentMaxPressureBar);
+    detail::appendPod<float>(payload, st.unifiedIntentFlowModeBias);
+    detail::appendPod<float>(payload, st.unifiedIntentTemperatureC);
+    detail::appendPod<float>(payload, st.unifiedYieldMinMult);
+    detail::appendPod<float>(payload, st.unifiedYieldMaxMult);
+    detail::appendPod<std::uint8_t>(payload, st.unifiedLastAxis);
+    detail::appendPod<std::uint8_t>(payload, st.unifiedLastHwMoveLost ? 1u : 0u);
+    detail::appendPod<std::uint8_t>(payload, st.unifiedPendingPostUnlock ? 1u : 0u);
+    detail::appendPod<std::int32_t>(payload, st.unifiedPostUnlockEuboRemaining);
+    detail::appendPod<std::int32_t>(payload, st.unifiedShotsSinceIncumbentChange);
+    detail::appendPod<std::uint16_t>(payload, static_cast<std::uint16_t>(st.unifiedRequestedIntents.size()));
+    for (const auto &req : st.unifiedRequestedIntents) {
+        detail::appendPod<float>(payload, req[0]);
+        detail::appendPod<float>(payload, req[1]);
     }
 
     if (HEADER_SIZE + payload.size() > MAX_ENCODED_BYTES) {
@@ -542,6 +614,18 @@ inline bool decode(const std::uint8_t *data, std::size_t size, PersistedState &o
             pt.hasObservedLogG0 = false;
             pt.observedLogG0 = -0.25;
         }
+        if (version >= 8u) {
+            if (!rd.readPod(pt.realizedPeakPressureBar) || !rd.readPod(pt.realizedFlowModeFrac) ||
+                !rd.readPod(pt.shotTimeS) || !rd.readPod(bFlag) || bFlag > 1u) {
+                return false;
+            }
+            pt.timedOut = (bFlag != 0u);
+        } else {
+            pt.realizedPeakPressureBar = 9.0f;
+            pt.realizedFlowModeFrac = 0.0f;
+            pt.shotTimeS = 28.0f;
+            pt.timedOut = false;
+        }
     }
 
     std::uint16_t cmpCount = 0;
@@ -572,6 +656,40 @@ inline bool decode(const std::uint8_t *data, std::size_t size, PersistedState &o
             return false;
         }
         r.preferenceFeedbackRequired = (bFlag != 0u);
+    }
+
+    if (version >= 8u) {
+        if (!rd.readPod(bFlag) || bFlag > 1u) {
+            return false;
+        }
+        st.hasActiveUnifiedIntent = (bFlag != 0u);
+        if (!rd.readPod(st.unifiedIntentRatio) || !rd.readPod(st.unifiedIntentMaxPressureBar) ||
+            !rd.readPod(st.unifiedIntentFlowModeBias) || !rd.readPod(st.unifiedIntentTemperatureC) ||
+            !rd.readPod(st.unifiedYieldMinMult) || !rd.readPod(st.unifiedYieldMaxMult) ||
+            !rd.readPod(st.unifiedLastAxis) || !rd.readPod(bFlag) || bFlag > 1u) {
+            return false;
+        }
+        st.unifiedLastHwMoveLost = (bFlag != 0u);
+        if (!rd.readPod(bFlag) || bFlag > 1u) {
+            return false;
+        }
+        st.unifiedPendingPostUnlock = (bFlag != 0u);
+        if (!rd.readPod(st.unifiedPostUnlockEuboRemaining) || !rd.readPod(st.unifiedShotsSinceIncumbentChange)) {
+            return false;
+        }
+        std::uint16_t reqCount = 0u;
+        if (!rd.readPod(reqCount) || reqCount > MAX_UNIFIED_REQUESTED_INTENTS) {
+            return false;
+        }
+        st.unifiedRequestedIntents.resize(reqCount);
+        for (std::uint16_t i = 0u; i < reqCount; ++i) {
+            if (!rd.readPod(st.unifiedRequestedIntents[i][0]) || !rd.readPod(st.unifiedRequestedIntents[i][1])) {
+                return false;
+            }
+        }
+    } else {
+        st.hasActiveUnifiedIntent = false;
+        st.unifiedRequestedIntents.clear();
     }
 
     if (rd.remaining() != 0u || !detail::validateState(st)) {

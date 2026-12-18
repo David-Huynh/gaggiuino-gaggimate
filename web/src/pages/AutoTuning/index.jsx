@@ -889,6 +889,10 @@ export function AutoTuning() {
     settings.rlLiveAssistPumpMode === 'flow_only'
       ? settings.rlLiveAssistPumpMode
       : 'adaptive';
+  const unifiedControlMode =
+    settings.rlUnifiedControlMode === 'full_adaptive' ? 'full_adaptive' : 'profile_locked';
+  const isFullAdaptive = unifiedControlMode === 'full_adaptive';
+  const hasUnifiedIntent = isFullAdaptive && !!settings.rlUnifiedHasActiveIntent;
   const recipeDomain = settings.rlRecipeDomain || DEFAULT_RECIPE_DOMAIN;
   const doseTarget = optionalNumber(doseTargetDraft);
   const doseTargetValid =
@@ -954,19 +958,24 @@ export function AutoTuning() {
             <StatusPill tone='primary'>{providerLabel(settings.rlProviderMode)}</StatusPill>
             <StatusPill
               tone={
-                settings.rlCPBOLocallyConverged
+                !isFullAdaptive && settings.rlCPBOLocallyConverged
                   ? 'primary'
                   : dialInOn
                     ? 'success'
                     : 'neutral'
               }
             >
-              {settings.rlCPBOLocallyConverged
+              {!isFullAdaptive && settings.rlCPBOLocallyConverged
                 ? 'Dial-In: Converged'
                 : dialInOn
                   ? 'Dial-In: On'
                   : 'Dial-In: Off'}
             </StatusPill>
+            {isLiveAssistCapable && (
+              <StatusPill tone={isFullAdaptive ? 'primary' : 'neutral'}>
+                {isFullAdaptive ? 'Scope: Full-Adaptive' : 'Scope: Profile-Locked'}
+              </StatusPill>
+            )}
             {isLiveAssistCapable && (
               <StatusPill tone={liveAssistOn ? 'warning' : 'neutral'}>
                 {liveAssistOn
@@ -1029,15 +1038,58 @@ export function AutoTuning() {
           }
         >
           <div className='space-y-3'>
+            {isLiveAssistCapable && (
+              <div className='bg-base-200/60 space-y-2 rounded-md p-2.5'>
+                <div className='flex items-center justify-between gap-2'>
+                  <span className='text-xs font-medium tracking-wide uppercase opacity-75'>
+                    Optimization scope
+                  </span>
+                  <span className='text-xs opacity-65'>
+                    {isFullAdaptive ? 'No Stage 1/2 gate' : 'Equipped profile pinned'}
+                  </span>
+                </div>
+                <div
+                  className='join grid grid-cols-2'
+                  role='group'
+                  aria-label='Auto-Tuning optimization scope'
+                >
+                  {[
+                    { key: 'profile_locked', label: 'Profile-Locked' },
+                    { key: 'full_adaptive', label: 'Full-Adaptive' },
+                  ].map(opt => (
+                    <button
+                      key={opt.key}
+                      type='button'
+                      className={`btn btn-xs join-item ${
+                        unifiedControlMode === opt.key ? 'btn-primary' : 'btn-outline'
+                      }`}
+                      disabled={busy}
+                      aria-pressed={unifiedControlMode === opt.key}
+                      onClick={() => {
+                        if (unifiedControlMode !== opt.key) {
+                          run('req:rl:onboard:mode', { unified_control_mode: opt.key });
+                        }
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <p className='text-sm opacity-80'>
               {dialInOn
                 ? liveAssistOn
-                  ? 'Stage 1 (Full Auto-Tuning): tunes grind and dose (2D) using hydraulic Kalman + follower value surface while Live Assist stays steady on live puck physics, then hands off automatically to taste learning when converged or locked.'
+                  ? isFullAdaptive
+                    ? 'Full-Adaptive Unified Stackelberg: jointly tunes grind/dose and live pressure, ratio & flow style (including Flow-Mode SOUP) with one axis per shot and no Stage 1/2 gate.'
+                    : 'Profile-Locked Dial-In: tunes grind and dose (2D) for your equipped profile using hydraulic Kalman + follower value surface while Live Assist tracks live puck physics.'
                   : 'Active (Dial-In Only): asks post-shot taste comparisons and tunes grind and dose (2D) while keeping your profile target yield locked.'
                 : liveAssistOn && activeBean && tasteLearningOn
-                  ? settings.rlCPBOLocallyConverged || settings.rlRestoreBestStatus === 'restored'
-                    ? 'Stage 2 (Recipe Locked): Dial-In is done; Live Assist is learning your per-bean taste with no grind or dose prompts.'
-                    : 'Off (manual grind & dose): Live Assist is learning your per-bean taste from lightweight post-shot comparisons.'
+                  ? isFullAdaptive
+                    ? 'Full-Adaptive (grind locked): Live Assist explores and refines live pressure, ratio & flow style from post-shot comparisons with zero grind/dose prompts.'
+                    : settings.rlCPBOLocallyConverged || settings.rlRestoreBestStatus === 'restored'
+                      ? 'Stage 2 (Recipe Locked): Dial-In is done; Live Assist is learning your per-bean taste with no grind or dose prompts.'
+                      : 'Off (manual grind & dose): Live Assist is learning your per-bean taste from lightweight post-shot comparisons.'
                   : activeBean
                     ? 'Off: grind and dose stay manual with no Dial-In prompts.'
                     : 'Select a bean below to enable Dial-In or per-bean taste learning.'}
@@ -1112,16 +1164,38 @@ export function AutoTuning() {
               <p className='opacity-80'>
                 {liveAssistOn
                   ? dialInOn
-                    ? 'On (Stage 1 — Steady): runs the 4 Hz policy from live puck physics and your profile prior while Dial-In tunes grind and dose.'
+                    ? isFullAdaptive
+                      ? 'On (Full-Adaptive): executes the live 4 Hz policy toward the active target ratio, pressure cap & flow mode while Unified Stackelberg shifts grind only when needed.'
+                      : 'On (Profile-Locked): runs the 4 Hz policy from live puck physics and your equipped profile while Dial-In tunes grind and dose.'
                     : tasteLearningOn && activeBean
-                      ? 'On (Learning Taste): runs the 4 Hz policy and personalizes extraction to your bean from post-shot comparisons.'
+                      ? isFullAdaptive
+                        ? 'On (Full-Adaptive · Taste Learning): tunes live pressure, ratio & flow style directly from post-shot comparisons.'
+                        : 'On (Learning Taste): runs the 4 Hz policy and personalizes extraction to your bean from post-shot comparisons.'
                       : 'On (No Learning): runs the 4 Hz policy from live puck physics with zero post-shot prompts.'
                   : shadowLoggingOn
                     ? 'Off: pump follows your profile untouched. Shadow logging is on in the background (configurable in Advanced).'
                     : 'Off: pump follows your profile untouched (4 Hz controller idle).'}
               </p>
 
-              {liveAssistOn && dialInOn && (
+              {hasUnifiedIntent && (
+                <div className='bg-base-200/70 space-y-1 rounded-md px-3 py-2 text-xs'>
+                  <div className='flex items-center justify-between gap-2'>
+                    <span className='font-medium'>Next shot live style target</span>
+                    <span className='badge badge-primary badge-xs'>
+                      {settings.rlUnifiedIntentFlowMode ? 'Flow' : 'Adaptive'}
+                    </span>
+                  </div>
+                  <div className='opacity-80'>
+                    Ratio {formatNumber(settings.rlUnifiedIntentRatio, 2)}x · Max pressure{' '}
+                    {formatNumber(settings.rlUnifiedIntentMaxP, 1, 'bar')}
+                    {settings.rlUnifiedLastAxis
+                      ? ` · Last move: ${settings.rlUnifiedLastAxis === 'hardware_grind_dose' ? 'Grind / Dose' : 'Live Style'}`
+                      : ''}
+                  </div>
+                </div>
+              )}
+
+              {liveAssistOn && dialInOn && !isFullAdaptive && (
                 <div className='bg-base-200/70 rounded-md px-3 py-2 text-xs opacity-80'>
                   Per-bean taste learning unlocks automatically in Stage 2 once Dial-In converges or you lock the best recipe.
                 </div>

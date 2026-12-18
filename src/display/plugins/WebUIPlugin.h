@@ -216,6 +216,12 @@ class WebUIPlugin : public Plugin {
     int rlOnBoardLastCpboMs = 0;
     bool rlOnBoardPersisted = false;
 #endif
+    bool rlUnifiedHasActiveIntent = false;
+    float rlUnifiedIntentRatio = 2.0f;
+    float rlUnifiedIntentMaxP = 9.0f;
+    bool rlUnifiedIntentFlowMode = false;
+    String rlUnifiedLastAxis = "";
+    String rlUnifiedLastRegime = "";
     String rlRuntimeHealthStatus = "";
     String rlRuntimeHealthSummary = "";
     String rlRuntimeHealthWarningsJson = "[]";

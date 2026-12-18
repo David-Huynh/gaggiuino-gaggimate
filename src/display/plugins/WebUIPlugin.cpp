@@ -792,6 +792,13 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
         doc["rlOnBoardShadowLogging"] = settings.isRLOnBoardShadowLogging();
         doc["rlOnBoardTasteLearning"] = settings.isRLOnBoardTasteLearning();
         doc["rlLiveAssistPumpMode"] = settings.getRLLiveAssistPumpModeKey();
+        doc["rlUnifiedControlMode"] = settings.getRLUnifiedControlModeKey();
+        doc["rlUnifiedHasActiveIntent"] = rlUnifiedHasActiveIntent;
+        doc["rlUnifiedIntentRatio"] = rlUnifiedIntentRatio;
+        doc["rlUnifiedIntentMaxP"] = rlUnifiedIntentMaxP;
+        doc["rlUnifiedIntentFlowMode"] = rlUnifiedIntentFlowMode;
+        doc["rlUnifiedLastAxis"] = rlUnifiedLastAxis;
+        doc["rlUnifiedLastRegime"] = rlUnifiedLastRegime;
         doc["rlOnBoardActorHistoryPairs"] = rlOnBoardActorHistoryPairs;
         doc["rlOnBoardPriorLoaded"] = rlOnBoardPriorLoaded;
         doc["rlOnBoardControlMode"] =
@@ -1043,6 +1050,12 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
             rlOnBoardLastCpboMs = event.getInt("onboard_last_cpbo_ms");
             rlOnBoardPersisted = event.getInt("onboard_persisted") > 0;
             rlOnBoardPriorLoaded = event.getInt("onboard_prior_loaded") > 0;
+            rlUnifiedHasActiveIntent = event.getInt("unified_has_active_intent") > 0;
+            rlUnifiedIntentRatio = event.getFloat("unified_intent_ratio");
+            rlUnifiedIntentMaxP = event.getFloat("unified_intent_max_p");
+            rlUnifiedIntentFlowMode = event.getInt("unified_intent_flow_mode") > 0;
+            rlUnifiedLastAxis = event.getString("unified_last_axis");
+            rlUnifiedLastRegime = event.getString("unified_last_regime");
         }
 #else
         const bool onBoardPresent = false;
@@ -1156,6 +1169,13 @@ void WebUIPlugin::setup(Controller *_controller, PluginManager *_pluginManager) 
         doc["rlOnBoardShadowLogging"] = settings.isRLOnBoardShadowLogging();
         doc["rlOnBoardTasteLearning"] = settings.isRLOnBoardTasteLearning();
         doc["rlLiveAssistPumpMode"] = settings.getRLLiveAssistPumpModeKey();
+        doc["rlUnifiedControlMode"] = settings.getRLUnifiedControlModeKey();
+        doc["rlUnifiedHasActiveIntent"] = rlUnifiedHasActiveIntent;
+        doc["rlUnifiedIntentRatio"] = rlUnifiedIntentRatio;
+        doc["rlUnifiedIntentMaxP"] = rlUnifiedIntentMaxP;
+        doc["rlUnifiedIntentFlowMode"] = rlUnifiedIntentFlowMode;
+        doc["rlUnifiedLastAxis"] = rlUnifiedLastAxis;
+        doc["rlUnifiedLastRegime"] = rlUnifiedLastRegime;
         doc["rlOnBoardControlMode"] =
             liveAssistControlModeStr(rlOnBoardPriorLoaded, settings.isRLOnBoardShadowOnly());
         doc["rlOnBoardActorHistoryPairs"] = rlOnBoardActorHistoryPairs;
@@ -3081,6 +3101,7 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
             const bool hasShadowLogging = request["shadow_logging"].is<bool>();
             const bool hasTasteLearning = request["taste_learning"].is<bool>();
             const bool hasPumpMode = request["live_assist_pump_mode"].is<const char *>();
+            const bool hasUnifiedMode = request["unified_control_mode"].is<const char *>();
             const bool hasClearTasteHistory =
                 request["clear_taste_history"].is<bool>() && request["clear_taste_history"].as<bool>();
             const bool hasResetSpline = request["reset_spline"].is<bool>() && request["reset_spline"].as<bool>();
@@ -3095,10 +3116,10 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
             const bool offBoardMode = router.routeOffBoardTransport();
             const bool offBoardLiveReady = offBoardMode && rlAddonOnline && rlOffBoardLiveAssistReady;
             const bool liveAssistAvailable = onBoardReady || offBoardLiveReady;
-            if (!hasShadow && !hasShadowLogging && !hasTasteLearning && !hasPumpMode && !hasClearTasteHistory &&
-                !hasResetSpline) {
-                response["error"] = F("shadow_only, shadow_logging, taste_learning, live_assist_pump_mode, clear_taste_history, or reset_spline is required");
-            } else if (!liveAssistAvailable && !offBoardMode) {
+            if (!hasShadow && !hasShadowLogging && !hasTasteLearning && !hasPumpMode && !hasUnifiedMode &&
+                !hasClearTasteHistory && !hasResetSpline) {
+                response["error"] = F("shadow_only, shadow_logging, taste_learning, live_assist_pump_mode, unified_control_mode, clear_taste_history, or reset_spline is required");
+            } else if (!liveAssistAvailable && !offBoardMode && !hasUnifiedMode) {
                 response["error"] = F("EspressoRL Live Assist is not available in the current provider mode");
             } else {
                 bool ok = true;
@@ -3162,6 +3183,18 @@ void WebUIPlugin::handleRLRequest(uint32_t clientId, JsonDocument &request) {
                         ok = false;
                     } else {
                         response["live_assist_pump_mode"] = settings.getRLLiveAssistPumpModeKey();
+                    }
+                }
+                if (ok && hasUnifiedMode) {
+                    const String uniModeKey = String(request["unified_control_mode"].as<const char *>());
+                    if (controller->isActive()) {
+                        response["error"] = F("Stop brewing before changing optimization scope");
+                        ok = false;
+                    } else if (!settings.setRLUnifiedControlModeKey(uniModeKey)) {
+                        response["error"] = F("unified_control_mode must be profile_locked or full_adaptive");
+                        ok = false;
+                    } else {
+                        response["unified_control_mode"] = settings.getRLUnifiedControlModeKey();
                     }
                 }
                 if (ok && hasClearTasteHistory) {
@@ -3918,6 +3951,13 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
         doc["rlOnBoardShadowLogging"] = obTele.shadowLoggingEnabled;
         doc["rlOnBoardTasteLearning"] = settings.isRLOnBoardTasteLearning();
         doc["rlLiveAssistPumpMode"] = settings.getRLLiveAssistPumpModeKey();
+        doc["rlUnifiedControlMode"] = settings.getRLUnifiedControlModeKey();
+        doc["rlUnifiedHasActiveIntent"] = rlUnifiedHasActiveIntent;
+        doc["rlUnifiedIntentRatio"] = rlUnifiedIntentRatio;
+        doc["rlUnifiedIntentMaxP"] = rlUnifiedIntentMaxP;
+        doc["rlUnifiedIntentFlowMode"] = rlUnifiedIntentFlowMode;
+        doc["rlUnifiedLastAxis"] = rlUnifiedLastAxis;
+        doc["rlUnifiedLastRegime"] = rlUnifiedLastRegime;
         doc["rlOnBoardControlMode"] = OnBoardOpt::controlModeKey(OnBoardOpt::controlModeFromByte(obTele.controlMode));
         JsonArray activeSpl = doc["rlOnBoardActiveSpline"].to<JsonArray>();
         activeSpl.add(obTele.activeSplineDelta[0]);
@@ -3943,6 +3983,13 @@ void WebUIPlugin::handleSettings(AsyncWebServerRequest *request) const {
         doc["rlOnBoardShadowLogging"] = settings.isRLOnBoardShadowLogging();
         doc["rlOnBoardTasteLearning"] = settings.isRLOnBoardTasteLearning();
         doc["rlLiveAssistPumpMode"] = settings.getRLLiveAssistPumpModeKey();
+        doc["rlUnifiedControlMode"] = settings.getRLUnifiedControlModeKey();
+        doc["rlUnifiedHasActiveIntent"] = rlUnifiedHasActiveIntent;
+        doc["rlUnifiedIntentRatio"] = rlUnifiedIntentRatio;
+        doc["rlUnifiedIntentMaxP"] = rlUnifiedIntentMaxP;
+        doc["rlUnifiedIntentFlowMode"] = rlUnifiedIntentFlowMode;
+        doc["rlUnifiedLastAxis"] = rlUnifiedLastAxis;
+        doc["rlUnifiedLastRegime"] = rlUnifiedLastRegime;
         doc["rlOnBoardControlMode"] =
             liveAssistControlModeStr(rlOnBoardPriorLoaded, settings.isRLOnBoardShadowOnly());
         doc["rlOnBoardActorHistoryPairs"] = rlOnBoardActorHistoryPairs;

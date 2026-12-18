@@ -345,6 +345,15 @@ bool PolicySafetyConfig::decodeSafeDualAction(const float *rawActionNorm4, float
                                               float previousFlowMlS, float targetYieldHintG,
                                               const BrewStylePrior *stylePrior, ControlCommand &outCmd,
                                               float dtS) const {
+    return decodeSafeDualActionWithYieldCorridor(rawActionNorm4, previousPressureBar, previousFlowMlS, targetYieldHintG,
+                                                 stylePrior, -1.0f, -1.0f, outCmd, dtS);
+}
+
+bool PolicySafetyConfig::decodeSafeDualActionWithYieldCorridor(const float *rawActionNorm4, float previousPressureBar,
+                                                               float previousFlowMlS, float targetYieldHintG,
+                                                               const BrewStylePrior *stylePrior,
+                                                               float overrideMinYieldMult, float overrideMaxYieldMult,
+                                                               ControlCommand &outCmd, float dtS) const {
     if (rawActionNorm4 == nullptr || !std::isfinite(previousPressureBar) || !std::isfinite(previousFlowMlS) ||
         !std::isfinite(targetYieldHintG) || !std::isfinite(dtS) || dtS <= 0.0f) {
         return false;
@@ -383,6 +392,23 @@ bool PolicySafetyConfig::decodeSafeDualAction(const float *rawActionNorm4, float
 
     float yLoF = 0.0f, yHiF = 0.0f;
     yieldCorridor(targetYieldHintG, yLoF, yHiF);
+    if (std::isfinite(overrideMinYieldMult) && std::isfinite(overrideMaxYieldMult) && overrideMinYieldMult > 0.0f &&
+        overrideMaxYieldMult > overrideMinYieldMult) {
+        const float effMinM = std::max(minYieldRatioMult, overrideMinYieldMult);
+        const float effMaxM = std::min(maxYieldRatioMult, overrideMaxYieldMult);
+        if (effMaxM > effMinM) {
+            const float safeHint = std::clamp(targetYieldHintG, minYieldStopG, maxYieldStopG);
+            const float tightLo = std::clamp(safeHint * effMinM, minYieldStopG, maxYieldStopG);
+            const float tightHi = std::clamp(safeHint * effMaxM, minYieldStopG, maxYieldStopG);
+            if (tightHi > tightLo) {
+                yLoF = std::max(yLoF, tightLo);
+                yHiF = std::min(yHiF, tightHi);
+                if (yHiF <= yLoF) {
+                    yHiF = std::min(maxYieldStopG, yLoF + 1.0f);
+                }
+            }
+        }
+    }
     const double safeY =
         std::clamp(static_cast<double>(yLoF) + 0.5 * (aY + 1.0) * (static_cast<double>(yHiF) - static_cast<double>(yLoF)),
                    static_cast<double>(minYieldStopG), static_cast<double>(maxYieldStopG));
@@ -1460,6 +1486,15 @@ bool NeubayActorRuntime::stepRaw(NeubayActorWorkspace &workspace) const {
 bool NeubayActorRuntime::actSafe(const LivePolicyTelemetry &telemetry, const float *beanContext,
                                  std::size_t beanContextLen, const BrewStylePrior *stylePrior,
                                  NeubayActorWorkspace &workspace, ControlCommand &outCmd, float dtS) const {
+    return actSafeWithYieldCorridor(telemetry, beanContext, beanContextLen, stylePrior, -1.0f, -1.0f, workspace, outCmd,
+                                    dtS);
+}
+
+bool NeubayActorRuntime::actSafeWithYieldCorridor(const LivePolicyTelemetry &telemetry, const float *beanContext,
+                                                  std::size_t beanContextLen, const BrewStylePrior *stylePrior,
+                                                  float overrideMinYieldMult, float overrideMaxYieldMult,
+                                                  NeubayActorWorkspace &workspace, ControlCommand &outCmd,
+                                                  float dtS) const {
     if (!buildLiveObservation(telemetry, beanContext, beanContextLen, workspace)) {
         return false;
     }
@@ -1467,9 +1502,9 @@ bool NeubayActorRuntime::actSafe(const LivePolicyTelemetry &telemetry, const flo
         return false;
     }
     if (dualLimit_) {
-        return safetyConfig_.decodeSafeDualAction(workspace.rawAction.data(), telemetry.prevPressureTargetBar,
-                                                  telemetry.prevFlowTargetMlS, telemetry.targetYieldHintG, stylePrior,
-                                                  outCmd, dtS);
+        return safetyConfig_.decodeSafeDualActionWithYieldCorridor(
+            workspace.rawAction.data(), telemetry.prevPressureTargetBar, telemetry.prevFlowTargetMlS,
+            telemetry.targetYieldHintG, stylePrior, overrideMinYieldMult, overrideMaxYieldMult, outCmd, dtS);
     }
     return safetyConfig_.decodeSafeAction(workspace.rawAction.data(), telemetry.prevPressureTargetBar,
                                           telemetry.targetYieldHintG, outCmd, dtS);

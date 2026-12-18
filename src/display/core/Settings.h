@@ -417,6 +417,8 @@ class Settings {
     bool isRLOnBoardTasteLearning() const { return rlOnBoardTasteLearning.get(); }
     int getRLLiveAssistPumpMode() const;
     String getRLLiveAssistPumpModeKey() const;
+    int getRLUnifiedControlMode() const;
+    String getRLUnifiedControlModeKey() const;
     String getRLBeanContextId() const { return rlBeanContextId.get(); }
     String getRLBeanContextName() const { return rlBeanContextName.get(); }
     String getRLBeanContextsJson() const { return rlBeanContextsJson.get(); }
@@ -545,6 +547,8 @@ class Settings {
     void setRLOnBoardTasteLearning(bool enabled);
     void setRLLiveAssistPumpMode(int mode);
     bool setRLLiveAssistPumpModeKey(const String &modeKey);
+    void setRLUnifiedControlMode(int mode);
+    bool setRLUnifiedControlModeKey(const String &modeKey);
     void setRLBeanContextId(const String &contextId);
     void setRLBeanContextName(const String &contextName);
     void setRLBeanContextsJson(const String &contextsJson);
@@ -741,6 +745,8 @@ class Settings {
     Property<bool> rlOnBoardTasteLearning{registry, "rl_ob_tlearn", false};
     // Live Assist pump control mode override: 0=adaptive (auto), 1=pressure_only, 2=flow_only.
     Property<int> rlLiveAssistPumpMode{registry, "rl_la_pmode", 0};
+    // Unified Stackelberg control mode: 0=profile_locked (safe default), 1=full_adaptive (no Stage 1/2 gate).
+    Property<int> rlUnifiedControlMode{registry, "rl_uni_mode", 0};
     Property<String> rlBeanContextId{registry, "rl_ctx_id", ""};
     Property<String> rlBeanContextName{registry, "rl_ctx_nm", ""};
     Property<String> rlBeanContextsJson{registry, "rl_ctxs", "[]"};

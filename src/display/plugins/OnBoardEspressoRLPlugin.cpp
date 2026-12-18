@@ -76,18 +76,6 @@ float canonicalFinerGrindSteps(const AutoTuning::GrinderSnapshot &grinder) {
                                                 grinder.stepDirection == "higher_is_coarser");
 }
 
-void applyGrinderHydraulicSlope(EspressoRL::HydraulicPriorConfig &cfg,
-                                const std::optional<float> &micronsPerStep) {
-    if (micronsPerStep.has_value() && std::isfinite(*micronsPerStep) && *micronsPerStep > 0.0f) {
-        cfg.defaultGrinderSlope = EspressoRL::priorSlopeFromMicrons(static_cast<double>(*micronsPerStep));
-        cfg.priorSlopeStd = std::max(EspressoRL::DEFAULT_PRIOR_SLOPE_STD, 0.50 * cfg.defaultGrinderSlope);
-    } else {
-        // Blank / uncalibrated microns-per-step: conservative default slope with wide prior std so Shot 2 calibrates fast.
-        cfg.defaultGrinderSlope = EspressoRL::DEFAULT_MONOTONIC_GRINDER_SLOPE;
-        cfg.priorSlopeStd = 0.25;
-    }
-}
-
 EspressoRL::CpboRecipeDomain toCoreDomain(const AutoTuning::RecipeDomain &d) {
     EspressoRL::CpboRecipeDomain out;
     out.grindRadiusSteps = d.grindRadiusSteps;
@@ -96,6 +84,107 @@ EspressoRL::CpboRecipeDomain toCoreDomain(const AutoTuning::RecipeDomain &d) {
     out.targetOutputMinG = d.targetOutputMinG;
     out.targetOutputMaxG = d.targetOutputMaxG;
     return out;
+}
+
+EspressoRL::GrinderHydraulicsPrior buildUnifiedGrinderPrior(const std::optional<float> &micronsPerStep) {
+    EspressoRL::GrinderHydraulicsPrior prior{};
+    if (micronsPerStep.has_value() && std::isfinite(*micronsPerStep) && *micronsPerStep > 0.0f) {
+        prior = EspressoRL::GrinderHydraulicsPrior::fromMicronsPerStep(static_cast<double>(*micronsPerStep));
+    } else {
+        prior.betaGMean = EspressoRL::DEFAULT_MONOTONIC_GRINDER_SLOPE;
+        prior.betaGStd = 0.25;
+    }
+    return prior;
+}
+
+EspressoRL::UnifiedStackelbergConfig buildUnifiedConfig(const AutoTuning::RecipeDomain &domain,
+                                                        const Settings &settings, bool higherIsCoarser,
+                                                        bool allowHardwareMoves) {
+    EspressoRL::UnifiedStackelbergConfig cfg{};
+    cfg.mode = (settings.getRLUnifiedControlMode() == 1) ? EspressoRL::UnifiedControlMode::FullAdaptive
+                                                         : EspressoRL::UnifiedControlMode::ProfileLocked;
+    const double gRad = std::clamp<double>(std::isfinite(domain.grindRadiusSteps) ? domain.grindRadiusSteps : 10.0, 1.0,
+                                           250.0);
+    cfg.grindMin = -gRad;
+    cfg.grindMax = gRad;
+    cfg.grindResolution = (gRad >= 2.0) ? 0.5 : std::max(0.1, gRad / 10.0);
+    cfg.doseMinG = std::clamp<double>(std::isfinite(domain.doseMinG) ? domain.doseMinG : 16.0, 6.0, 29.5);
+    cfg.doseMaxG = std::clamp<double>(std::isfinite(domain.doseMaxG) ? domain.doseMaxG : 20.0, cfg.doseMinG + 0.1, 30.0);
+    cfg.doseResolutionG = 0.1;
+    cfg.higherIsCoarser = higherIsCoarser;
+    cfg.yieldMinG = std::clamp<double>(std::isfinite(domain.targetOutputMinG) ? domain.targetOutputMinG : 15.0, 10.0,
+                                       110.0);
+    cfg.yieldMaxG = std::clamp<double>(std::isfinite(domain.targetOutputMaxG) ? domain.targetOutputMaxG : 85.0,
+                                       std::max(cfg.yieldMinG + 5.0, 20.0), 120.0);
+    cfg.controlModeOverride = EspressoRL::sanitizeControlModeOverride(
+        static_cast<std::uint8_t>(settings.getRLLiveAssistPumpMode()));
+    if (allowHardwareMoves) {
+        cfg.allowDoseOptimization = (cfg.doseMaxG > cfg.doseMinG + 0.05);
+    } else {
+        // Dial-In OFF (Live Assist + Taste Learning): hold hardware fixed while still optimizing live intent u.
+        cfg.allowDoseOptimization = false;
+        cfg.switchingCostHw = 1e6;
+    }
+    return cfg;
+}
+
+void extractRealizedUnifiedMetrics(const std::vector<AutoTuning::ShotSample, PsramStlAllocator<AutoTuning::ShotSample>> &samples,
+                                   float doseG, float beverageOutG, float shotTimeS, bool hasRewardFeat,
+                                   const EspressoRL::RewardShotFeatures22 &rewardFeat22, float &outPeakPressureBar,
+                                   float &outFlowModeFrac, float &outShotTimeS, bool &outTimedOut) {
+    float lastSampleS = 0.0f;
+    std::vector<float, PsramStlAllocator<float>> activePressures;
+    std::vector<float, PsramStlAllocator<float>> allOpenPressures;
+    std::size_t flowTicks = 0u;
+    std::size_t openTicks = 0u;
+
+    for (const auto &s : samples) {
+        if ((s.systemInfo & SYSTEM_INFO_EXTENDED_RECORDING) != 0) {
+            continue;
+        }
+        const float elS = static_cast<float>(s.elapsedMs) / 1000.0f;
+        if (std::isfinite(elS) && elS > lastSampleS) {
+            lastSampleS = elS;
+        }
+        if (!s.valveOpen) {
+            continue;
+        }
+        ++openTicks;
+        if (s.pumpTargetMode == AutoTuning::PumpTargetMode::Flow) {
+            ++flowTicks;
+        }
+        if (std::isfinite(s.pressure) && s.pressure >= 0.2f && s.pressure <= 13.0f) {
+            allOpenPressures.push_back(s.pressure);
+            if ((std::isfinite(s.weight) && s.weight >= 0.5f) || s.elapsedMs >= 4000u) {
+                activePressures.push_back(s.pressure);
+            }
+        }
+    }
+
+    auto &pVec = (activePressures.size() >= 2u) ? activePressures : allOpenPressures;
+    if (!pVec.empty()) {
+        std::sort(pVec.begin(), pVec.end());
+        const std::size_t p85Idx = std::min(pVec.size() - 1u, (85u * (pVec.size() - 1u)) / 100u);
+        outPeakPressureBar = std::clamp(pVec[p85Idx], 0.5f, 12.5f);
+    } else if (hasRewardFeat && std::isfinite(rewardFeat22[11]) && rewardFeat22[11] >= 0.2f) {
+        outPeakPressureBar = std::clamp(rewardFeat22[11], 0.5f, 12.5f);
+    } else {
+        outPeakPressureBar = 9.0f;
+    }
+
+    outFlowModeFrac =
+        (openTicks > 0u) ? std::clamp(static_cast<float>(flowTicks) / static_cast<float>(openTicks), 0.0f, 1.0f) : 0.0f;
+    const float rawTimeS = (std::isfinite(shotTimeS) && shotTimeS >= 1.0f)
+                               ? shotTimeS
+                               : (lastSampleS >= 1.0f ? lastSampleS : 28.0f);
+    outShotTimeS = std::clamp(rawTimeS, 1.0f, 180.0f);
+    outTimedOut = (outShotTimeS >= 59.0f);
+    (void)doseG;
+    (void)beverageOutG;
+}
+
+const char *unifiedAxisKey(EspressoRL::UnifiedDecisionAxis axis) {
+    return (axis == EspressoRL::UnifiedDecisionAxis::HardwareGrindDose) ? "hardware_grind_dose" : "profile_intent";
 }
 
 LiveLeasePumpMode mapCoreToLeaseMode(EspressoRL::PumpMode m) {
@@ -436,6 +525,10 @@ struct OnBoardEspressoRLPlugin::Workspace {
         bool hasA3Embedding = false;
         std::array<float, OnBoardStateCodec::A3_EMB_DIM> a3BaseEmb{};
         std::array<float, OnBoardStateCodec::A3_PHYS_DIM> a3Phys8d{};
+        float realizedPeakPressureBar = 9.0f;
+        float realizedFlowModeFrac = 0.0f;
+        float shotTimeS = 28.0f;
+        bool timedOut = false;
     };
 
     struct StoredComparison {
@@ -468,6 +561,17 @@ struct OnBoardEspressoRLPlugin::Workspace {
     uint32_t lastActorTickUs = 0;
     uint32_t lastCpboFitMs = 0;
     bool lastCpboCancelled = false;
+
+    // Unified Switching-Cost Stackelberg live intent + replay hysteresis memory (persisted in V8).
+    bool hasActiveUnifiedIntent = false;
+    EspressoRL::UnifiedIntentPoint activeUnifiedIntent{};
+    float activeUnifiedYieldMinMult = 0.88f;
+    float activeUnifiedYieldMaxMult = 1.12f;
+    EspressoRL::UnifiedDecisionAxis unifiedLastAxis = EspressoRL::UnifiedDecisionAxis::ProfileIntent;
+    std::string unifiedLastRegime;
+    EspressoRL::UnifiedReplayMemory unifiedMemory{};
+    bool hasLastUnifiedProposal = false;
+    EspressoRL::UnifiedStackelbergProposal lastUnifiedProposal{};
 
     Workspace() { resetContext("", "", "", "", "", "", AutoTuning::TasteGoal::balanced()); }
 
@@ -573,6 +677,15 @@ struct OnBoardEspressoRLPlugin::Workspace {
         bestPointIndex = 0;
         hasBestPoint = false;
         localShotCount = 0;
+        hasActiveUnifiedIntent = false;
+        activeUnifiedIntent = EspressoRL::UnifiedIntentPoint{};
+        activeUnifiedYieldMinMult = 0.88f;
+        activeUnifiedYieldMaxMult = 1.12f;
+        unifiedLastAxis = EspressoRL::UnifiedDecisionAxis::ProfileIntent;
+        unifiedLastRegime.clear();
+        unifiedMemory = EspressoRL::UnifiedReplayMemory{};
+        hasLastUnifiedProposal = false;
+        lastUnifiedProposal = EspressoRL::UnifiedStackelbergProposal{};
     }
 
     void resetContext(const std::string &ctxKey, const std::string &beanId, const std::string &grinderId,
@@ -870,6 +983,10 @@ bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted cons
     maxLiveWeightG_ = 0.0f;
     liveValveLatchStarted_ = false;
     liveIsAdaptiveProfile_ = false;
+    liveUseFullEnvelope_ = false;
+    liveHasTightYieldCorridor_ = false;
+    liveYieldMinMult_ = -1.0f;
+    liveYieldMaxMult_ = -1.0f;
     currentLiveShotId_ = event.shotId;
 
     if (!isLiveRlEvaluationEnabled() || !modelsLoaded_.load(std::memory_order_acquire)) {
@@ -934,25 +1051,53 @@ bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted cons
     std::string activeBeanId;
     bool cpboDialInActive = false;
     bool tasteLearningEnabled = false;
+    bool isFullAdaptiveMode = false;
+    EspressoRL::StylePumpMode pumpModeOverride = EspressoRL::StylePumpMode::Adaptive;
     if (controller_ != nullptr) {
         const Settings &s = controller_->getSettings();
         activeBeanId = s.getRLBeanContextId().c_str();
         cpboDialInActive = AutoTuning::Router(s.getRLOptimizerConfiguration()).optimizationActive();
         tasteLearningEnabled = s.isRLOnBoardTasteLearning();
+        isFullAdaptiveMode = (s.getRLUnifiedControlMode() == 1);
+        pumpModeOverride =
+            EspressoRL::sanitizeControlModeOverride(static_cast<std::uint8_t>(s.getRLLiveAssistPumpMode()));
     }
+
+    liveUseFullEnvelope_ = liveIsAdaptiveProfile_;
 
     std::unique_lock<std::mutex> lock(workspaceMutex_, std::try_to_lock);
     if (lock.owns_lock() && workspace_->hasActiveEncoder()) {
+        const bool hasMatchingBean = !activeBeanId.empty() && workspace_->activeBeanContextId == activeBeanId;
+        const bool useUnifiedIntent = isFullAdaptiveMode && hasMatchingBean && workspace_->hasActiveUnifiedIntent &&
+                                      workspace_->activeUnifiedIntent.isValid();
+        if (useUnifiedIntent) {
+            double uYieldHint = static_cast<double>(liveTargetYieldG_);
+            stylePrior = EspressoRL::unifiedIntentToStylePrior(workspace_->activeUnifiedIntent,
+                                                               static_cast<double>(liveDoseG_), uYieldHint, 4.2, 89.0,
+                                                               pumpModeOverride, true);
+            liveTargetYieldG_ = std::clamp(static_cast<float>(uYieldHint), 15.0f, 85.0f);
+            livePrevYieldStopG_ = liveTargetYieldG_;
+            const EspressoRL::InitialLiveTargets uInit = EspressoRL::resolveInitialLiveTargets(
+                true, stylePrior, EspressoRL::PolicySafetyConfig{}, EspressoRL::PumpMode::PRESSURE, 0.0f, 0.0f);
+            livePrevPressureTargetBar_ = uInit.pressureTargetBar;
+            livePrevFlowTargetMlS_ = uInit.flowTargetMlS;
+            livePrevPumpMode_ = static_cast<std::uint8_t>(uInit.pumpMode);
+            liveUseFullEnvelope_ = true;
+            liveHasTightYieldCorridor_ = true;
+            liveYieldMinMult_ = workspace_->activeUnifiedYieldMinMult;
+            liveYieldMaxMult_ = workspace_->activeUnifiedYieldMaxMult;
+        }
+
         workspace_->activeStylePrior = stylePrior;
         workspace_->actorWs.resetHidden();
         // Zero-trust staged bean history gating:
-        // - No bean / bean mismatch -> empty H_bean (Live Assist — No Learning).
-        // - Stage 1 active CPBO Dial-In -> empty H_bean (Actor stays steady while grind/dose move).
-        // - Dial-In off + Learn Taste off -> empty H_bean (No Learning while manually dialing grind/dose).
-        // - Stage 2 (CPBO converged or Learn Taste on) -> post-dial-in H_bean.
-        const bool hasMatchingBean = !activeBeanId.empty() && workspace_->activeBeanContextId == activeBeanId;
-        const bool useBeanHistory = EspressoRL::shouldUseActorPreferenceHistory(
-            hasMatchingBean, cpboDialInActive, workspace_->trustRegion.locallyConverged, tasteLearningEnabled);
+        // - In Full-Adaptive mode with an explicit unified intent, u=(ratio, max_P) steers stylePrior + tight
+        //   yield corridor directly while the frozen inner actor runs with empty H_bean (verified 6/6 GPU parity).
+        // - In Profile-Locked mode, preserve staged Stage 1/2 H_bean gating.
+        const bool useBeanHistory =
+            !useUnifiedIntent &&
+            EspressoRL::shouldUseActorPreferenceHistory(hasMatchingBean, cpboDialInActive,
+                                                        workspace_->trustRegion.locallyConverged, tasteLearningEnabled);
         bool ctxOk = false;
         if (workspace_->actor.usesSequenceA3Encoder()) {
             const EspressoRL::SequencePrecomputedHistory seqHist =
@@ -1025,7 +1170,7 @@ bool OnBoardEspressoRLPlugin::onLiveShotSample(AutoTuning::LiveShotSample const 
     if (!liveValveLatchStarted_) {
         liveValveLatchStarted_ = true;
         const EspressoRL::InitialLiveTargets initTargets = EspressoRL::resolveInitialLiveTargets(
-            liveIsAdaptiveProfile_, workspace_->activeStylePrior, workspace_->actor.safetyConfig(),
+            liveUseFullEnvelope_, workspace_->activeStylePrior, workspace_->actor.safetyConfig(),
             mapLeaseToCoreMode(phaseBaseMode), basePressureBar, baseFlowMlS);
         livePrevPressureTargetBar_ = initTargets.pressureTargetBar;
         livePrevFlowTargetMlS_ = initTargets.flowTargetMlS;
@@ -1050,9 +1195,10 @@ bool OnBoardEspressoRLPlugin::onLiveShotSample(AutoTuning::LiveShotSample const 
 
     EspressoRL::ControlCommand cmd{};
     const uint32_t t0Us = micros();
-    const bool ok =
-        workspace_->actor.actSafe(tel, workspace_->activeBeanContext.data(), workspace_->activeBeanContext.size(),
-                                  &workspace_->activeStylePrior, workspace_->actorWs, cmd, 0.25f);
+    const bool ok = workspace_->actor.actSafeWithYieldCorridor(
+        tel, workspace_->activeBeanContext.data(), workspace_->activeBeanContext.size(), &workspace_->activeStylePrior,
+        liveHasTightYieldCorridor_ ? liveYieldMinMult_ : -1.0f, liveHasTightYieldCorridor_ ? liveYieldMaxMult_ : -1.0f,
+        workspace_->actorWs, cmd, 0.25f);
     workspace_->lastActorTickUs = static_cast<uint32_t>(micros() - t0Us);
     if (!ok || cmd.fallbackUsed) {
         return true;
@@ -1068,13 +1214,13 @@ bool OnBoardEspressoRLPlugin::onLiveShotSample(AutoTuning::LiveShotSample const 
 
     LiveBrewLeaseCommand leaseCmd;
     leaseCmd.mode =
-        resolveStandardProfileLeaseMode(mapCoreToLeaseMode(cmd.pumpMode), phaseBaseMode, liveIsAdaptiveProfile_);
+        resolveStandardProfileLeaseMode(mapCoreToLeaseMode(cmd.pumpMode), phaseBaseMode, liveUseFullEnvelope_);
     leaseCmd.pressureTargetBar = cmd.pressureTargetBar;
     leaseCmd.flowTargetMlS = cmd.flowTargetMlS;
     leaseCmd.leaseDurationMs = LIVE_LEASE_DURATION_MS;
     leaseCmd.shadowOnly = shadow;
-    leaseCmd.fullEnvelopeMode = liveIsAdaptiveProfile_;
-    leaseCmd.hasYieldStopTarget = liveIsAdaptiveProfile_;
+    leaseCmd.fullEnvelopeMode = liveUseFullEnvelope_;
+    leaseCmd.hasYieldStopTarget = liveUseFullEnvelope_;
     leaseCmd.yieldStopTargetG = cmd.yieldStopG;
     controller_->applyLeasedLiveBrewTarget(leaseCmd, shadow);
 
@@ -1663,13 +1809,14 @@ void OnBoardEspressoRLPlugin::handleClearModelOverride(std::string const &kind) 
     publishStatusEvent();
 }
 
-bool OnBoardEspressoRLPlugin::proposeExplorationFallback(const std::string &sourceShotId, const char *reasonSuffix,
-                                                         bool onlyIfNoActiveRec) {
+bool OnBoardEspressoRLPlugin::runUnifiedOuterStepAndPublish(const std::string &sourceShotId, const char *reasonSuffix,
+                                                            bool onlyIfNoActiveRec, bool allowHardwareMoves) {
     if (!workspace_ || controller_ == nullptr || !isOnBoardSelected()) {
         return false;
     }
     const Settings &settings = controller_->getSettings();
-    if (!settings.isRLLocalOptimizationEnabled() || settings.isRLOptimizationPaused()) {
+    const bool isFullAdaptive = (settings.getRLUnifiedControlMode() == 1);
+    if (!allowHardwareMoves && !isFullAdaptive) {
         return false;
     }
     auto *profiles = controller_->getProfileManager();
@@ -1677,20 +1824,24 @@ bool OnBoardEspressoRLPlugin::proposeExplorationFallback(const std::string &sour
         return false;
     }
 
-    struct FallbackSnapshot {
+    struct UnifiedSnapshot {
         AutoTuning::RecipeDomain domain{};
         AutoTuning::TasteGoal activeGoal = AutoTuning::TasteGoal::balanced();
         std::string selectedProfileId;
         std::string curMachineId;
         OnBoardOpt::ControlMode mode = OnBoardOpt::ControlMode::NeubayRL2D;
-        Workspace::CpboPoint anchorPt;
+        bool higherIsCoarser = false;
+        std::optional<float> micronsPerStep;
         EspressoRL::BrewStylePrior stylePrior = EspressoRL::BrewStylePrior::openAdaptive();
+        std::vector<Workspace::CpboPoint> pointsCopy;
+        std::vector<Workspace::StoredComparison> compsCopy;
+        EspressoRL::UnifiedReplayMemory memCopy{};
+        bool hasBestPoint = false;
+        std::size_t bestIdx = 0u;
         std::string runId, beanId, grinderId, profileId, rawHash, resolvedSourceId;
         AutoTuning::TasteGoal goal = AutoTuning::TasteGoal::balanced();
-        AutoTuning::RecommendationTargets targetCheck{};
-        std::string rejectReason;
     };
-    auto snap = makePsramUnique<FallbackSnapshot>();
+    auto snap = makePsramUnique<UnifiedSnapshot>();
     if (!snap) {
         return false;
     }
@@ -1702,26 +1853,31 @@ bool OnBoardEspressoRLPlugin::proposeExplorationFallback(const std::string &sour
     snap->selectedProfileId = selProf.id.c_str();
     snap->curMachineId = machineId();
 
-    bool higherIsCoarser = false;
-    std::optional<float> micronsPerStep;
     if (auto recipe = makePsramUnique<AutoTuning::RecipeSnapshot>()) {
         AutoTuningPayloadMetadata::captureRecipe(controller_, *recipe);
-        higherIsCoarser = (recipe->grinder.stepDirection == "higher_is_coarser");
-        micronsPerStep = recipe->grinder.micronsPerStep;
+        snap->higherIsCoarser = (recipe->grinder.stepDirection == "higher_is_coarser");
+        snap->micronsPerStep = recipe->grinder.micronsPerStep;
     }
 
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
-        if (onlyIfNoActiveRec && workspace_->hasLatestRecommendation) {
+        if (onlyIfNoActiveRec && (workspace_->hasLatestRecommendation || workspace_->hasLastUnifiedProposal ||
+                                  workspace_->hasActiveUnifiedIntent)) {
             return false;
         }
-        if (!workspace_->hasBestPoint || workspace_->bestPointIndex >= workspace_->points.size()) {
+        if (workspace_->points.empty() || !workspace_->hasBestPoint ||
+            workspace_->bestPointIndex >= workspace_->points.size()) {
             return false;
         }
         snap->mode = effectiveControlMode();
-        snap->anchorPt = workspace_->points[workspace_->bestPointIndex];
+        snap->pointsCopy = workspace_->points;
+        snap->compsCopy = workspace_->comparisons;
+        snap->memCopy = workspace_->unifiedMemory;
+        snap->hasBestPoint = workspace_->hasBestPoint;
+        snap->bestIdx = workspace_->bestPointIndex;
+        const auto &anchorPt = workspace_->points[workspace_->bestPointIndex];
         snap->stylePrior = EspressoRL::applyControlModeOverride(
-            deriveStylePriorFromProfile(selProf, static_cast<float>(snap->anchorPt.doseG)),
+            deriveStylePriorFromProfile(selProf, static_cast<float>(anchorPt.doseG)),
             EspressoRL::sanitizeControlModeOverride(static_cast<std::uint8_t>(settings.getRLLiveAssistPumpMode())));
         snap->runId = workspace_->optimizationRunId;
         snap->beanId = workspace_->activeBeanContextId;
@@ -1731,101 +1887,240 @@ bool OnBoardEspressoRLPlugin::proposeExplorationFallback(const std::string &sour
         snap->goal = workspace_->activeTasteGoal;
         snap->resolvedSourceId =
             !sourceShotId.empty() ? sourceShotId
-                                  : (!workspace_->lastShotId.empty() ? workspace_->lastShotId : snap->anchorPt.shotId);
+                                  : (!workspace_->lastShotId.empty() ? workspace_->lastShotId : anchorPt.shotId);
     }
 
-    auto probeIn = makePsramUnique<EspressoRL::InitialCpboExplorationInput>();
-    auto probeOut = makePsramUnique<EspressoRL::InitialCpboExplorationResult>();
-    if (!probeIn || !probeOut) {
-        return false;
-    }
-    probeIn->mode = snap->mode;
-    probeIn->domain = toCoreDomain(snap->domain);
-    probeIn->baselinePoint = static_cast<const EspressoRL::CpboObservedPoint &>(snap->anchorPt);
-    probeIn->higherIsCoarser = higherIsCoarser;
-    probeIn->stylePrior = &snap->stylePrior;
-    probeIn->followerValue = workspace_->fv.isLoaded() ? &workspace_->fv : nullptr;
-    probeIn->hasQueryTimestamp = true;
-    probeIn->queryTimestampS = static_cast<double>(std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID));
-    applyGrinderHydraulicSlope(probeIn->hydraulicPriorConfig, micronsPerStep);
+    const EspressoRL::UnifiedStackelbergConfig uniCfg =
+        buildUnifiedConfig(snap->domain, settings, snap->higherIsCoarser, allowHardwareMoves);
+    const EspressoRL::GrinderHydraulicsPrior gPrior = buildUnifiedGrinderPrior(snap->micronsPerStep);
+    EspressoRL::KalmanHydraulicsConfig kCfg{};
+    kCfg.referenceDoseG = 18.0;
 
-    if (!EspressoRL::proposeInitialCpboExploration(*probeIn, *probeOut) || !probeOut->valid) {
+    auto uniObs = makePsramUnique<std::vector<EspressoRL::UnifiedShotObservation>>();
+    auto uniCmps = makePsramUnique<std::vector<EspressoRL::UnifiedComparison>>();
+    auto prop = makePsramUnique<EspressoRL::UnifiedStackelbergProposal>();
+    if (!uniObs || !uniCmps || !prop) {
         return false;
     }
 
-    snap->targetCheck.nextDoseG = static_cast<float>(probeOut->nextDoseG);
-    snap->targetCheck.targetYieldG = static_cast<float>(probeOut->nextYieldG);
-    snap->targetCheck.targetRatio = static_cast<float>(probeOut->nextYieldG / std::max(probeOut->nextDoseG, 0.1));
-    snap->targetCheck.grindDeltaStepsFromCurrent = static_cast<float>(probeOut->nextGrindDeltaFromBaseline);
-    if (!AutoTuning::validateRecommendationTargets(snap->targetCheck, snap->domain, snap->rejectReason)) {
-        ESP_LOGW(LOG_TAG, "On-board exploration probe rejected by safety validator: %s", snap->rejectReason.c_str());
+    // Zero-trust filter: in ProfileLocked or Dial-In hardware mode, require confirmed recipes for hardware observations;
+    // in FullAdaptive Taste-Learning-only mode (allowHardwareMoves=false), all valid shots enter intent search.
+    std::vector<int> oldToNew(snap->pointsCopy.size(), -1);
+    uniObs->reserve(snap->pointsCopy.size());
+    for (std::size_t i = 0; i < snap->pointsCopy.size(); ++i) {
+        const auto &pt = snap->pointsCopy[i];
+        if (allowHardwareMoves && !pt.recipeConfirmedForCpbo) {
+            continue;
+        }
+        EspressoRL::UnifiedShotObservation o{};
+        o.timestampS = (pt.timestamp > 0) ? static_cast<double>(pt.timestamp)
+                                          : (std::isfinite(pt.timestampS) ? pt.timestampS : 0.0);
+        o.actualGrindStep = std::clamp(pt.grindSteps, uniCfg.grindMin, uniCfg.grindMax);
+        o.actualDoseG = std::clamp(pt.doseG, 6.0, 30.0);
+        if (pt.hasObservedLogG0 && std::isfinite(pt.observedLogG0)) {
+            o.hasObservedLogG0 = true;
+            o.observedLogG0 = std::clamp(pt.observedLogG0, EspressoRL::PUCK_LOG_G0_MIN, EspressoRL::PUCK_LOG_G0_MAX);
+        } else if (pt.hasObservedConductance && std::isfinite(pt.observedConductance) &&
+                   pt.observedConductance > 0.02 && pt.observedConductance <= 14.0) {
+            o.hasObservedLogG0 = true;
+            o.observedLogG0 = std::clamp(std::log(pt.observedConductance), EspressoRL::PUCK_LOG_G0_MIN,
+                                         EspressoRL::PUCK_LOG_G0_MAX);
+        } else {
+            o.hasObservedLogG0 = false;
+        }
+        const double realYield = (pt.beverageOutG > 1.0) ? pt.beverageOutG : pt.targetYieldG;
+        o.realizedRatio = std::clamp(realYield / std::max(o.actualDoseG, 1.0), 0.4, 8.0);
+        o.realizedPeakPressureBar =
+            std::clamp(static_cast<double>(std::isfinite(pt.realizedPeakPressureBar) ? pt.realizedPeakPressureBar : 9.0f),
+                       0.2, 13.0);
+        o.realizedFlowModeFrac =
+            std::clamp(static_cast<double>(std::isfinite(pt.realizedFlowModeFrac) ? pt.realizedFlowModeFrac : 0.0f), 0.0,
+                       1.0);
+        o.shotTimeS =
+            std::clamp(static_cast<double>(std::isfinite(pt.shotTimeS) ? pt.shotTimeS : 28.0f), 1.0, 180.0);
+        o.timedOut = pt.timedOut || (o.shotTimeS >= 59.0);
+        o.abortedOrIgnored = false;
+        o.temperatureC = std::clamp(static_cast<double>(snap->stylePrior.defaultTemperatureC), 70.0, 105.0);
+        oldToNew[i] = static_cast<int>(uniObs->size());
+        uniObs->push_back(o);
+    }
+
+    if (uniObs->empty()) {
         return false;
     }
 
+    uniCmps->reserve(snap->compsCopy.size());
+    for (const auto &c : snap->compsCopy) {
+        if (c.newIdx < oldToNew.size() && c.anchorIdx < oldToNew.size() && oldToNew[c.newIdx] >= 0 &&
+            oldToNew[c.anchorIdx] >= 0 && oldToNew[c.newIdx] != oldToNew[c.anchorIdx]) {
+            uniCmps->push_back(EspressoRL::UnifiedComparison{static_cast<std::size_t>(oldToNew[c.newIdx]),
+                                                             static_cast<std::size_t>(oldToNew[c.anchorIdx]), c.label,
+                                                             1.0});
+        }
+    }
+
+    const int mappedInc = (snap->hasBestPoint && snap->bestIdx < oldToNew.size()) ? oldToNew[snap->bestIdx] : -1;
+    const bool hasInc = (mappedInc >= 0);
+    const std::size_t incIdx = hasInc ? static_cast<std::size_t>(mappedInc) : 0u;
+    const double initGrind = std::clamp((*uniObs)[0].actualGrindStep, uniCfg.grindMin, uniCfg.grindMax);
+    const double initDose = std::clamp((*uniObs)[0].actualDoseG, uniCfg.doseMinG, uniCfg.doseMaxG);
     const AutoTuning::Timestamp nowSec = std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
-    auto rec = makePsramUnique<AutoTuning::Recommendation>();
-    if (!rec) {
-        return false;
-    }
-    rec->recommendationId = makeRecommendationId();
-    rec->sourceShotId = snap->resolvedSourceId;
-    rec->installId = "on_board_esp32s3";
-    rec->machineId = snap->curMachineId;
-    rec->beanContextId = snap->beanId;
-    rec->grinderContextId = snap->grinderId;
-    rec->profileId = snap->profileId;
-    rec->rawProfileHash = snap->rawHash;
-    rec->tasteGoal = snap->goal;
-    rec->createdAt = nowSec;
-    rec->updatedAt = nowSec;
-    rec->mode = AutoTuning::RecommendationMode::CpboBestIncumbent;
-    rec->status = AutoTuning::RecommendationStatus::Pending;
-    rec->reason = std::string("on_board_") + OnBoardOpt::controlModeKey(snap->mode) +
-                  (probeOut->usedHydraulicPrior ? "_hydraulic_prior" : "") +
-                  (reasonSuffix != nullptr ? reasonSuffix : "_probe");
-    rec->optimizationRunId = snap->runId;
-    rec->comparisonAnchorShotId = snap->anchorPt.shotId;
-    rec->comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
-    rec->preferenceFeedbackRequired = true;
-    rec->grindDeltaStepsFromCurrent = snap->targetCheck.grindDeltaStepsFromCurrent;
-    rec->projectedRelativeStepFromReference = static_cast<float>(probeOut->nextGrindRel);
-    rec->nextDoseG = snap->targetCheck.nextDoseG;
-    rec->targetYieldG = snap->targetCheck.targetYieldG;
-    rec->targetRatio = snap->targetCheck.targetRatio;
-    rec->confidence = static_cast<float>(probeOut->confidence);
-    populateRecommendationGrinderMetadata(controller_, *rec);
 
-    if (!AutoTuning::recommendationContextMatches(*rec, snap->curMachineId, settings.getRLBeanContextId().c_str(),
-                                                  settings.getRLGrinderContextId().c_str(), snap->selectedProfileId,
-                                                  snap->activeGoal)) {
+    YieldContext yCtx;
+    yCtx.brewActive = &brewActive_;
+    yCtx.otaActive = &otaActive_;
+    yCtx.startedAtMs = millis();
+    yCtx.lastYieldMs = yCtx.startedAtMs;
+
+    const EspressoRL::FollowerValueSurface *fvPtr = workspace_->fv.isLoaded() ? &workspace_->fv : nullptr;
+    const bool stepOk = EspressoRL::runUnifiedStackelbergStep(
+        uniObs->data(), uniObs->size(), uniCmps->data(), uniCmps->size(), hasInc, incIdx, snap->memCopy, uniCfg,
+        initGrind, initDose, &snap->stylePrior, fvPtr, gPrior, kCfg, true, static_cast<double>(nowSec), *prop,
+        cooperativeYieldCallback, &yCtx);
+    const uint32_t fitMs = static_cast<uint32_t>(millis() - yCtx.startedAtMs);
+
+    if (!stepOk || !prop->valid || prop->cancelled) {
+        std::lock_guard<std::mutex> lock(workspaceMutex_);
+        if (workspace_) {
+            workspace_->lastCpboFitMs = fitMs;
+            workspace_->lastCpboCancelled = prop->cancelled;
+            syncCachedTelemetryLocked();
+        }
+        publishStatusEvent();
         return false;
     }
 
+    const bool hasHardwareChange =
+        allowHardwareMoves && (prop->axis == EspressoRL::UnifiedDecisionAxis::HardwareGrindDose) &&
+        (std::fabs(prop->grindDeltaSteps) >= 0.25 || std::fabs(prop->doseDeltaG) >= 0.05);
+
+    std::unique_ptr<AutoTuning::Recommendation, PsramDeleter<AutoTuning::Recommendation>> validatedRec;
+    if (hasHardwareChange) {
+        auto targetCheck = makePsramUnique<AutoTuning::RecommendationTargets>();
+        auto rec = makePsramUnique<AutoTuning::Recommendation>();
+        if (targetCheck && rec) {
+            const float safeDose = std::clamp(static_cast<float>(prop->doseG), snap->domain.doseMinG, snap->domain.doseMaxG);
+            const float safeYield = std::clamp(static_cast<float>(prop->targetYieldHintG),
+                                               snap->domain.targetOutputMinG, snap->domain.targetOutputMaxG);
+            targetCheck->nextDoseG = safeDose;
+            targetCheck->targetYieldG = safeYield;
+            targetCheck->targetRatio = safeYield / std::max(safeDose, 0.1f);
+            targetCheck->grindDeltaStepsFromCurrent = static_cast<float>(prop->grindDeltaSteps);
+            std::string rejectReason;
+            if (AutoTuning::validateRecommendationTargets(*targetCheck, snap->domain, rejectReason)) {
+                const auto &anchorPt = snap->pointsCopy[snap->bestIdx];
+                rec->recommendationId = makeRecommendationId();
+                rec->sourceShotId = snap->resolvedSourceId;
+                rec->installId = "on_board_esp32s3";
+                rec->machineId = snap->curMachineId;
+                rec->beanContextId = snap->beanId;
+                rec->grinderContextId = snap->grinderId;
+                rec->profileId = snap->profileId;
+                rec->rawProfileHash = snap->rawHash;
+                rec->tasteGoal = snap->goal;
+                rec->createdAt = nowSec;
+                rec->updatedAt = nowSec;
+                rec->mode = AutoTuning::RecommendationMode::CpboBestIncumbent;
+                rec->status = AutoTuning::RecommendationStatus::Pending;
+                rec->reason = std::string("on_board_unified_") +
+                              (prop->acquisitionRegime != nullptr ? prop->acquisitionRegime : "hw_move") +
+                              (reasonSuffix != nullptr ? reasonSuffix : "");
+                rec->optimizationRunId = snap->runId;
+                rec->comparisonAnchorShotId = anchorPt.shotId;
+                rec->comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
+                rec->preferenceFeedbackRequired = true;
+                rec->grindDeltaStepsFromCurrent = targetCheck->grindDeltaStepsFromCurrent;
+                rec->projectedRelativeStepFromReference = static_cast<float>(prop->grindStep);
+                rec->nextDoseG = targetCheck->nextDoseG;
+                rec->targetYieldG = targetCheck->targetYieldG;
+                rec->targetRatio = targetCheck->targetRatio;
+                rec->confidence = prop->usedFollowerValue ? 0.85f : 0.65f;
+                populateRecommendationGrinderMetadata(controller_, *rec);
+                if (AutoTuning::recommendationContextMatches(*rec, snap->curMachineId,
+                                                             settings.getRLBeanContextId().c_str(),
+                                                             settings.getRLGrinderContextId().c_str(),
+                                                             snap->selectedProfileId, snap->activeGoal)) {
+                    validatedRec = std::move(rec);
+                }
+            } else {
+                ESP_LOGW(LOG_TAG, "Unified Stackelberg hardware proposal rejected by safety validator: %s",
+                         rejectReason.c_str());
+            }
+        }
+    }
+
+    bool clearedOldRec = false;
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
         if (!workspace_ || workspace_->optimizationRunId != snap->runId) {
             return false;
         }
-        if (onlyIfNoActiveRec && workspace_->hasLatestRecommendation) {
-            return false;
+        workspace_->lastCpboFitMs = fitMs;
+        workspace_->lastCpboCancelled = false;
+        workspace_->unifiedLastAxis = prop->axis;
+        workspace_->unifiedLastRegime = (prop->acquisitionRegime != nullptr) ? prop->acquisitionRegime : "";
+        workspace_->lastUnifiedProposal = *prop;
+        workspace_->hasLastUnifiedProposal = true;
+
+        if (isFullAdaptive && prop->intent.isValid()) {
+            workspace_->activeUnifiedIntent = prop->intent;
+            workspace_->activeUnifiedYieldMinMult = static_cast<float>(prop->yieldCorridorMinMult);
+            workspace_->activeUnifiedYieldMaxMult = static_cast<float>(prop->yieldCorridorMaxMult);
+            workspace_->hasActiveUnifiedIntent = true;
         }
-        workspace_->latestRecommendation = *rec;
-        workspace_->hasLatestRecommendation = true;
-        workspace_->lastRecommendationId = rec->recommendationId;
-        workspace_->lastRecommendationAt = nowSec;
+
+        if (validatedRec) {
+            workspace_->latestRecommendation = *validatedRec;
+            workspace_->hasLatestRecommendation = true;
+            workspace_->lastRecommendationId = validatedRec->recommendationId;
+            workspace_->lastRecommendationAt = nowSec;
+        } else if (workspace_->hasLatestRecommendation &&
+                   workspace_->latestRecommendation.mode != AutoTuning::RecommendationMode::RestoreBest) {
+            workspace_->hasLatestRecommendation = false;
+            workspace_->latestRecommendation = AutoTuning::Recommendation{};
+            clearedOldRec = true;
+        }
         syncCachedTelemetryLocked();
     }
 
-    if (auto *store = controller_->getAutoTuningRecordStore()) {
-        store->storeRecommendation(*rec);
+    ESP_LOGI(LOG_TAG,
+             "Unified Stackelberg (%s, axis=%s, regime=%s) done in %lu ms (fv=%d, theta0=%.3f, betaG=%.4f, dGrind=%.2f, dose=%.1f, ratio=%.2f, maxP=%.1f, unlock=%d)",
+             isFullAdaptive ? "full_adaptive" : "profile_locked", unifiedAxisKey(prop->axis),
+             prop->acquisitionRegime != nullptr ? prop->acquisitionRegime : "", static_cast<unsigned long>(fitMs),
+             prop->usedFollowerValue ? 1 : 0, prop->kalmanTheta0, prop->kalmanBetaG, prop->grindDeltaSteps, prop->doseG,
+             prop->intent.targetRatio, prop->intent.maxPressureBar, prop->triggeredCorridorUnlock ? 1 : 0);
+
+    if (validatedRec) {
+        if (auto *store = controller_->getAutoTuningRecordStore()) {
+            store->storeRecommendation(*validatedRec);
+        }
+        Event recEv;
+        recEv.id = "rl:recommendation:received";
+        recEv.setPayload(std::move(*validatedRec));
+        queueMainThreadEvent(std::move(recEv));
+    } else if (clearedOldRec) {
+        Event cleared;
+        cleared.id = "rl:recommendation:cleared";
+        queueMainThreadEvent(std::move(cleared));
     }
-    Event recEv;
-    recEv.id = "rl:recommendation:received";
-    recEv.setPayload(std::move(*rec));
-    queueMainThreadEvent(std::move(recEv));
+
     savePersistedState();
     publishStatusEvent();
     return true;
+}
+
+bool OnBoardEspressoRLPlugin::proposeExplorationFallback(const std::string &sourceShotId, const char *reasonSuffix,
+                                                         bool onlyIfNoActiveRec) {
+    if (!workspace_ || controller_ == nullptr || !isOnBoardSelected()) {
+        return false;
+    }
+    const Settings &settings = controller_->getSettings();
+    const bool dialInActive = settings.isRLLocalOptimizationEnabled() && !settings.isRLOptimizationPaused();
+    const bool isFullAdaptive = (settings.getRLUnifiedControlMode() == 1);
+    if (!dialInActive && !(isFullAdaptive && settings.isRLOnBoardTasteLearning())) {
+        return false;
+    }
+    return runUnifiedOuterStepAndPublish(sourceShotId, reasonSuffix, onlyIfNoActiveRec, dialInActive);
 }
 
 void OnBoardEspressoRLPlugin::maybeBackfillInitialRecommendation() {
@@ -1837,7 +2132,8 @@ void OnBoardEspressoRLPlugin::maybeBackfillInitialRecommendation() {
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
         needsBackfill = !workspace_->points.empty() && workspace_->comparisons.empty() &&
-                        !workspace_->hasLatestRecommendation && workspace_->lastRecommendationId.empty() &&
+                        !workspace_->hasLatestRecommendation && !workspace_->hasLastUnifiedProposal &&
+                        !workspace_->hasActiveUnifiedIntent && workspace_->lastRecommendationId.empty() &&
                         workspace_->hasBestPoint && workspace_->bestPointIndex < workspace_->points.size() &&
                         !workspace_->activeContextKey.empty() && workspace_->activeContextKey == activeContextKey();
         if (needsBackfill) {
@@ -2137,6 +2433,14 @@ void OnBoardEspressoRLPlugin::handleClearTasteHistory() {
         for (auto &cmp : workspace_->comparisons) {
             cmp.forActorHistory = false;
         }
+        workspace_->hasActiveUnifiedIntent = false;
+        workspace_->activeUnifiedIntent = EspressoRL::UnifiedIntentPoint{};
+        workspace_->activeUnifiedYieldMinMult = 0.88f;
+        workspace_->activeUnifiedYieldMaxMult = 1.12f;
+        workspace_->unifiedLastRegime.clear();
+        workspace_->unifiedMemory = EspressoRL::UnifiedReplayMemory{};
+        workspace_->hasLastUnifiedProposal = false;
+        workspace_->lastUnifiedProposal = EspressoRL::UnifiedStackelbergProposal{};
         syncCachedTelemetryLocked();
     }
     if (pluginManager_ != nullptr) {
@@ -2234,7 +2538,7 @@ void OnBoardEspressoRLPlugin::loadPersistedState() {
     }
     OnBoardStateCodec::PersistedState st;
     if (!OnBoardStateCodec::decode(raw.data(), raw.size(), st)) {
-        ESP_LOGW(LOG_TAG, "Persisted on-board state failed V5 CRC/schema check; starting fresh");
+        ESP_LOGW(LOG_TAG, "Persisted on-board state failed V8 CRC/schema check; starting fresh");
         return;
     }
 
@@ -2305,6 +2609,10 @@ void OnBoardEspressoRLPlugin::loadPersistedState() {
                 pt.timestampS = static_cast<double>(sp.timestampS);
                 pt.hasObservedLogG0 = sp.hasObservedLogG0;
                 pt.observedLogG0 = sp.observedLogG0;
+                pt.realizedPeakPressureBar = sp.realizedPeakPressureBar;
+                pt.realizedFlowModeFrac = sp.realizedFlowModeFrac;
+                pt.shotTimeS = sp.shotTimeS;
+                pt.timedOut = sp.timedOut;
                 workspace_->points.push_back(std::move(pt));
             }
             workspace_->comparisons.clear();
@@ -2314,6 +2622,29 @@ void OnBoardEspressoRLPlugin::loadPersistedState() {
                     sc.newIndex, sc.anchorIndex, static_cast<EspressoRL::PreferenceLabel>(sc.label),
                     sc.forActorHistory});
             }
+
+            workspace_->hasActiveUnifiedIntent = st.hasActiveUnifiedIntent;
+            workspace_->activeUnifiedIntent.targetRatio = static_cast<double>(st.unifiedIntentRatio);
+            workspace_->activeUnifiedIntent.maxPressureBar = static_cast<double>(st.unifiedIntentMaxPressureBar);
+            workspace_->activeUnifiedIntent.flowModeBias = static_cast<double>(st.unifiedIntentFlowModeBias);
+            workspace_->activeUnifiedIntent.temperatureC = static_cast<double>(st.unifiedIntentTemperatureC);
+            workspace_->activeUnifiedYieldMinMult = st.unifiedYieldMinMult;
+            workspace_->activeUnifiedYieldMaxMult = st.unifiedYieldMaxMult;
+            workspace_->unifiedLastAxis = (st.unifiedLastAxis == 0u)
+                                              ? EspressoRL::UnifiedDecisionAxis::HardwareGrindDose
+                                              : EspressoRL::UnifiedDecisionAxis::ProfileIntent;
+            workspace_->unifiedMemory = EspressoRL::UnifiedReplayMemory{};
+            workspace_->unifiedMemory.lastHwMoveLost = st.unifiedLastHwMoveLost;
+            workspace_->unifiedMemory.pendingPostUnlockIntentProbe = st.unifiedPendingPostUnlock;
+            workspace_->unifiedMemory.postUnlockEuboRemaining = st.unifiedPostUnlockEuboRemaining;
+            workspace_->unifiedMemory.shotsSinceIncumbentChange = st.unifiedShotsSinceIncumbentChange;
+            workspace_->unifiedMemory.requestedIntentsAtCurHw.clear();
+            for (const auto &req : st.unifiedRequestedIntents) {
+                workspace_->unifiedMemory.requestedIntentsAtCurHw.push_back(
+                    {static_cast<double>(req[0]), static_cast<double>(req[1])});
+            }
+            workspace_->hasLastUnifiedProposal = false;
+            workspace_->lastUnifiedProposal = EspressoRL::UnifiedStackelbergProposal{};
 
             if (st.hasLatestRecommendation) {
                 const auto &pr = st.latestRecommendation;
@@ -2469,6 +2800,10 @@ bool OnBoardEspressoRLPlugin::savePersistedState() {
             sp.timestampS = (pt.timestamp > 0) ? pt.timestamp : static_cast<std::int64_t>(pt.timestampS);
             sp.hasObservedLogG0 = pt.hasObservedLogG0;
             sp.observedLogG0 = pt.observedLogG0;
+            sp.realizedPeakPressureBar = pt.realizedPeakPressureBar;
+            sp.realizedFlowModeFrac = pt.realizedFlowModeFrac;
+            sp.shotTimeS = pt.shotTimeS;
+            sp.timedOut = pt.timedOut;
             st.points.push_back(std::move(sp));
         }
         st.comparisons.reserve(workspace_->comparisons.size());
@@ -2476,6 +2811,27 @@ bool OnBoardEspressoRLPlugin::savePersistedState() {
             st.comparisons.push_back(OnBoardStateCodec::PersistedComparison{
                 static_cast<std::uint16_t>(cmp.newIdx), static_cast<std::uint16_t>(cmp.anchorIdx),
                 static_cast<std::uint8_t>(cmp.label), cmp.forActorHistory});
+        }
+
+        st.hasActiveUnifiedIntent = workspace_->hasActiveUnifiedIntent && workspace_->activeUnifiedIntent.isValid();
+        st.unifiedIntentRatio = static_cast<float>(workspace_->activeUnifiedIntent.targetRatio);
+        st.unifiedIntentMaxPressureBar = static_cast<float>(workspace_->activeUnifiedIntent.maxPressureBar);
+        st.unifiedIntentFlowModeBias = static_cast<float>(workspace_->activeUnifiedIntent.flowModeBias);
+        st.unifiedIntentTemperatureC = static_cast<float>(workspace_->activeUnifiedIntent.temperatureC);
+        st.unifiedYieldMinMult = workspace_->activeUnifiedYieldMinMult;
+        st.unifiedYieldMaxMult = workspace_->activeUnifiedYieldMaxMult;
+        st.unifiedLastAxis =
+            (workspace_->unifiedLastAxis == EspressoRL::UnifiedDecisionAxis::HardwareGrindDose) ? 0u : 1u;
+        st.unifiedLastHwMoveLost = workspace_->unifiedMemory.lastHwMoveLost;
+        st.unifiedPendingPostUnlock = workspace_->unifiedMemory.pendingPostUnlockIntentProbe;
+        st.unifiedPostUnlockEuboRemaining = workspace_->unifiedMemory.postUnlockEuboRemaining;
+        st.unifiedShotsSinceIncumbentChange = workspace_->unifiedMemory.shotsSinceIncumbentChange;
+        st.unifiedRequestedIntents.clear();
+        for (const auto &req : workspace_->unifiedMemory.requestedIntentsAtCurHw) {
+            if (st.unifiedRequestedIntents.size() >= OnBoardStateCodec::MAX_UNIFIED_REQUESTED_INTENTS) {
+                break;
+            }
+            st.unifiedRequestedIntents.push_back({static_cast<float>(req[0]), static_cast<float>(req[1])});
         }
 
         const auto &lr = workspace_->latestRecommendation;
@@ -2507,7 +2863,7 @@ bool OnBoardEspressoRLPlugin::savePersistedState() {
 
     std::vector<std::uint8_t> bytes;
     if (!OnBoardStateCodec::encode(st, bytes)) {
-        ESP_LOGW(LOG_TAG, "Failed to encode V4 on-board state for persistence");
+        ESP_LOGW(LOG_TAG, "Failed to encode V8 on-board state for persistence");
         return false;
     }
 
@@ -2643,19 +2999,13 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
     }
     auto prefReq = makePsramUnique<AutoTuning::PreferenceRequest>();
     bool hasPrefReq = false;
-    std::unique_ptr<AutoTuning::Recommendation, PsramDeleter<AutoTuning::Recommendation>> initialProbeRec;
-    // Outer-loop Dial-In is always 2D [grind, dose] Stackelberg Prior-Mean BO.
+    bool runInitialUnifiedStep = false;
+    bool initialAllowHwMoves = false;
     const OnBoardOpt::ControlMode effectiveMode = effectiveControlMode();
+    const bool isFullAdaptiveMode = (controller_->getSettings().getRLUnifiedControlMode() == 1);
 
-    EspressoRL::BrewStylePrior activeStyle = EspressoRL::BrewStylePrior::openAdaptive();
-    if (auto *pm = controller_->getProfileManager()) {
-        activeStyle = deriveStylePriorFromProfile(pm->getSelectedProfile(), shot.doseG);
-    }
-    activeStyle = EspressoRL::applyControlModeOverride(
-        activeStyle, EspressoRL::sanitizeControlModeOverride(
-                         static_cast<std::uint8_t>(controller_->getSettings().getRLLiveAssistPumpMode())));
-
-    // Extract canonical 22D H3 reward features, 2 Hz A3 trajectory, Darcy conductance, and Darcy-Forchheimer log(G_0).
+    // Extract canonical 22D H3 reward features, 2 Hz A3 trajectory, Darcy conductance, Darcy-Forchheimer log(G_0),
+    // and realized extraction pressure / flow-mode fraction / duration for the Unified Stackelberg Controller.
     EspressoRL::RewardShotFeatures22 rewardFeat22{};
     bool hasRewardFeat = false;
     EspressoRL::SequenceShotObservation seqObs{};
@@ -2663,6 +3013,10 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
     double obsConductance = -1.0;
     double obsLogG0 = EspressoRL::PUCK_LOG_G0_DEFAULT;
     bool hasObsLogG0 = false;
+    float realizedPeakPressureBar = 9.0f;
+    float realizedFlowModeFrac = 0.0f;
+    float realizedShotTimeS = 28.0f;
+    bool realizedTimedOut = false;
     if (shot.samples.size() >= 2u && !shot.excludeFromOptimization) {
         std::uint8_t seqFeatureVersion = 1u;
         {
@@ -2700,6 +3054,9 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
                                                               0.0f, seqFeatureVersion);
         }
     }
+    extractRealizedUnifiedMetrics(shot.samples, shot.doseG, shot.beverageOutG, shot.shotTimeS, hasRewardFeat,
+                                  rewardFeat22, realizedPeakPressureBar, realizedFlowModeFrac, realizedShotTimeS,
+                                  realizedTimedOut);
 
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
@@ -2761,6 +3118,10 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
                     std::copy_n(a3EncodedShot.baseEmb.begin(), OnBoardStateCodec::A3_EMB_DIM, pt->a3BaseEmb.begin());
                     pt->a3Phys8d = a3EncodedShot.phys8d;
                 }
+                pt->realizedPeakPressureBar = realizedPeakPressureBar;
+                pt->realizedFlowModeFrac = realizedFlowModeFrac;
+                pt->shotTimeS = realizedShotTimeS;
+                pt->timedOut = realizedTimedOut;
 
                 if (workspace_->points.size() >= MAX_CPBO_POINTS) {
                     workspace_->points.erase(workspace_->points.begin());
@@ -2776,83 +3137,26 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
                     }
                     workspace_->comparisons.swap(shifted);
                 }
+                const bool isFirstValidShot = !workspace_->hasBestPoint;
                 const std::size_t newIdx = workspace_->points.size();
                 workspace_->points.push_back(*pt);
                 workspace_->localShotCount += 1;
 
-                if (!workspace_->hasBestPoint) {
+                const EspressoRL::UnifiedStackelbergConfig memCfg = buildUnifiedConfig(
+                    domain, controller_->getSettings(), shot.higherIsCoarser, shot.localOptimizationEnabled);
+                EspressoRL::updateUnifiedMemoryOnShot(
+                    workspace_->unifiedMemory,
+                    workspace_->hasLastUnifiedProposal ? &workspace_->lastUnifiedProposal : nullptr, memCfg,
+                    isFirstValidShot);
+
+                if (isFirstValidShot) {
                     workspace_->bestPointIndex = newIdx;
                     workspace_->hasBestPoint = true;
                     workspace_->trustRegion.center.assign(pt->normX.begin(), pt->normX.end());
 
-                    // Only emit a Shot-1 grind/dose exploration recommendation when Dial-In (CPBO) is ON.
-                    // In Live Assist + Taste Learning (Dial-In OFF), record Shot 1 cleanly with zero grind suggestions.
-                    if (shot.localOptimizationEnabled) {
-                        auto probeIn = makePsramUnique<EspressoRL::InitialCpboExplorationInput>();
-                        auto probeOut = makePsramUnique<EspressoRL::InitialCpboExplorationResult>();
-                        if (probeIn && probeOut) {
-                            probeIn->mode = effectiveMode;
-                            probeIn->domain = toCoreDomain(domain);
-                            probeIn->baselinePoint = static_cast<const EspressoRL::CpboObservedPoint &>(*pt);
-                            probeIn->higherIsCoarser = shot.higherIsCoarser;
-                            probeIn->stylePrior = &activeStyle;
-                            probeIn->followerValue = workspace_->fv.isLoaded() ? &workspace_->fv : nullptr;
-                            probeIn->hasQueryTimestamp = true;
-                            probeIn->queryTimestampS = static_cast<double>(shot.timestamp);
-                            applyGrinderHydraulicSlope(probeIn->hydraulicPriorConfig, shot.micronsPerStep);
-
-                            if (EspressoRL::proposeInitialCpboExploration(*probeIn, *probeOut) && probeOut->valid) {
-                                AutoTuning::RecommendationTargets targetCheck;
-                                targetCheck.nextDoseG = static_cast<float>(probeOut->nextDoseG);
-                                targetCheck.targetYieldG = static_cast<float>(probeOut->nextYieldG);
-                                targetCheck.targetRatio =
-                                    static_cast<float>(probeOut->nextYieldG / std::max(probeOut->nextDoseG, 0.1));
-                                targetCheck.grindDeltaStepsFromCurrent =
-                                    static_cast<float>(probeOut->nextGrindDeltaFromBaseline);
-                                std::string rejectReason;
-                                if (AutoTuning::validateRecommendationTargets(targetCheck, domain, rejectReason)) {
-                                    const AutoTuning::Timestamp nowSec =
-                                        std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
-                                    auto rec = makePsramUnique<AutoTuning::Recommendation>();
-                                    if (rec) {
-                                        rec->recommendationId = makeRecommendationId();
-                                        rec->sourceShotId = shot.shotId;
-                                        rec->installId = "on_board_esp32s3";
-                                        rec->machineId = shot.machineId.empty() ? machineId() : shot.machineId;
-                                        rec->beanContextId = shot.beanContextId;
-                                        rec->grinderContextId = shot.grinderContextId;
-                                        rec->profileId = shot.profileId;
-                                        rec->rawProfileHash = shot.rawProfileHash;
-                                        rec->tasteGoal = shot.tasteGoal;
-                                        rec->createdAt = nowSec;
-                                        rec->updatedAt = nowSec;
-                                        rec->mode = AutoTuning::RecommendationMode::CpboBestIncumbent;
-                                        rec->status = AutoTuning::RecommendationStatus::Pending;
-                                        rec->reason = std::string("on_board_") + OnBoardOpt::controlModeKey(effectiveMode) +
-                                                      (probeOut->usedHydraulicPrior ? "_hydraulic_initial_probe"
-                                                                                    : "_initial_probe");
-                                        rec->optimizationRunId = workspace_->optimizationRunId;
-                                        rec->comparisonAnchorShotId = shot.shotId;
-                                        rec->comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
-                                        rec->preferenceFeedbackRequired = true;
-                                        rec->grindDeltaStepsFromCurrent = targetCheck.grindDeltaStepsFromCurrent;
-                                        rec->projectedRelativeStepFromReference =
-                                            static_cast<float>(probeOut->nextGrindRel);
-                                        rec->nextDoseG = targetCheck.nextDoseG;
-                                        rec->targetYieldG = targetCheck.targetYieldG;
-                                        rec->targetRatio = targetCheck.targetRatio;
-                                        rec->confidence = static_cast<float>(probeOut->confidence);
-                                        populateRecommendationGrinderMetadata(controller_, *rec);
-
-                                        workspace_->latestRecommendation = *rec;
-                                        workspace_->hasLatestRecommendation = true;
-                                        workspace_->lastRecommendationId = rec->recommendationId;
-                                        workspace_->lastRecommendationAt = nowSec;
-                                        initialProbeRec = std::move(rec);
-                                    }
-                                }
-                            }
-                        }
+                    if (shot.localOptimizationEnabled || (shot.tasteLearningOnly && isFullAdaptiveMode)) {
+                        runInitialUnifiedStep = true;
+                        initialAllowHwMoves = shot.localOptimizationEnabled;
                     }
                 } else if (workspace_->bestPointIndex < workspace_->points.size() &&
                            workspace_->bestPointIndex != newIdx && prefReq) {
@@ -2912,14 +3216,10 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
         queueMainThreadEvent(std::move(ackEv));
     }
 
-    if (initialProbeRec) {
-        if (auto *store = controller_->getAutoTuningRecordStore()) {
-            store->storeRecommendation(*initialProbeRec);
+    if (runInitialUnifiedStep) {
+        if (runUnifiedOuterStepAndPublish(shot.shotId, "_initial_probe", false, initialAllowHwMoves)) {
+            return;
         }
-        Event recEv;
-        recEv.id = "rl:recommendation:received";
-        recEv.setPayload(std::move(*initialProbeRec));
-        queueMainThreadEvent(std::move(recEv));
     }
 
     savePersistedState();
@@ -2931,40 +3231,15 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
         return;
     }
 
-    struct PrefSnapshot {
-        AutoTuning::RecipeDomain domain{};
-        OnBoardOpt::ControlMode mode = OnBoardOpt::ControlMode::NeubayRL2D;
-        bool higherIsCoarser = false;
-        std::optional<float> micronsPerStep;
-        EspressoRL::BrewStylePrior stylePrior = EspressoRL::BrewStylePrior::openAdaptive();
-        std::vector<Workspace::CpboPoint> pointsCopy;
-        std::vector<Workspace::StoredComparison> compsCopy;
-        EspressoRL::Level1TrustRegionState trState;
-        std::size_t anchorIdx = 0;
-        bool cpboActive = false;
-        bool convergedHandoffTriggered = false;
-        std::string runId, beanId, grinderId, profileId, rawHash, sourceShotId;
-        AutoTuning::TasteGoal goal = AutoTuning::TasteGoal::balanced();
-    };
-    auto snap = makePsramUnique<PrefSnapshot>();
-    if (!snap) {
-        return;
-    }
-    snap->domain = controller_->getSettings().getRLRecipeDomain();
-    if (auto recipe = makePsramUnique<AutoTuning::RecipeSnapshot>()) {
-        AutoTuningPayloadMetadata::captureRecipe(controller_, *recipe);
-        snap->higherIsCoarser = (recipe->grinder.stepDirection == "higher_is_coarser");
-        snap->micronsPerStep = recipe->grinder.micronsPerStep;
-    }
-    if (auto *pm = controller_->getProfileManager()) {
-        snap->stylePrior = deriveStylePriorFromProfile(pm->getSelectedProfile(), 18.0f);
-    }
-    snap->stylePrior = EspressoRL::applyControlModeOverride(
-        snap->stylePrior, EspressoRL::sanitizeControlModeOverride(
-                              static_cast<std::uint8_t>(controller_->getSettings().getRLLiveAssistPumpMode())));
+    const Settings &settings = controller_->getSettings();
+    const AutoTuning::Router router(settings.getRLOptimizerConfiguration());
+    const bool cpboActive = router.optimizationActive();
+    const bool tasteLearningActive = router.tasteLearningActive();
+    const bool isFullAdaptive = (settings.getRLUnifiedControlMode() == 1);
 
-    snap->cpboActive =
-        AutoTuning::Router(controller_->getSettings().getRLOptimizerConfiguration()).optimizationActive();
+    std::size_t pointCount = 0u;
+    std::size_t compCount = 0u;
+    bool convergedHandoffTriggered = false;
 
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
@@ -2974,26 +3249,36 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
             ESP_LOGW(LOG_TAG, "Skipping preference comparison: shot not found in active on-board run");
             return;
         }
-        snap->mode = effectiveControlMode();
         const EspressoRL::PreferenceLabel lbl = mapPreferenceLabel(feedback.label);
 
-        // Stage 1 (active CPBO Dial-In & not yet converged): comparison guides CPBO grind/dose only,
-        // NOT Actor H_bean, so coarse-vs-fine grind jumps never masquerade as pressure-profile taste.
-        // Stage 2 (Dial-In off, stopped, or already locally converged): comparison feeds Actor H_bean!
-        const bool isStage2ActorHistory = !snap->cpboActive || workspace_->trustRegion.locallyConverged;
+        // In Profile-Locked mode, Stage 1 comparisons guide grind/dose only, while Stage 2 feeds Actor H_bean.
+        // In Full-Adaptive mode, the Unified Switching-Cost Stackelberg Controller governs both axes cleanly
+        // with NO legacy hard Stage 1 / Stage 2 gate.
+        const bool isStage2ActorHistory = !isFullAdaptive && (!cpboActive || workspace_->trustRegion.locallyConverged);
         if (workspace_->comparisons.size() >= MAX_CPBO_COMPARISONS) {
             workspace_->comparisons.erase(workspace_->comparisons.begin());
         }
         workspace_->comparisons.push_back(Workspace::StoredComparison{
             static_cast<std::size_t>(newIdx), static_cast<std::size_t>(ancIdx), lbl, isStage2ActorHistory});
 
-        if (lbl == EspressoRL::PreferenceLabel::NEW_BETTER) {
+        const bool anchorIsIncumbent =
+            workspace_->hasBestPoint && (static_cast<std::size_t>(ancIdx) == workspace_->bestPointIndex);
+        const bool newShotIsLatest =
+            !workspace_->points.empty() && (static_cast<std::size_t>(newIdx) == workspace_->points.size() - 1u);
+        EspressoRL::updateUnifiedMemoryOnComparison(
+            workspace_->unifiedMemory, workspace_->hasLastUnifiedProposal ? &workspace_->lastUnifiedProposal : nullptr,
+            lbl, newShotIsLatest, anchorIsIncumbent);
+
+        if (lbl == EspressoRL::PreferenceLabel::NEW_BETTER && (!workspace_->hasBestPoint || anchorIsIncumbent)) {
             workspace_->bestPointIndex = static_cast<std::size_t>(newIdx);
+            workspace_->hasBestPoint = true;
+        } else if (lbl == EspressoRL::PreferenceLabel::ANCHOR_BETTER && !workspace_->hasBestPoint) {
+            workspace_->bestPointIndex = static_cast<std::size_t>(ancIdx);
             workspace_->hasBestPoint = true;
         }
 
-        // Only update CPBO's trust region while CPBO Dial-In is actively running and not yet converged.
-        if (snap->cpboActive && !workspace_->trustRegion.locallyConverged) {
+        // Only maintain legacy trust-region convergence tracking in Profile-Locked mode.
+        if (!isFullAdaptive && cpboActive && !workspace_->trustRegion.locallyConverged) {
             const EspressoRL::TrustRegionConfig trCfg;
             auto nextTr = makePsramUnique<EspressoRL::Level1TrustRegionState>();
             const auto &newPt = workspace_->points[static_cast<std::size_t>(newIdx)];
@@ -3005,41 +3290,27 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
                 workspace_->trustRegion = *nextTr;
             }
         }
-        snap->convergedHandoffTriggered = snap->cpboActive && workspace_->trustRegion.locallyConverged;
-
-        snap->pointsCopy = workspace_->points;
-        snap->compsCopy = workspace_->comparisons;
-        snap->trState = workspace_->trustRegion;
-        snap->anchorIdx = workspace_->bestPointIndex;
-        snap->runId = workspace_->optimizationRunId;
-        snap->beanId = workspace_->activeBeanContextId;
-        snap->grinderId = workspace_->activeGrinderContextId;
-        snap->profileId = workspace_->activeProfileId;
-        snap->rawHash = workspace_->activeRawProfileHash;
-        snap->sourceShotId = feedback.newShotId;
-        snap->goal = workspace_->activeTasteGoal;
+        convergedHandoffTriggered = !isFullAdaptive && cpboActive && workspace_->trustRegion.locallyConverged;
+        pointCount = workspace_->points.size();
+        compCount = workspace_->comparisons.size();
         syncCachedTelemetryLocked();
     }
 
     savePersistedState();
 
-    if (snap->pointsCopy.size() < 2u || snap->compsCopy.empty() || snap->anchorIdx >= snap->pointsCopy.size()) {
+    if (pointCount < 2u || compCount == 0u) {
         publishStatusEvent();
         return;
     }
 
-    // Stage 2 (Dial-In OFF): comparison recorded for Actor H_bean; skip outer-loop CPBO proposals.
-    if (!snap->cpboActive) {
+    if (!cpboActive && !(isFullAdaptive && tasteLearningActive)) {
         ESP_LOGI(LOG_TAG, "Recorded Stage 2 taste comparison for on-board Actor H_bean (%u total pairs; Dial-In off)",
-                 static_cast<unsigned>(snap->compsCopy.size()));
+                 static_cast<unsigned>(compCount));
         publishStatusEvent();
         return;
     }
 
-    // Automatic Stage 1 -> Stage 2 handoff: as soon as CPBO locally converges, stop emitting
-    // new grind/dose proposals and hand off cleanly on the main thread to lock the best recipe
-    // and unlock Stage 2 Actor fine-tuning with fresh post-dial-in H_bean pairs.
-    if (snap->convergedHandoffTriggered) {
+    if (convergedHandoffTriggered) {
         Event convEv;
         convEv.id = "rl:optimization:auto-converged";
         queueMainThreadEvent(std::move(convEv));
@@ -3047,167 +3318,7 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
         return;
     }
 
-    // Zero-trust recipe boundary: only include shots whose manual grind/dose were confirmed for CPBO.
-    std::vector<EspressoRL::CpboObservedPoint> obsPoints;
-    std::vector<int> oldToNew(snap->pointsCopy.size(), -1);
-    obsPoints.reserve(snap->pointsCopy.size());
-    for (std::size_t i = 0; i < snap->pointsCopy.size(); ++i) {
-        if (snap->pointsCopy[i].recipeConfirmedForCpbo) {
-            oldToNew[i] = static_cast<int>(obsPoints.size());
-            obsPoints.push_back(static_cast<const EspressoRL::CpboObservedPoint &>(snap->pointsCopy[i]));
-        }
-    }
-    std::vector<EspressoRL::ComparisonPair> cpboComps;
-    cpboComps.reserve(snap->compsCopy.size());
-    for (const auto &c : snap->compsCopy) {
-        if (c.newIdx < oldToNew.size() && c.anchorIdx < oldToNew.size() && oldToNew[c.newIdx] >= 0 &&
-            oldToNew[c.anchorIdx] >= 0 && oldToNew[c.newIdx] != oldToNew[c.anchorIdx]) {
-            cpboComps.push_back({static_cast<std::size_t>(oldToNew[c.newIdx]),
-                                 static_cast<std::size_t>(oldToNew[c.anchorIdx]), c.label});
-        }
-    }
-    const int mappedAnchor = (snap->anchorIdx < oldToNew.size()) ? oldToNew[snap->anchorIdx] : -1;
-    if (obsPoints.size() < 2u || cpboComps.empty() || mappedAnchor < 0) {
-        proposeExplorationFallback(snap->sourceShotId, "_initial_confirmed_probe", false);
-        publishStatusEvent();
-        return;
-    }
-
-    YieldContext yCtx;
-    yCtx.brewActive = &brewActive_;
-    yCtx.otaActive = &otaActive_;
-    yCtx.startedAtMs = millis();
-    yCtx.lastYieldMs = yCtx.startedAtMs;
-
-    auto stepIn = makePsramUnique<EspressoRL::CpboStepInput>();
-    auto stepOut = makePsramUnique<EspressoRL::CpboStepResult>();
-    if (!stepIn || !stepOut) {
-        return;
-    }
-    stepIn->mode = snap->mode;
-    stepIn->domain = toCoreDomain(snap->domain);
-    stepIn->higherIsCoarser = snap->higherIsCoarser;
-    stepIn->points = obsPoints.data();
-    stepIn->pointCount = obsPoints.size();
-    stepIn->comparisons = cpboComps.data();
-    stepIn->comparisonCount = cpboComps.size();
-    stepIn->anchorIndex = static_cast<std::size_t>(mappedAnchor);
-    stepIn->trustRegion = snap->trState;
-    stepIn->stylePrior = &snap->stylePrior;
-    stepIn->followerValue = workspace_->fv.isLoaded() ? &workspace_->fv : nullptr;
-    stepIn->hasQueryTimestamp = true;
-    stepIn->queryTimestampS =
-        static_cast<double>(std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID));
-    applyGrinderHydraulicSlope(stepIn->hydraulicPriorConfig, snap->micronsPerStep);
-
-    if (!EspressoRL::runOnBoardCpboStep(*stepIn, *stepOut, cooperativeYieldCallback, &yCtx) || stepOut->cancelled) {
-        const uint32_t abortedMs = static_cast<uint32_t>(millis() - yCtx.startedAtMs);
-        {
-            std::lock_guard<std::mutex> lock(workspaceMutex_);
-            if (workspace_) {
-                workspace_->lastCpboFitMs = abortedMs;
-                workspace_->lastCpboCancelled = stepOut->cancelled;
-                syncCachedTelemetryLocked();
-            }
-        }
-        const bool externallyCancelled =
-            brewActive_.load(std::memory_order_acquire) || otaActive_.load(std::memory_order_acquire);
-        if (!externallyCancelled && proposeExplorationFallback(snap->sourceShotId, "_fallback_probe", false)) {
-            return;
-        }
-        publishStatusEvent();
-        return;
-    }
-
-    const uint32_t fitMs = static_cast<uint32_t>(millis() - yCtx.startedAtMs);
-    const auto &anchorPt = snap->pointsCopy[snap->anchorIdx];
-
-    auto targetCheck = makePsramUnique<AutoTuning::RecommendationTargets>();
-    if (!targetCheck) {
-        publishStatusEvent();
-        return;
-    }
-    targetCheck->nextDoseG = static_cast<float>(stepOut->nextDoseG);
-    targetCheck->targetYieldG = static_cast<float>(stepOut->nextYieldG);
-    targetCheck->targetRatio = static_cast<float>(stepOut->nextYieldG / std::max(stepOut->nextDoseG, 0.1));
-    targetCheck->grindDeltaStepsFromCurrent = static_cast<float>(stepOut->nextGrindDeltaFromAnchor);
-    std::string rejectReason;
-    if (!AutoTuning::validateRecommendationTargets(*targetCheck, snap->domain, rejectReason)) {
-        ESP_LOGW(LOG_TAG, "On-board CPBO recommendation rejected by safety validator: %s", rejectReason.c_str());
-        if (!proposeExplorationFallback(snap->sourceShotId, "_safe_fallback_probe", false)) {
-            publishStatusEvent();
-        }
-        return;
-    }
-
-    const AutoTuning::Timestamp nowSec = std::max<AutoTuning::Timestamp>(EpochTime::now(), EpochTime::MIN_VALID);
-    auto rec = makePsramUnique<AutoTuning::Recommendation>();
-    if (!rec) {
-        publishStatusEvent();
-        return;
-    }
-    rec->recommendationId = makeRecommendationId();
-    rec->sourceShotId = snap->sourceShotId;
-    rec->installId = "on_board_esp32s3";
-    rec->machineId = machineId();
-    rec->beanContextId = snap->beanId;
-    rec->grinderContextId = snap->grinderId;
-    rec->profileId = snap->profileId;
-    rec->rawProfileHash = snap->rawHash;
-    rec->tasteGoal = snap->goal;
-    rec->createdAt = nowSec;
-    rec->updatedAt = nowSec;
-    rec->mode = AutoTuning::RecommendationMode::CpboBestIncumbent;
-    rec->status = AutoTuning::RecommendationStatus::Pending;
-    rec->reason = std::string("on_board_") + OnBoardOpt::controlModeKey(snap->mode) +
-                  (shadowModeOnly_.load() ? "_shadow" : "_live");
-    rec->optimizationRunId = snap->runId;
-    rec->comparisonAnchorShotId = anchorPt.shotId;
-    rec->comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
-    rec->preferenceFeedbackRequired = true;
-    rec->grindDeltaStepsFromCurrent = targetCheck->grindDeltaStepsFromCurrent;
-    rec->projectedRelativeStepFromReference = static_cast<float>(stepOut->nextGrindRel);
-    rec->nextDoseG = targetCheck->nextDoseG;
-    rec->targetYieldG = targetCheck->targetYieldG;
-    rec->targetRatio = targetCheck->targetRatio;
-    rec->confidence = static_cast<float>(stepOut->confidence);
-    populateRecommendationGrinderMetadata(controller_, *rec);
-
-    const double acqValue = stepOut->acquisitionValue;
-    const bool usedFvSurface = stepOut->usedFollowerValue;
-    const double kalmanTheta0 = stepOut->kalmanTheta0;
-    const double kalmanBetaG = stepOut->kalmanBetaG;
-    const std::size_t prepOutliers = stepOut->prepOutlierCount;
-
-    {
-        std::lock_guard<std::mutex> lock(workspaceMutex_);
-        if (workspace_) {
-            workspace_->latestRecommendation = *rec;
-            workspace_->hasLatestRecommendation = true;
-            workspace_->lastRecommendationId = rec->recommendationId;
-            workspace_->lastRecommendationAt = nowSec;
-            workspace_->lastCpboFitMs = fitMs;
-            workspace_->lastCpboCancelled = false;
-            syncCachedTelemetryLocked();
-        }
-    }
-
-    ESP_LOGI(LOG_TAG,
-             "On-board 2D Stackelberg BO (%s) done in %lu ms (fv=%d, theta0=%.3f, betaG=%.4f, outliers=%u, std=%.3f, dGrind=%.2f, dose=%.1f, yield=%.1f)",
-             OnBoardOpt::controlModeKey(snap->mode), static_cast<unsigned long>(fitMs), usedFvSurface ? 1 : 0,
-             kalmanTheta0, kalmanBetaG, static_cast<unsigned>(prepOutliers), acqValue, rec->grindDeltaStepsFromCurrent,
-             rec->nextDoseG, rec->targetYieldG);
-
-    if (auto *store = controller_->getAutoTuningRecordStore()) {
-        store->storeRecommendation(*rec);
-    }
-
-    Event recEv;
-    recEv.id = "rl:recommendation:received";
-    recEv.setPayload(std::move(*rec));
-    queueMainThreadEvent(std::move(recEv));
-    savePersistedState();
-    publishStatusEvent();
+    runUnifiedOuterStepAndPublish(feedback.newShotId, shadowModeOnly_.load() ? "_shadow" : "_live", false, cpboActive);
 }
 
 void OnBoardEspressoRLPlugin::publishStatusEvent() {
@@ -3261,10 +3372,13 @@ void OnBoardEspressoRLPlugin::publishStatusEvent() {
         ev.setString("optimizer_fallback_reason",
                      !modelsReady ? "models_not_loaded"
                                   : (workspace_->lastCpboCancelled ? "aborted_for_brew" : ""));
-        ev.setString("cpbo_profile_name", "stackelberg_kalman_fv_2d");
+        const bool isFullAdaptive =
+            (controller_ != nullptr && controller_->getSettings().getRLUnifiedControlMode() == 1);
+        ev.setString("cpbo_profile_name",
+                     isFullAdaptive ? "unified_stackelberg_full_adaptive" : "unified_stackelberg_profile_locked");
         ev.setString("cpbo_comparison_mode", "best_incumbent");
         ev.setString("cpbo_optimization_run_id", workspace_->optimizationRunId.c_str());
-        ev.setInt("cpbo_locally_converged", workspace_->trustRegion.locallyConverged ? 1 : 0);
+        ev.setInt("cpbo_locally_converged", (!isFullAdaptive && workspace_->trustRegion.locallyConverged) ? 1 : 0);
         ev.setInt("cpbo_stopped_by_user", stoppedStage2 ? 1 : 0);
         if (workspace_->hasBestPoint && workspace_->bestPointIndex < workspace_->points.size()) {
             ev.setString("cpbo_best_shot_id", workspace_->points[workspace_->bestPointIndex].shotId.c_str());
@@ -3281,16 +3395,21 @@ void OnBoardEspressoRLPlugin::publishStatusEvent() {
             "runtime_health_summary",
             !modelsReady
                 ? "On-board Dial-In Only (2D grind/dose BO fallback)"
-                : (!shadow ? (cpboOn ? "Full Auto-Tuning — Stage 1: Dialing in grind & dose (Actor steady)"
-                                     : (convergedStage2
-                                            ? "Stage 2: Dial-In converged — Live Assist fine-tuning taste"
-                                            : (stoppedStage2
-                                                   ? "Stage 2: Recipe locked — Live Assist fine-tuning taste"
-                                                   : (tasteLearnOnly
-                                                          ? "Live Assist + Taste Learning active (manual grind/dose)"
-                                                          : (liveNoLearning
-                                                                 ? "Live Assist (No Learning — select a bean to learn taste)"
-                                                                 : "Live Assist active")))))
+                : (!shadow ? (isFullAdaptive
+                                  ? (cpboOn ? "Full-Adaptive Unified Stackelberg: jointly tuning grind/dose & live style (no Stage 1/2 gate)"
+                                            : (tasteLearnOnly
+                                                   ? "Full-Adaptive Live Assist: tuning live pressure, ratio & flow style (grind locked)"
+                                                   : "Live Assist active"))
+                                  : (cpboOn ? "Profile-Locked Auto-Tuning: dialing grind & dose for equipped profile"
+                                            : (convergedStage2
+                                                   ? "Stage 2: Dial-In converged — Live Assist fine-tuning taste"
+                                                   : (stoppedStage2
+                                                          ? "Stage 2: Recipe locked — Live Assist fine-tuning taste"
+                                                          : (tasteLearnOnly
+                                                                 ? "Live Assist + Taste Learning active (manual grind/dose)"
+                                                                 : (liveNoLearning
+                                                                        ? "Live Assist (No Learning — select a bean to learn taste)"
+                                                                        : "Live Assist active"))))))
                            : (cpboOn ? "Dial-In Only active (2D grind/dose; Live Assist off)"
                                      : (shadowLogging ? "On-board ready (Live Assist off, shadow logging on)"
                                                       : "On-board ready (Dial-In and Live Assist off)"))));
@@ -3302,6 +3421,20 @@ void OnBoardEspressoRLPlugin::publishStatusEvent() {
         ev.setInt("onboard_taste_learning",
                   (controller_ != nullptr && controller_->getSettings().isRLOnBoardTasteLearning()) ? 1 : 0);
         ev.setString("onboard_control_mode", OnBoardOpt::controlModeKey(activeMode));
+        ev.setString("unified_control_mode", isFullAdaptive ? "full_adaptive" : "profile_locked");
+        ev.setInt("unified_has_active_intent",
+                  (isFullAdaptive && workspace_->hasActiveUnifiedIntent && workspace_->activeUnifiedIntent.isValid())
+                      ? 1
+                      : 0);
+        ev.setFloat("unified_intent_ratio", static_cast<float>(workspace_->activeUnifiedIntent.targetRatio));
+        ev.setFloat("unified_intent_max_p", static_cast<float>(workspace_->activeUnifiedIntent.maxPressureBar));
+        ev.setInt("unified_intent_flow_mode",
+                  (workspace_->activeUnifiedIntent.maxPressureBar <= 4.2 ||
+                   workspace_->activeUnifiedIntent.flowModeBias >= 0.65)
+                      ? 1
+                      : 0);
+        ev.setString("unified_last_axis", unifiedAxisKey(workspace_->unifiedLastAxis));
+        ev.setString("unified_last_regime", workspace_->unifiedLastRegime.c_str());
         ev.setFloat("onboard_spline_early", 0.0f);
         ev.setFloat("onboard_spline_mid", 0.0f);
         ev.setFloat("onboard_spline_late", 0.0f);

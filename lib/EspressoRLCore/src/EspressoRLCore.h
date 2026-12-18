@@ -14,5 +14,6 @@
 #include "PuckHydraulicsKalman.h"
 #include "SequenceRbRLEncoder.h"
 #include "StackelbergOuterOptimizer.h"
+#include "UnifiedStackelbergController.h"
 
 #endif // ESPRESSORL_CORE_H
