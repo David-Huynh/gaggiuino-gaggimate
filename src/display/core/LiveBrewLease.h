@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 enum class LiveLeasePumpMode : uint8_t {
     SIMPLE = 0,
@@ -31,6 +32,38 @@ inline LiveLeasePumpMode resolveStandardProfileLeaseMode(LiveLeasePumpMode propo
         return LiveLeasePumpMode::SIMPLE;
     }
     return baseMode;
+}
+
+/// Replace any volumetric or ratio stop target in `targets` with a single volumetric GTE target
+/// (preserving all non-volumetric pressure/flow/pumped targets so stale ratio targets cannot fire early).
+template <typename TargetT, typename TypeEnum, typename OpEnum>
+inline void replaceVolumetricOrRatioTargets(std::vector<TargetT> &targets, TypeEnum volumetricType, TypeEnum ratioType,
+                                            OpEnum gteOp, float targetG) {
+    bool updated = false;
+    std::vector<TargetT> nextTargets;
+    nextTargets.reserve(targets.size() + 1);
+    for (const auto &t : targets) {
+        if (t.type == volumetricType || t.type == ratioType) {
+            if (!updated) {
+                TargetT replacement{};
+                replacement.type = volumetricType;
+                replacement.operator_ = gteOp;
+                replacement.value = targetG;
+                nextTargets.push_back(replacement);
+                updated = true;
+            }
+            continue;
+        }
+        nextTargets.push_back(t);
+    }
+    if (!updated) {
+        TargetT appended{};
+        appended.type = volumetricType;
+        appended.operator_ = gteOp;
+        appended.value = targetG;
+        nextTargets.push_back(appended);
+    }
+    targets = std::move(nextTargets);
 }
 
 struct LiveBrewLeaseConfig {
@@ -96,6 +129,8 @@ class LiveBrewLease {
     void clear() {
         active_ = false;
         leasedFullEnvelope_ = false;
+        hasLeasedYieldStop_ = false;
+        leasedYieldStopG_ = 0.0f;
         hasPrevTarget_ = false;
         hasPrevDual_ = false;
         diag_.currentlyActive = false;
@@ -126,7 +161,8 @@ class LiveBrewLease {
         }
 
         if (useFullEnvelope) {
-            if (!std::isfinite(cmd.pressureTargetBar) || !std::isfinite(cmd.flowTargetMlS)) {
+            if (!std::isfinite(cmd.pressureTargetBar) || !std::isfinite(cmd.flowTargetMlS) ||
+                (cmd.hasYieldStopTarget && !std::isfinite(cmd.yieldStopTargetG))) {
                 ++diag_.rejectedCount;
                 return false;
             }
@@ -161,6 +197,8 @@ class LiveBrewLease {
             if (shadow) {
                 active_ = false;
                 leasedFullEnvelope_ = false;
+                hasLeasedYieldStop_ = false;
+                leasedYieldStopG_ = 0.0f;
                 diag_.currentlyActive = false;
                 ++diag_.shadowCount;
                 return true;
@@ -173,6 +211,10 @@ class LiveBrewLease {
             leasedMode_ = cmd.mode;
             leasedPressureBar_ = clampedP;
             leasedFlowMlS_ = clampedQ;
+            if (cmd.hasYieldStopTarget) {
+                leasedYieldStopG_ = clampFullEnvelopeYieldStopG(cmd.yieldStopTargetG);
+                hasLeasedYieldStop_ = true;
+            }
             prevDualPressure_ = clampedP;
             prevDualFlow_ = clampedQ;
             hasPrevDual_ = true;
@@ -228,6 +270,8 @@ class LiveBrewLease {
         if (shadow) {
             active_ = false;
             leasedFullEnvelope_ = false;
+            hasLeasedYieldStop_ = false;
+            leasedYieldStopG_ = 0.0f;
             diag_.currentlyActive = false;
             ++diag_.shadowCount;
             return true;
@@ -244,6 +288,8 @@ class LiveBrewLease {
         prevMode_ = baseMode;
         hasPrevTarget_ = true;
         leasedFullEnvelope_ = false;
+        hasLeasedYieldStop_ = false;
+        leasedYieldStopG_ = 0.0f;
         active_ = true;
         diag_.currentlyActive = true;
         ++diag_.appliedCount;
@@ -267,6 +313,8 @@ class LiveBrewLease {
         if (elapsedMs > activeLeaseMs_) {
             active_ = false;
             leasedFullEnvelope_ = false;
+            hasLeasedYieldStop_ = false;
+            leasedYieldStopG_ = 0.0f;
             diag_.currentlyActive = false;
             ++diag_.expiredCount;
             return false;
@@ -308,8 +356,48 @@ class LiveBrewLease {
         return std::clamp(std::isfinite(proposedG) ? proposedG : 36.0f, minY, maxY);
     }
 
+    /// Read-only check for an unexpired full-envelope leased yield stop (no expiry counter mutation).
+    bool peekYieldStop(uint32_t nowMs, float &outYieldStopG) const {
+        if (!active_ || !leasedFullEnvelope_ || !hasLeasedYieldStop_) {
+            return false;
+        }
+        const uint32_t elapsedMs = static_cast<uint32_t>(nowMs - issuedAtMs_);
+        if (elapsedMs > activeLeaseMs_) {
+            return false;
+        }
+        outYieldStopG = leasedYieldStopG_;
+        return true;
+    }
+
+    /// Resolve the active full-envelope leased yield stop, expiring the lease cleanly on deadman timeout.
+    bool resolveYieldStop(uint32_t nowMs, float &outYieldStopG) {
+        if (!active_ || !leasedFullEnvelope_ || !hasLeasedYieldStop_) {
+            return false;
+        }
+        const uint32_t elapsedMs = static_cast<uint32_t>(nowMs - issuedAtMs_);
+        if (elapsedMs > activeLeaseMs_) {
+            active_ = false;
+            leasedFullEnvelope_ = false;
+            hasLeasedYieldStop_ = false;
+            leasedYieldStopG_ = 0.0f;
+            diag_.currentlyActive = false;
+            ++diag_.expiredCount;
+            return false;
+        }
+        outYieldStopG = leasedYieldStopG_;
+        return true;
+    }
+
     bool isActive() const { return active_; }
     bool isFullEnvelopeActive() const { return active_ && leasedFullEnvelope_; }
+    bool isFullEnvelopeUnexpired(uint32_t nowMs) const {
+        if (!active_ || !leasedFullEnvelope_) {
+            return false;
+        }
+        return static_cast<uint32_t>(nowMs - issuedAtMs_) <= activeLeaseMs_;
+    }
+    bool hasLeasedYieldStop() const { return active_ && leasedFullEnvelope_ && hasLeasedYieldStop_; }
+    float leasedYieldStopG() const { return hasLeasedYieldStop() ? leasedYieldStopG_ : 0.0f; }
     const LiveBrewLeaseDiagnostics &diagnostics() const { return diag_; }
     const LiveBrewLeaseConfig &config() const { return cfg_; }
 
@@ -317,6 +405,8 @@ class LiveBrewLease {
     LiveBrewLeaseConfig cfg_{};
     bool active_ = false;
     bool leasedFullEnvelope_ = false;
+    bool hasLeasedYieldStop_ = false;
+    float leasedYieldStopG_ = 0.0f;
     uint32_t issuedAtMs_ = 0;
     uint32_t activeLeaseMs_ = 0;
     uint32_t lastUpdateMs_ = 0;

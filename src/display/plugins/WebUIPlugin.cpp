@@ -1613,6 +1613,9 @@ void WebUIPlugin::loop() {
             if (process->getType() == MODE_BREW) {
                 auto *brew = static_cast<BrewProcess *>(process);
                 const bool brewActiveNow = brew->isActive() && controller->isActive();
+                if (brewActiveNow) {
+                    statusDoc["tw"] = brew->getBrewVolume();
+                }
                 if (brewActiveNow && brew->isAdvancedPump()) {
                     statusDoc["bp"] = brew->getBasePumpPressure();
                     statusDoc["bf"] = brew->getBasePumpFlow();
@@ -1724,7 +1727,15 @@ void WebUIPlugin::publishState(unsigned long now) {
     doc["cd"] = caps.dimming;
     doc["gp"] = caps.hasAddon(7);
     doc["led"] = caps.ledControl;
-    doc["tw"] = profile.getTotalVolume(); // total target weight for the process
+    double targetWeightG = profile.getTotalVolume();
+    {
+        std::lock_guard<std::recursive_mutex> processGuard(controller->getProcessLock());
+        Process *process = controller->getProcess();
+        if (process != nullptr && process->getType() == MODE_BREW && process->isActive()) {
+            targetWeightG = static_cast<BrewProcess *>(process)->getBrewVolume();
+        }
+    }
+    doc["tw"] = targetWeightG; // total target weight for the process (live leased yield stop when active)
     doc["bta"] = controller->isVolumetricAvailable() ? 1 : 0;
     doc["bt"] = controller->isVolumetricAvailable() && profile.isVolumetric() ? 1 : 0;
     doc["btd"] = profile.getTotalDuration();

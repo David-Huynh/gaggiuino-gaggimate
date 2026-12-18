@@ -48,6 +48,7 @@ class BrewProcess : public Process {
     explicit BrewProcess(Profile profile, ProcessTarget target, double brewDelay = 0.0, float initialWaterPumped = 0.0f)
         : profile(profile), target(target), brewDelay(brewDelay), pumpedTracker(initialWaterPumped) {
         currentPhase = profile.phases.at(phaseIndex);
+        basePhaseTargets = currentPhase.targets;
         processStarted = millis();
         currentPhaseStarted = millis();
         phaseStartPressure = currentPhase.transition.adaptive ? currentPressure : 0;
@@ -135,7 +136,19 @@ class BrewProcess : public Process {
 
     bool isUtility() const { return profile.utility; }
 
-    double getBrewVolume() const { return profile.getTotalVolume(); }
+    double getBrewVolume() const {
+        if (isAdaptiveRLProfile() && target == ProcessTarget::VOLUMETRIC) {
+            if (processPhase == ProcessPhase::RUNNING) {
+                float leasedY = 0.0f;
+                if (liveLease.peekYieldStop(millis(), leasedY)) {
+                    return static_cast<double>(leasedY);
+                }
+            } else if (hasFinishedTargetVolume) {
+                return finishedTargetVolume;
+            }
+        }
+        return profile.getTotalVolume();
+    }
 
     double getNewDelayTime() {
         double newDelay = brewDelay + volumetricRateCalculator.getOvershootAdjustMillis(getBrewVolume(), currentVolume);
@@ -245,14 +258,14 @@ class BrewProcess : public Process {
         const bool allowFullEnvelope = isAdaptiveRLProfile();
         const bool ok = liveLease.submit(cmd, baseMode, getBasePumpPressure(), getBasePumpFlow(), nowMs,
                                          forceShadowMode, allowFullEnvelope);
-        if (ok && liveLease.isFullEnvelopeActive() && cmd.hasYieldStopTarget && std::isfinite(cmd.yieldStopTargetG) &&
-            target == ProcessTarget::VOLUMETRIC) {
-            setVolumetricStopTarget(liveLease.clampFullEnvelopeYieldStopG(cmd.yieldStopTargetG));
-        }
+        syncLeasedVolumetricTarget(nowMs);
         return ok;
     }
 
-    void clearLiveControlLease() { liveLease.clear(); }
+    void clearLiveControlLease() {
+        liveLease.clear();
+        restoreBasePhaseTargetsIfOverridden();
+    }
 
     float getTemperature() const {
         if (currentPhase.temperature > 0.0f) {
@@ -263,9 +276,11 @@ class BrewProcess : public Process {
 
     void progress() override {
         // Progress should be called around every 100ms, as defined in PROGRESS_INTERVAL, while the Process is active
+        syncLeasedVolumetricTarget(millis());
         PhaseExitReason reason;
         while (isActive() && (reason = currentPhaseExitReason()) != PhaseExitReason::NONE) {
-            previousPhaseFinished = millis();
+            const uint32_t stepNowMs = millis();
+            previousPhaseFinished = stepNowMs;
             lastExitReason = reason; // record why this phase ended for the shot history transition
             releaseRequested = false;
             if (phaseIndex + 1 < profile.phases.size()) {
@@ -277,21 +292,33 @@ class BrewProcess : public Process {
                 phaseStartPressure = nextPhase.transition.adaptive ? currentPressure : getBasePumpPressure();
                 phaseStartFlow = nextPhase.transition.adaptive ? currentFlow : getBasePumpFlow();
                 currentPhase = nextPhase;
-                currentPhaseStarted = millis();
-                // Keep full-envelope RL lease seamless across preview phase boundaries on [RL] Adaptive Espresso.
-                if (!(isAdaptiveRLProfile() && liveLease.isFullEnvelopeActive())) {
+                basePhaseTargets = currentPhase.targets;
+                leasedVolumetricOverrideActive = false;
+                currentPhaseStarted = stepNowMs;
+                // Keep full-envelope RL lease (and its leased yield stop) seamless across preview phase boundaries
+                // on [RL] Adaptive Espresso so stale fallback targets on Extract/Tail never cut off an extended shot.
+                if (!(isAdaptiveRLProfile() && liveLease.isFullEnvelopeUnexpired(stepNowMs))) {
                     liveLease.clear();
+                } else {
+                    syncLeasedVolumetricTarget(stepNowMs);
                 }
                 computeEffectiveTargetsForCurrentPhase();
             } else {
+                float leasedY = 0.0f;
+                if (isAdaptiveRLProfile() && target == ProcessTarget::VOLUMETRIC &&
+                    liveLease.resolveYieldStop(stepNowMs, leasedY)) {
+                    hasFinishedTargetVolume = true;
+                    finishedTargetVolume = static_cast<double>(leasedY);
+                }
                 liveLease.clear();
+                leasedVolumetricOverrideActive = false;
                 stopMeasuredVolume = currentVolume;
                 stopPredictedAddedVolume = currentPredictedAddedVolume;
                 stopPredictedVolume = currentPredictedVolume;
                 stopVolumetricRate = currentVolumetricRate;
                 stopPredictionApplied = currentPredictionWouldStop;
                 processPhase = ProcessPhase::FINISHED;
-                finished = millis();
+                finished = stepNowMs;
             }
         }
     }
@@ -302,7 +329,7 @@ class BrewProcess : public Process {
         if (!isActive()) {
             return false;
         }
-        liveLease.clear();
+        clearLiveControlLease();
         processPhase = ProcessPhase::INTERRUPTED;
         finished = millis();
         return true;
@@ -315,6 +342,7 @@ class BrewProcess : public Process {
 
         if (update.stopRequested) {
             liveLease.clear();
+            leasedVolumetricOverrideActive = false;
             manuallyFinished = true; // Explicit live-control finish, not an interruption.
             processPhase = ProcessPhase::FINISHED;
             finished = millis();
@@ -352,6 +380,8 @@ class BrewProcess : public Process {
 
         if (update.hasYieldStopTarget) {
             setVolumetricStopTarget(update.yieldStopTargetG);
+            basePhaseTargets = currentPhase.targets;
+            leasedVolumetricOverrideActive = false;
         }
     }
 
@@ -371,20 +401,34 @@ class BrewProcess : public Process {
 
     float effectivePressure = 0.0f;
     float effectiveFlow = 0.0f;
+    std::vector<Target> basePhaseTargets;
+    bool leasedVolumetricOverrideActive = false;
+    bool hasFinishedTargetVolume = false;
+    double finishedTargetVolume = 0.0;
+
+    void restoreBasePhaseTargetsIfOverridden() {
+        if (leasedVolumetricOverrideActive) {
+            currentPhase.targets = basePhaseTargets;
+            leasedVolumetricOverrideActive = false;
+        }
+    }
+
+    void syncLeasedVolumetricTarget(uint32_t nowMs) {
+        if (!isActive() || !isAdaptiveRLProfile() || target != ProcessTarget::VOLUMETRIC) {
+            return;
+        }
+        float leasedY = 0.0f;
+        if (liveLease.resolveYieldStop(nowMs, leasedY)) {
+            setVolumetricStopTarget(leasedY);
+            leasedVolumetricOverrideActive = true;
+        } else {
+            restoreBasePhaseTargetsIfOverridden();
+        }
+    }
 
     void setVolumetricStopTarget(float targetG) {
-        for (auto &target : currentPhase.targets) {
-            if (target.type == TargetType::TARGET_TYPE_VOLUMETRIC) {
-                target.operator_ = TargetOperator::GTE;
-                target.value = targetG;
-                return;
-            }
-        }
-        currentPhase.targets.push_back(Target{
-            .type = TargetType::TARGET_TYPE_VOLUMETRIC,
-            .operator_ = TargetOperator::GTE,
-            .value = targetG,
-        });
+        replaceVolumetricOrRatioTargets(currentPhase.targets, TargetType::TARGET_TYPE_VOLUMETRIC,
+                                        TargetType::TARGET_TYPE_RATIO, TargetOperator::GTE, targetG);
     }
 
     static float easeLinear(float t) { return t; }

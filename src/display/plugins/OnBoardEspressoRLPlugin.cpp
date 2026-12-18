@@ -2594,7 +2594,20 @@ void OnBoardEspressoRLPlugin::updateAdaptiveFallbackProfileIfApplicable(PendingS
     }
     if (std::isfinite(shot.beverageOutG) && shot.beverageOutG >= 15.0f && shot.beverageOutG <= 85.0f) {
         const float targetY = std::round(shot.beverageOutG * 2.0f) / 2.0f;
-        prof.setFinalVolumetricTarget(targetY, shot.doseG);
+        bool updatedAny = false;
+        for (Phase &phase : prof.phases) {
+            if (phase.hasVolumetricTarget()) {
+                for (Target &t : phase.targets) {
+                    if (t.type == TargetType::TARGET_TYPE_VOLUMETRIC && t.value > 0.0f) {
+                        t.value = targetY;
+                        updatedAny = true;
+                    }
+                }
+            }
+        }
+        if (!updatedAny) {
+            prof.setFinalVolumetricTarget(targetY, shot.doseG);
+        }
     }
     prof.id = ADAPTIVE_RL_PROFILE_ID;
     prof.utility = false;

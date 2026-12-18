@@ -960,6 +960,108 @@ static void test_pumped_water_tracker_protects_descale_from_stale_pre_tare_sampl
     TEST_ASSERT_FLOAT_WITHIN(1e-4f, 10.0f, badInit.phasePumped());
 }
 
+static void test_live_lease_yield_stop_persistence_ratio_replacement_and_phase_carryover() {
+    LiveBrewLease lease;
+    LiveBrewLeaseCommand cmd;
+    cmd.mode = LiveLeasePumpMode::PRESSURE;
+    cmd.pressureTargetBar = 8.5f;
+    cmd.flowTargetMlS = 4.5f;
+    cmd.leaseDurationMs = 500u;
+    cmd.shadowOnly = false;
+    cmd.fullEnvelopeMode = true;
+    cmd.hasYieldStopTarget = true;
+    cmd.yieldStopTargetG = 53.0f;
+
+    // 1. Standard profile (allowFullEnvelope=false) rejects full-envelope yield stop.
+    TEST_ASSERT_FALSE(lease.submit(cmd, LiveLeasePumpMode::PRESSURE, 8.0f, 4.0f, 1000u, false, false));
+    float yOut = 0.0f;
+    TEST_ASSERT_FALSE(lease.peekYieldStop(1050u, yOut));
+    TEST_ASSERT_FALSE(lease.resolveYieldStop(1050u, yOut));
+
+    // 2. Shadow mode never activates or exposes a leased yield stop.
+    TEST_ASSERT_TRUE(lease.submit(cmd, LiveLeasePumpMode::PRESSURE, 8.0f, 4.0f, 1000u, true, true));
+    TEST_ASSERT_FALSE(lease.hasLeasedYieldStop());
+    TEST_ASSERT_FALSE(lease.peekYieldStop(1050u, yOut));
+
+    // 3. Live full-envelope lease persists yield stop, clamps [15, 85], and rejects NaN/Inf.
+    TEST_ASSERT_TRUE(lease.submit(cmd, LiveLeasePumpMode::PRESSURE, 8.0f, 4.0f, 1000u, false, true));
+    TEST_ASSERT_TRUE(lease.hasLeasedYieldStop());
+    TEST_ASSERT_TRUE(lease.isFullEnvelopeUnexpired(1400u));
+    TEST_ASSERT_TRUE(lease.peekYieldStop(1400u, yOut));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 53.0f, yOut);
+
+    cmd.yieldStopTargetG = 140.0f; // clamps to 85g hard ceiling
+    TEST_ASSERT_TRUE(lease.submit(cmd, LiveLeasePumpMode::PRESSURE, 8.0f, 4.0f, 1250u, false, true));
+    TEST_ASSERT_TRUE(lease.resolveYieldStop(1300u, yOut));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 85.0f, yOut);
+
+    cmd.yieldStopTargetG = std::numeric_limits<float>::quiet_NaN();
+    TEST_ASSERT_FALSE(lease.submit(cmd, LiveLeasePumpMode::PRESSURE, 8.0f, 4.0f, 1350u, false, true));
+    // Previous valid leased yield stop remains intact until expiry.
+    TEST_ASSERT_TRUE(lease.peekYieldStop(1400u, yOut));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 85.0f, yOut);
+
+    cmd.yieldStopTargetG = std::numeric_limits<float>::infinity();
+    TEST_ASSERT_FALSE(lease.submit(cmd, LiveLeasePumpMode::PRESSURE, 8.0f, 4.0f, 1400u, false, true));
+
+    // 4. Replace TARGET_TYPE_VOLUMETRIC / TARGET_TYPE_RATIO cleanly while keeping non-volumetric targets.
+    enum class MockType { VOL, RATIO, PRESS, PUMPED };
+    enum class MockOp { LTE, GTE };
+    struct MockTarget {
+        MockType type = MockType::VOL;
+        MockOp operator_ = MockOp::GTE;
+        float value = 0.0f;
+    };
+
+    // Case A: Ratio + Pressure + duplicate Volumetric -> collapsed to single VOL >= 53.0g + untouched PRESS.
+    std::vector<MockTarget> ratioPhase = {
+        {MockType::PRESS, MockOp::GTE, 9.0f},
+        {MockType::RATIO, MockOp::GTE, 2.0f},
+        {MockType::VOL, MockOp::GTE, 43.0f},
+    };
+    replaceVolumetricOrRatioTargets(ratioPhase, MockType::VOL, MockType::RATIO, MockOp::GTE, 53.0f);
+    TEST_ASSERT_EQUAL_UINT32(2u, static_cast<uint32_t>(ratioPhase.size()));
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(MockType::PRESS), static_cast<int>(ratioPhase[0].type));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 9.0f, ratioPhase[0].value);
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(MockType::VOL), static_cast<int>(ratioPhase[1].type));
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(MockOp::GTE), static_cast<int>(ratioPhase[1].operator_));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 53.0f, ratioPhase[1].value);
+
+    // Case B: Empty phase (Pre-Wet / Ramp) -> appends VOL >= 53.0g.
+    std::vector<MockTarget> preWetTargets;
+    replaceVolumetricOrRatioTargets(preWetTargets, MockType::VOL, MockType::RATIO, MockOp::GTE, 53.0f);
+    TEST_ASSERT_EQUAL_UINT32(1u, static_cast<uint32_t>(preWetTargets.size()));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 53.0f, preWetTargets[0].value);
+
+    // 5. Phase-transition carry-over: Extract -> Tail at w=43.2g with stale Tail fallback=43.0g and live leased=53.0g.
+    cmd.yieldStopTargetG = 53.0f;
+    const uint32_t nearWrap = 0xFFFFFF9Cu;
+    TEST_ASSERT_TRUE(lease.submit(cmd, LiveLeasePumpMode::PRESSURE, 8.0f, 4.0f, nearWrap, false, true));
+
+    std::vector<MockTarget> tailBaseTargets = {{MockType::VOL, MockOp::GTE, 43.0f}};
+    std::vector<MockTarget> currentTargets = tailBaseTargets;
+    const uint32_t transitionTime = nearWrap + 200u; // 200 ms elapsed across wraparound (unexpired)
+    TEST_ASSERT_TRUE(lease.isFullEnvelopeUnexpired(transitionTime));
+    TEST_ASSERT_TRUE(lease.resolveYieldStop(transitionTime, yOut));
+    replaceVolumetricOrRatioTargets(currentTargets, MockType::VOL, MockType::RATIO, MockOp::GTE, yOut);
+    // Shot at 43.2g MUST NOT stop prematurely against Tail's stale 43.0g fallback!
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 53.0f, currentTargets[0].value);
+    TEST_ASSERT_FALSE(43.2f >= currentTargets[0].value);
+    TEST_ASSERT_TRUE(53.1f >= currentTargets[0].value);
+
+    // 6. Wrap-safe deadman expiry clears leasedYieldStopG so caller cleanly restores basePhaseTargets (43.0g).
+    const uint32_t expiredTime = nearWrap + 501u;
+    const uint32_t prevExpired = lease.diagnostics().expiredCount;
+    TEST_ASSERT_FALSE(lease.peekYieldStop(expiredTime, yOut));
+    TEST_ASSERT_EQUAL_UINT32(prevExpired, lease.diagnostics().expiredCount); // peek must not mutate expiry counter
+    TEST_ASSERT_FALSE(lease.resolveYieldStop(expiredTime, yOut));
+    TEST_ASSERT_EQUAL_UINT32(prevExpired + 1u, lease.diagnostics().expiredCount);
+    TEST_ASSERT_FALSE(lease.isActive());
+    TEST_ASSERT_FALSE(lease.hasLeasedYieldStop());
+    currentTargets = tailBaseTargets;
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 43.0f, currentTargets[0].value);
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -979,5 +1081,6 @@ int main(int argc, char **argv) {
     RUN_TEST(test_onboard_optimization_modes_2d_only);
     RUN_TEST(test_canonical_machine_id_and_recommendation_context_matching);
     RUN_TEST(test_pumped_water_tracker_protects_descale_from_stale_pre_tare_samples);
+    RUN_TEST(test_live_lease_yield_stop_persistence_ratio_replacement_and_phase_carryover);
     return UNITY_END();
 }
