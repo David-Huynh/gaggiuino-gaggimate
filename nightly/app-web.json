@@ -1,6 +1,6 @@
 {
-  "version": "v1.9.0-nightly.56+gec542439",
+  "version": "v1.9.0-nightly.58+g90672bf4",
   "url": "https://github.com/David-Huynh/gaggiuino-gaggimate/releases/download/nightly/app-web.zip",
-  "checksum": "d551dd70cba55c0168797a97f303607618f012834023b50bf32f5273b89c7c99",
+  "checksum": "901c25a22542704b4182197cf9cc21d6b6bbf46ae48326bb5afc749d7d87cd7d",
   "minAppVersion": "1.0.0"
 }
