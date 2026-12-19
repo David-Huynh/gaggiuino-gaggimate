@@ -80,6 +80,7 @@ class DefaultUI {
     void clearAutoTuningTasteHistory();
     void setAutoTuningShadowLogging(bool enabled);
     void setAutoTuningPumpModeFromIndex(uint16_t index);
+    void setAutoTuningScopeFromIndex(uint16_t index);
     void setAutoTuningDoseTarget(float doseG);
     void showRecipeDomainSettings();
     void closeRecipeDomainSettings();
@@ -283,6 +284,7 @@ class DefaultUI {
     lv_obj_t *autoTuningEnabledSwitch = nullptr;
     lv_obj_t *autoTuningProviderDropdown = nullptr;
     lv_obj_t *autoTuningLocalSwitch = nullptr;
+    lv_obj_t *autoTuningScopeDropdown = nullptr;
     lv_obj_t *autoTuningLiveAssistSwitch = nullptr;
     lv_obj_t *autoTuningLiveAssistConfirmation = nullptr;
     lv_obj_t *autoTuningTasteLearningSwitch = nullptr;
@@ -292,6 +294,10 @@ class DefaultUI {
     bool rlOffBoardLiveAssistReady = false;
     bool rlCpboConverged = false;
     int rlActorHistoryPairs = 0;
+    bool rlUnifiedHasActiveIntent = false;
+    float rlUnifiedIntentRatio = 2.0f;
+    float rlUnifiedIntentMaxP = 9.0f;
+    bool rlUnifiedIntentFlowMode = false;
     lv_obj_t *autoTuningDoseTarget = nullptr;
     lv_obj_t *autoTuningTasteGoalButton = nullptr;
     lv_obj_t *autoTuningTasteGoalButtonLabel = nullptr;

@@ -349,6 +349,11 @@ static void recipeDomainPumpModeChanged(lv_event_t *event) {
     ui->setAutoTuningPumpModeFromIndex(lv_dropdown_get_selected(lv_event_get_target(event)));
 }
 
+static void autoTuningScopeChanged(lv_event_t *event) {
+    auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
+    ui->setAutoTuningScopeFromIndex(lv_dropdown_get_selected(lv_event_get_target(event)));
+}
+
 static void recipeDomainClearTasteClicked(lv_event_t *event) {
     auto *ui = static_cast<DefaultUI *>(lv_event_get_user_data(event));
     ui->clearAutoTuningTasteHistory();
@@ -460,10 +465,15 @@ void DefaultUI::init() {
         if (event.getInt("onboard_present") > 0) {
             rlOffBoardLiveAssistReady = false;
             rlActorHistoryPairs = std::max(0, event.getInt("onboard_actor_history_pairs"));
+            rlUnifiedHasActiveIntent = event.getInt("unified_has_active_intent") > 0;
+            rlUnifiedIntentRatio = event.getFloat("unified_intent_ratio");
+            rlUnifiedIntentMaxP = event.getFloat("unified_intent_max_p");
+            rlUnifiedIntentFlowMode = event.getInt("unified_intent_flow_mode") > 0;
         } else {
             rlOffBoardLiveAssistReady =
                 event.getInt("addon_online") > 0 && event.getInt("offboard_live_assist_ready") > 0;
             rlActorHistoryPairs = std::max(0, event.getInt("offboard_actor_history_pairs"));
+            rlUnifiedHasActiveIntent = false;
         }
         rlCpboConverged = event.getInt("cpbo_locally_converged") > 0;
         rerender = true;
@@ -927,6 +937,18 @@ void DefaultUI::showAutoTuningSettings() {
     lv_obj_add_event_cb(autoTuningLocalSwitch, autoTuningLocalChanged, LV_EVENT_VALUE_CHANGED, this);
     y += 50;
 
+    createAutoTuningLabel(body, "Scope", 4, y + 10, 116, &lv_font_montserrat_16, themeColor(0));
+    autoTuningScopeDropdown = lv_dropdown_create(body);
+    lv_obj_set_pos(autoTuningScopeDropdown, 124, y);
+    lv_obj_set_size(autoTuningScopeDropdown, bodyWidth - 132, 40);
+    lv_dropdown_set_options(autoTuningScopeDropdown, "Profile-Locked\nFull-Adaptive");
+    lv_obj_set_style_bg_color(autoTuningScopeDropdown, themeColor(1), 0);
+    lv_obj_set_style_text_color(autoTuningScopeDropdown, themeColor(0), 0);
+    lv_obj_set_style_border_color(autoTuningScopeDropdown, themeColor(0), 0);
+    lv_obj_set_style_radius(autoTuningScopeDropdown, 8, 0);
+    lv_obj_add_event_cb(autoTuningScopeDropdown, autoTuningScopeChanged, LV_EVENT_VALUE_CHANGED, this);
+    y += 55;
+
     createAutoTuningLabel(body, "Live Assist", 4, y + 9, bodyWidth - 84, &lv_font_montserrat_16, themeColor(0));
     autoTuningLiveAssistSwitch = lv_switch_create(body);
     lv_obj_set_pos(autoTuningLiveAssistSwitch, bodyWidth - 66, y);
@@ -1082,6 +1104,7 @@ void DefaultUI::closeAutoTuningSettings() {
     autoTuningEnabledSwitch = nullptr;
     autoTuningProviderDropdown = nullptr;
     autoTuningLocalSwitch = nullptr;
+    autoTuningScopeDropdown = nullptr;
     autoTuningDoseTarget = nullptr;
     autoTuningTasteGoalButton = nullptr;
     autoTuningTasteGoalButtonLabel = nullptr;
@@ -1368,6 +1391,27 @@ void DefaultUI::setAutoTuningPumpModeFromIndex(const uint16_t index) {
         lv_label_set_text(recipeDomainStatusLabel,
                           mode == 1 ? "Control: Pressure only"
                                     : (mode == 2 ? "Control: Flow only" : "Control: Adaptive"));
+    }
+    updateAutoTuningSettingsModal();
+    markDirty();
+}
+
+void DefaultUI::setAutoTuningScopeFromIndex(const uint16_t index) {
+    if (controller == nullptr) {
+        return;
+    }
+    if (controller->isActive()) {
+        autoTuningControlError = "Stop brewing before changing scope";
+        updateAutoTuningSettingsModal();
+        return;
+    }
+    autoTuningControlError = "";
+    const int scopeMode = (index == 1u) ? 1 : 0;
+    controller->getSettings().setRLUnifiedControlMode(scopeMode);
+    controller->getSettings().save(true);
+    if (pluginManager != nullptr) {
+        pluginManager->trigger("rl:settings:changed");
+        pluginManager->trigger("rl:restore:state");
     }
     updateAutoTuningSettingsModal();
     markDirty();
@@ -1814,10 +1858,19 @@ void DefaultUI::updateAutoTuningSettingsModal() {
     const bool offBoardLiveReady = router.routeOffBoardTransport() && rlOffBoardLiveAssistReady;
     const bool liveAssistReady = onBoardReady || offBoardLiveReady;
     const bool liveAssistOn = liveAssistReady && !settings.isRLOnBoardShadowOnly();
+    const bool isFullAdaptive = settings.getRLUnifiedControlMode() == 1;
     const bool tasteLearnOn = liveAssistOn && !dialInOn && hasBean && settings.isRLOnBoardTasteLearning();
     const bool canToggleTasteLearn = liveAssistOn && !dialInOn && hasBean && !controller->isActive();
     setAutoTuningSwitchState(autoTuningLiveAssistSwitch, liveAssistOn, liveAssistReady && !controller->isActive());
     setAutoTuningSwitchState(autoTuningTasteLearningSwitch, tasteLearnOn, canToggleTasteLearn);
+    if (autoTuningScopeDropdown != nullptr) {
+        lv_dropdown_set_selected(autoTuningScopeDropdown, isFullAdaptive ? 1u : 0u);
+        if (liveAssistReady && !controller->isActive()) {
+            lv_obj_clear_state(autoTuningScopeDropdown, LV_STATE_DISABLED);
+        } else {
+            lv_obj_add_state(autoTuningScopeDropdown, LV_STATE_DISABLED);
+        }
+    }
     if (recipeDomainShadowLogSwitch != nullptr) {
         setAutoTuningSwitchState(recipeDomainShadowLogSwitch, settings.isRLOnBoardShadowLogging(), liveAssistReady);
     }
@@ -1853,12 +1906,22 @@ void DefaultUI::updateAutoTuningSettingsModal() {
 
     String status = String(autoTuningProviderLabel(mode)) + " - " + router.providerStatus();
     if (providerEnabled) {
-        status += String("\nDial-In: ") + (dialInOn ? "On" : (rlCpboConverged ? "Converged" : "Off"));
+        status += String("\nDial-In: ") + (dialInOn ? "On" : ((!isFullAdaptive && rlCpboConverged) ? "Converged" : "Off"));
         if (liveAssistReady) {
             status += String(" | Live Assist: ") + (tasteLearnOn ? "Learning" : (liveAssistOn ? "On" : "Off"));
+            status += String("\nScope: ") + (isFullAdaptive ? "Full-Adaptive" : "Profile-Locked");
         }
-        if (dialInOn && liveAssistOn) {
-            status += "\nStage 1: Dial-In (Actor steady)";
+        if (isFullAdaptive && liveAssistOn) {
+            if (rlUnifiedHasActiveIntent) {
+                status += String("\nTarget: ") + String(rlUnifiedIntentRatio, 2) + "x | " +
+                          String(rlUnifiedIntentMaxP, 1) + "b " + (rlUnifiedIntentFlowMode ? "Flow" : "Adapt");
+            } else if (dialInOn) {
+                status += "\nUnified: Grind/Dose + Live Style";
+            } else if (tasteLearnOn) {
+                status += "\nUnified: Live Style (grind locked)";
+            }
+        } else if (dialInOn && liveAssistOn) {
+            status += "\nProfile-Locked: Dial-In active";
         } else if (tasteLearnOn) {
             status += rlCpboConverged ? "\nStage 2: Learning taste (converged)" : "\nStage 2: Learning taste";
         } else if (!dialInOn && !hasBean) {
