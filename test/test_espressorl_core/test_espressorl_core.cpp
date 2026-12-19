@@ -840,6 +840,80 @@ static void test_unified_stackelberg_python_bit_exact_parity_with_fv() {
             }
         }
     }
+
+    // 3. Exact 12-shot FULL_ADAPTIVE Coarse SOUP (+0.65) -> Classic 9-Bar bidirectional fine-up parity against Python!
+    const GoldenFullStep kGoldenReverse[12] = {
+        {1, 0.000000, 3.200000, 3.500000, 2, 0, "shot1_baseline"},
+        {1, 0.000000, 2.013000, 6.350000, 0, 0, "initial_contrast_probe"},
+        {0, -4.000000, 2.013000, 6.350000, 0, 1, "hw_corridor_unlock"},
+        {1, -4.000000, 1.450000, 3.783000, 2, 0, "post_unlock_eubo"},
+        {0, -9.500000, 2.013000, 6.350000, 0, 1, "hw_corridor_unlock"},
+        {1, -9.500000, 2.200000, 8.917000, 0, 0, "post_unlock_eubo"},
+        {1, -9.500000, 3.138000, 8.917000, 0, 0, "post_unlock_eubo"},
+        {1, -9.500000, 2.200000, 8.917000, 0, 0, "trust_region_refine"},
+        {1, -9.500000, 2.200000, 8.917000, 0, 0, "incumbent_lock_in"},
+        {1, -9.500000, 2.200000, 8.917000, 0, 0, "incumbent_lock_in"},
+        {1, -9.500000, 2.200000, 8.917000, 0, 0, "incumbent_lock_in"},
+        {1, -9.500000, 2.200000, 8.917000, 0, 0, "incumbent_lock_in"},
+    };
+    auto classic9Score = [](double lg, double r, double p) {
+        return -0.50 * std::fabs(p - 9.0) - 0.80 * std::fabs(r - 2.0) - 0.40 * std::fabs(lg + 0.35);
+    };
+
+    obs.clear();
+    cmps.clear();
+    mem = UnifiedReplayMemory{};
+    hasInc = false;
+    incIdx = 0u;
+
+    for (std::size_t s = 0u; s < 12u; ++s) {
+        UnifiedStackelbergProposal prop{};
+        const double ts = static_cast<double>(s * 600u);
+        TEST_ASSERT_TRUE(runUnifiedStackelbergStep(obs.data(), obs.size(), cmps.data(), cmps.size(), hasInc, incIdx,
+                                                   mem, cfg, 0.0, 18.0, &soupStyle, &fv, gPrior, kCfg, true, ts, prop));
+        TEST_ASSERT_TRUE(prop.valid && !prop.cancelled);
+        TEST_ASSERT_EQUAL_INT(kGoldenReverse[s].axis, static_cast<int>(prop.axis));
+        TEST_ASSERT_DOUBLE_WITHIN(1e-4, kGoldenReverse[s].grindStep, prop.grindStep);
+        TEST_ASSERT_DOUBLE_WITHIN(2e-3, kGoldenReverse[s].ratio, prop.intent.targetRatio);
+        TEST_ASSERT_DOUBLE_WITHIN(2e-3, kGoldenReverse[s].maxP, prop.intent.maxPressureBar);
+        TEST_ASSERT_EQUAL_INT(kGoldenReverse[s].pumpMode, static_cast<int>(prop.stylePrior.primaryPumpMode));
+        TEST_ASSERT_EQUAL_INT(kGoldenReverse[s].unlock, prop.triggeredCorridorUnlock ? 1 : 0);
+        TEST_ASSERT_EQUAL_STRING(kGoldenReverse[s].regime, prop.acquisitionRegime);
+
+        const double lg = 0.65 + 0.10 * prop.grindStep;
+        const double rReal = (s == 0u) ? 3.0 : prop.intent.targetRatio;
+        const double pReal = (s == 0u) ? 2.5 : prop.intent.maxPressureBar;
+        const double fm = (prop.stylePrior.primaryPumpMode == StylePumpMode::Flow) ? 1.0 : 0.0;
+
+        UnifiedShotObservation o{};
+        o.timestampS = ts;
+        o.actualGrindStep = prop.grindStep;
+        o.actualDoseG = 18.0;
+        o.hasObservedLogG0 = true;
+        o.observedLogG0 = lg;
+        o.realizedRatio = rReal;
+        o.realizedPeakPressureBar = pReal;
+        o.realizedFlowModeFrac = fm;
+        o.shotTimeS = (lg > 0.1) ? 20.0 : 36.0;
+        o.timedOut = false;
+        obs.push_back(o);
+        updateUnifiedMemoryOnShot(mem, &prop, cfg, s == 0u);
+        if (s == 0u) {
+            hasInc = true;
+            incIdx = 0u;
+        } else {
+            const double scNew = classic9Score(lg, rReal, pReal);
+            const double scAnc =
+                classic9Score(obs[incIdx].observedLogG0, obs[incIdx].realizedRatio, obs[incIdx].realizedPeakPressureBar);
+            const PreferenceLabel lbl =
+                (scNew > scAnc + 0.02) ? PreferenceLabel::NEW_BETTER : PreferenceLabel::ANCHOR_BETTER;
+            cmps.push_back({s, incIdx, lbl, 1.0});
+            updateUnifiedMemoryOnComparison(mem, &prop, lbl, true, true);
+            if (lbl == PreferenceLabel::NEW_BETTER) {
+                incIdx = s;
+            }
+        }
+    }
 }
 
 static void test_unified_stackelberg_zero_trust_aging_safety_and_tight_yield_corridor() {

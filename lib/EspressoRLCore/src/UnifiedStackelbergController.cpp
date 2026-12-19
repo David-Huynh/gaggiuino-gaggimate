@@ -1287,12 +1287,16 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
             const double vMaxInc = computeStyleHydSummary(spInc, curD, fv, config).vMax;
             const double incDreamScore = rInInc + config.populationStylePriorWeight * vMaxInc;
 
-            // Ratio-banded safe pressure floor around incIntent.targetRatio.
+            // Ratio-banded safe pressure floor AND deficit-aware safe pressure ceiling around incIntent.targetRatio.
+            // - pMinSafe keeps ratio-band priority so tiny 1.45x ratios never distort the floor for SOUP targets.
+            // - pMaxSafe keeps hydDef <= 0.16 priority so coarse gushing pucks never report a fake 10.2 bar ceiling.
             double pMinSafe = std::numeric_limits<double>::infinity();
+            double pMaxSafe = -std::numeric_limits<double>::infinity();
             for (std::size_t j = 0u; j < m; ++j) {
                 if (std::fabs(gridCache.phys[j][0] - incIntent.targetRatio) <= 0.65 &&
                     toGrid[j] <= config.maxAllowedTimeoutProb && hydDefGrid[j] <= 0.16) {
                     pMinSafe = std::min(pMinSafe, gridCache.phys[j][1]);
+                    pMaxSafe = std::max(pMaxSafe, gridCache.phys[j][1]);
                 }
             }
             if (!std::isfinite(pMinSafe)) {
@@ -1313,6 +1317,31 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
             if (!std::isfinite(pMinSafe)) {
                 pMinSafe = config.pressureMinBar;
             }
+            if (!std::isfinite(pMaxSafe)) {
+                for (std::size_t j = 0u; j < m; ++j) {
+                    if (toGrid[j] <= config.maxAllowedTimeoutProb && hydDefGrid[j] <= 0.16) {
+                        pMaxSafe = std::max(pMaxSafe, gridCache.phys[j][1]);
+                    }
+                }
+            }
+            if (!std::isfinite(pMaxSafe)) {
+                for (std::size_t j = 0u; j < m; ++j) {
+                    if (std::fabs(gridCache.phys[j][0] - incIntent.targetRatio) <= 0.65 &&
+                        toGrid[j] <= config.maxAllowedTimeoutProb) {
+                        pMaxSafe = std::max(pMaxSafe, gridCache.phys[j][1]);
+                    }
+                }
+            }
+            if (!std::isfinite(pMaxSafe)) {
+                for (std::size_t j = 0u; j < m; ++j) {
+                    if (toGrid[j] <= config.maxAllowedTimeoutProb) {
+                        pMaxSafe = std::max(pMaxSafe, gridCache.phys[j][1]);
+                    }
+                }
+            }
+            if (!std::isfinite(pMaxSafe)) {
+                pMaxSafe = config.pressureMaxBar;
+            }
 
             const auto &dreamNorm = gridCache.norm[dreamIdx];
             const double distDreamInc = std::hypot(dreamNorm[0] - incNorm[0], dreamNorm[1] - incNorm[1]);
@@ -1329,25 +1358,66 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
                 (bestDreamScore >= incDreamScore + config.corridorUnlockMinRIntentGain);
 
             bool votedLowerP = false;
+            bool votedHigherP = false;
             for (const auto &pr : wPairs) {
                 if ((pr.label == PreferenceLabel::NEW_BETTER && post.obsRp[pr.newIdx][1] < post.obsRp[pr.anchorIdx][1] - 0.8) ||
                     (pr.label == PreferenceLabel::ANCHOR_BETTER && post.obsRp[pr.anchorIdx][1] < post.obsRp[pr.newIdx][1] - 0.8)) {
                     votedLowerP = true;
-                    break;
+                }
+                if ((pr.label == PreferenceLabel::NEW_BETTER && post.obsRp[pr.newIdx][1] > post.obsRp[pr.anchorIdx][1] + 0.8) ||
+                    (pr.label == PreferenceLabel::ANCHOR_BETTER && post.obsRp[pr.anchorIdx][1] > post.obsRp[pr.newIdx][1] + 0.8)) {
+                    votedHigherP = true;
                 }
             }
-            const bool pressedWall = votedLowerP && (pMinSafe > config.pressureMinBar + 0.55) &&
-                                     (incIntent.maxPressureBar <= pMinSafe + 1.15);
+            const bool pressedLowPWall = votedLowerP && (pMinSafe > config.pressureMinBar + 0.55) &&
+                                         (incIntent.maxPressureBar <= pMinSafe + 1.15);
+            const bool pressedHighPWall = votedHigherP && (pMaxSafe < config.pressureMaxBar - 1.20) &&
+                                          (incIntent.maxPressureBar >= pMaxSafe - 1.15) &&
+                                          (incIntent.maxPressureBar < config.pressureMaxBar - 1.50);
 
-            if (dreamBlocked || pressedWall) {
+            if (dreamBlocked || pressedLowPWall || pressedHighPWall) {
                 UnifiedIntentPoint targetUnlock = gridCache.objs[dreamIdx];
-                if (!dreamBlocked) {
+                bool wantFineUp = false;
+                std::size_t unlockRefIdx = dreamIdx;
+
+                if (dreamBlocked) {
+                    wantFineUp = (dreamToCur <= config.maxAllowedTimeoutProb) &&
+                                 (targetUnlock.maxPressureBar > incIntent.maxPressureBar + 0.50) &&
+                                 (pMaxSafe < config.pressureMaxBar - 1.00);
+                } else if (pressedLowPWall && (!pressedHighPWall || gridCache.objs[dreamIdx].maxPressureBar <= incIntent.maxPressureBar)) {
                     targetUnlock.targetRatio = round3(std::clamp(std::max(incIntent.targetRatio, 3.0), config.ratioMin, config.ratioMax));
                     targetUnlock.maxPressureBar =
                         round3(std::clamp(std::min(config.flowModePressureThresholdBar - 0.5, pMinSafe - 2.0),
                                           config.pressureMinBar, config.pressureMaxBar));
                     targetUnlock.flowModeBias = 0.80;
                     targetUnlock.temperatureC = config.soupTemperatureC;
+                    wantFineUp = false;
+                    const std::array<double, 2> tNorm = normIntent(targetUnlock.targetRatio, targetUnlock.maxPressureBar);
+                    double bestDist = std::numeric_limits<double>::infinity();
+                    for (std::size_t j = 0u; j < m; ++j) {
+                        const double d = std::hypot(gridCache.norm[j][0] - tNorm[0], gridCache.norm[j][1] - tNorm[1]);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            unlockRefIdx = j;
+                        }
+                    }
+                } else {
+                    targetUnlock.targetRatio = round3(std::clamp(std::min(incIntent.targetRatio, 2.2), config.ratioMin, config.ratioMax));
+                    targetUnlock.maxPressureBar =
+                        round3(std::clamp(std::max(config.flowModePressureThresholdBar + 4.3, pMaxSafe + 3.0),
+                                          config.pressureMinBar, config.pressureMaxBar));
+                    targetUnlock.flowModeBias = 0.45;
+                    targetUnlock.temperatureC = config.defaultTemperatureC;
+                    wantFineUp = true;
+                    const std::array<double, 2> tNorm = normIntent(targetUnlock.targetRatio, targetUnlock.maxPressureBar);
+                    double bestDist = std::numeric_limits<double>::infinity();
+                    for (std::size_t j = 0u; j < m; ++j) {
+                        const double d = std::hypot(gridCache.norm[j][0] - tNorm[0], gridCache.norm[j][1] - tNorm[1]);
+                        if (d < bestDist) {
+                            bestDist = d;
+                            unlockRefIdx = j;
+                        }
+                    }
                 }
 
                 HwEvalOption candHw =
@@ -1357,42 +1427,50 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
                     outProposal.cancelled = true;
                     return false;
                 }
-                if (candHw.valid && std::fabs(candHw.grindStep - curG) >= 0.5 * config.grindResolution &&
-                    candHw.predLg > curPred.meanLogG0 + 0.05) {
+                const bool dirOk = wantFineUp ? (candHw.predLg < curPred.meanLogG0 - 0.05)
+                                              : (candHw.predLg > curPred.meanLogG0 + 0.05);
+                if (candHw.valid && std::fabs(candHw.grindStep - curG) >= 0.5 * config.grindResolution && dirOk) {
                     std::vector<double> mNew, rhNew, vmNew, toNew;
                     if (!evalIntentGridAtLogG0(gridCache, candHw.predLg, candHw.predLgStd, candHw.doseG, fv, config,
                                                mNew, rhNew, vmNew, toNew, onYield, yieldCtx)) {
                         outProposal.cancelled = true;
                         return false;
                     }
-                    const double defNewDream = vmNew[dreamIdx] - rhNew[dreamIdx];
-                    const double hydDefDrop = dreamDefCur - defNewDream;
+                    const double refDefCur = hydDefGrid[unlockRefIdx];
+                    const double defNewRef = vmNew[unlockRefIdx] - rhNew[unlockRefIdx];
+                    const double hydDefDrop = refDefCur - defNewRef;
 
                     double pMinNew = std::numeric_limits<double>::infinity();
+                    double pMaxNew = -std::numeric_limits<double>::infinity();
                     for (std::size_t j = 0u; j < m; ++j) {
                         if (std::fabs(gridCache.phys[j][0] - incIntent.targetRatio) <= 0.65 &&
                             toNew[j] <= config.maxAllowedTimeoutProb && (vmNew[j] - rhNew[j]) <= 0.16) {
                             pMinNew = std::min(pMinNew, gridCache.phys[j][1]);
+                            pMaxNew = std::max(pMaxNew, gridCache.phys[j][1]);
                         }
                     }
                     if (!std::isfinite(pMinNew)) {
                         for (std::size_t j = 0u; j < m; ++j) {
                             if (toNew[j] <= config.maxAllowedTimeoutProb && (vmNew[j] - rhNew[j]) <= 0.16) {
                                 pMinNew = std::min(pMinNew, gridCache.phys[j][1]);
+                                pMaxNew = std::max(pMaxNew, gridCache.phys[j][1]);
                             }
                         }
                     }
                     if (!std::isfinite(pMinNew)) {
                         pMinNew = pMinSafe;
+                        pMaxNew = pMaxSafe;
                     }
                     const double pFloorDrop = pMinSafe - pMinNew;
+                    const double pCeilRise = pMaxNew - pMaxSafe;
+                    const double corridorWidened = wantFineUp ? pCeilRise : pFloorDrop;
                     const bool materialUnlock = (candHw.toDrop >= config.corridorUnlockMinToDrop) ||
                                                 (hydDefDrop >= 0.12) || (candHw.directGain >= config.switchingCostHw);
-                    const bool dreamUnlocked = (toNew[dreamIdx] <= config.maxAllowedTimeoutProb) &&
-                                               (defNewDream <= std::max(0.16, dreamDefCur - 0.10));
+                    const bool targetUnlocked = (toNew[unlockRefIdx] <= config.maxAllowedTimeoutProb) &&
+                                                (defNewRef <= std::max(0.16, refDefCur - 0.10));
 
                     if (materialUnlock &&
-                        (dreamUnlocked || pFloorDrop >= config.corridorUnlockMinPDropBar || hydDefDrop >= 0.12)) {
+                        (targetUnlocked || corridorWidened >= config.corridorUnlockMinPDropBar || hydDefDrop >= 0.12)) {
                         candHw.unlockGain = std::max(0.0, candHw.directGain) + std::max(0.0, bestDreamScore - incDreamScore);
                         unlockOpt = candHw;
                         hasUnlock = true;
@@ -1517,14 +1595,25 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
         }
         std::size_t pickGIdx = candIndices[0];
         if (!band.empty()) {
-            double bestSc = -std::numeric_limits<double>::infinity();
+            // Prefer genuine 2-axis contrast (both ratio AND pressure separated >= 0.24) when timeout-safe
+            // candidates exist, so starting in Coarse SOUP probes above the 4.2 bar Flow-Mode boundary.
+            std::vector<std::size_t> diagBand;
             for (std::size_t li : band) {
+                const auto &cn = gridCache.norm[candIndices[li]];
+                if (std::min(std::fabs(cn[0] - u0[0]), std::fabs(cn[1] - u0[1])) >= 0.24) {
+                    diagBand.push_back(li);
+                }
+            }
+            const std::vector<std::size_t> &activeBand = diagBand.empty() ? band : diagBand;
+            double bestSc = -std::numeric_limits<double>::infinity();
+            for (std::size_t li : activeBand) {
                 const std::size_t gi = candIndices[li];
                 const auto &cn = gridCache.norm[gi];
                 const double dr = std::fabs(cn[0] - u0[0]);
                 const double dp = std::fabs(cn[1] - u0[1]);
                 const double dist = std::hypot(dr, dp);
-                const double sc = 0.45 * mGrid[gi] + 0.45 * std::min(dist, 0.65) + 0.50 * std::min(dr, dp);
+                const double mSoft = std::max(mGrid[gi], -0.45);
+                const double sc = 0.45 * mSoft + 0.45 * std::min(dist, 0.65) + 0.50 * std::min(dr, dp);
                 if (sc > bestSc) {
                     bestSc = sc;
                     pickGIdx = gi;
