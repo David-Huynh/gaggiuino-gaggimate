@@ -449,6 +449,7 @@ struct HwEvalOption {
     double directGain = 0.0;
     double evalGain = 0.0;
     double unlockGain = 0.0;
+    bool wantFineUp = false;
     bool safetyClamped = false;
 };
 
@@ -850,6 +851,7 @@ void updateUnifiedMemoryOnShot(UnifiedReplayMemory &memory, const UnifiedStackel
         memory.requestedIntentsAtCurHw.clear();
         if (lastProposal->triggeredCorridorUnlock) {
             memory.pendingPostUnlockIntentProbe = true;
+            memory.pendingUnlockDirection = lastProposal->unlockWantFineUp ? 1 : -1;
             memory.postUnlockEuboRemaining = std::max(memory.postUnlockEuboRemaining, config.postUnlockEuboShots);
         }
     } else {
@@ -859,6 +861,7 @@ void updateUnifiedMemoryOnShot(UnifiedReplayMemory &memory, const UnifiedStackel
         memory.requestedIntentsAtCurHw.push_back(
             {lastProposal->intent.targetRatio, lastProposal->intent.maxPressureBar});
         memory.pendingPostUnlockIntentProbe = false;
+        memory.pendingUnlockDirection = 0;
         if (memory.postUnlockEuboRemaining > 0) {
             memory.postUnlockEuboRemaining -= 1;
         }
@@ -876,6 +879,50 @@ void updateUnifiedMemoryOnComparison(UnifiedReplayMemory &memory, const UnifiedS
     if (label == PreferenceLabel::NEW_BETTER && anchorIsIncumbent) {
         memory.shotsSinceIncumbentChange = 0;
     }
+}
+
+UnifiedIntentPoint verifiedUnifiedIntentForObservation(const UnifiedShotObservation &obs,
+                                                       const UnifiedStackelbergConfig &config) {
+    using namespace unified_detail;
+    const double rReal = obs.realizedRatio;
+    const double pReal = obs.realizedPeakPressureBar;
+    const bool isFlowOnlyOverride = (config.controlModeOverride == StylePumpMode::Flow);
+
+    bool pFollowed = false;
+    double pEff = pReal;
+    if (obs.hasAppliedMaxPressureBar && std::isfinite(obs.appliedMaxPressureBar)) {
+        const double ap = obs.appliedMaxPressureBar;
+        const bool exceededCap = (pReal > ap + 0.60);
+        const bool unexpectedLowPFlow = (!isFlowOnlyOverride) && (ap > config.flowModePressureThresholdBar + 1.0) &&
+                                        (obs.realizedFlowModeFrac >= 0.70) &&
+                                        (pReal <= config.flowModePressureThresholdBar + 0.30);
+        if (!exceededCap && !unexpectedLowPFlow) {
+            pEff = ap;
+            pFollowed = true;
+        }
+    }
+
+    double rEff = rReal;
+    if (obs.hasAppliedTargetRatio && std::isfinite(obs.appliedTargetRatio) && !obs.timedOut) {
+        const double ar = obs.appliedTargetRatio;
+        const double relErr = std::fabs(rReal - ar) / std::max(ar, 0.5);
+        const double corridorTol = std::max(config.yieldCorridorHalfWidth + 0.04, 0.16);
+        if (relErr <= corridorTol) {
+            rEff = ar;
+        }
+    }
+
+    UnifiedIntentPoint pt{};
+    pt.targetRatio = round3(std::clamp(rEff, config.ratioMin, config.ratioMax));
+    pt.maxPressureBar = round3(std::clamp(pEff, config.pressureMinBar, config.pressureMaxBar));
+    if (pFollowed) {
+        pt.flowModeBias = (pt.maxPressureBar <= config.flowModePressureThresholdBar) ? 0.80 : 0.45;
+    } else {
+        pt.flowModeBias =
+            (obs.realizedFlowModeFrac >= 0.50 || pt.maxPressureBar <= config.flowModePressureThresholdBar) ? 0.80 : 0.45;
+    }
+    pt.temperatureC = round2(std::clamp(obs.temperatureC, 80.0, 100.0));
+    return pt;
 }
 
 bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::size_t observationCount,
@@ -942,6 +989,14 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
         if (o.hasObservedLogG0 &&
             (!std::isfinite(o.observedLogG0) || o.observedLogG0 < PUCK_LOG_G0_MIN - 0.5 ||
              o.observedLogG0 > PUCK_LOG_G0_MAX + 0.5)) {
+            return false;
+        }
+        if (o.hasAppliedTargetRatio &&
+            (!std::isfinite(o.appliedTargetRatio) || o.appliedTargetRatio < 0.4 || o.appliedTargetRatio > 8.0)) {
+            return false;
+        }
+        if (o.hasAppliedMaxPressureBar && (!std::isfinite(o.appliedMaxPressureBar) || o.appliedMaxPressureBar < 0.5 ||
+                                           o.appliedMaxPressureBar > 13.0)) {
             return false;
         }
         rawToValid[i] = static_cast<int>(validObs.size());
@@ -1028,14 +1083,7 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
     const double evalTs = hasQueryTimestamp ? queryTimestampS : lastTs;
 
     auto intentFromObs = [&](const UnifiedShotObservation &o) -> UnifiedIntentPoint {
-        UnifiedIntentPoint pt{};
-        pt.targetRatio = round3(std::clamp(o.realizedRatio, config.ratioMin, config.ratioMax));
-        pt.maxPressureBar = round3(std::clamp(o.realizedPeakPressureBar, config.pressureMinBar, config.pressureMaxBar));
-        pt.flowModeBias = (o.realizedFlowModeFrac >= 0.50 || pt.maxPressureBar <= config.flowModePressureThresholdBar)
-                              ? 0.80
-                              : 0.45;
-        pt.temperatureC = round2(std::clamp(o.temperatureC, 80.0, 100.0));
-        return pt;
+        return verifiedUnifiedIntentForObservation(o, config);
     };
 
     auto styleForIntent = [&](const UnifiedIntentPoint &it, double dG, double &outY) -> BrewStylePrior {
@@ -1360,18 +1408,31 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
             bool votedLowerP = false;
             bool votedHigherP = false;
             for (const auto &pr : wPairs) {
-                if ((pr.label == PreferenceLabel::NEW_BETTER && post.obsRp[pr.newIdx][1] < post.obsRp[pr.anchorIdx][1] - 0.8) ||
-                    (pr.label == PreferenceLabel::ANCHOR_BETTER && post.obsRp[pr.anchorIdx][1] < post.obsRp[pr.newIdx][1] - 0.8)) {
+                if ((pr.label == PreferenceLabel::NEW_BETTER &&
+                     post.obsRp[pr.newIdx][1] < post.obsRp[pr.anchorIdx][1] - 0.8 &&
+                     incIntent.maxPressureBar <= post.obsRp[pr.newIdx][1] + 0.8) ||
+                    (pr.label == PreferenceLabel::ANCHOR_BETTER &&
+                     post.obsRp[pr.anchorIdx][1] < post.obsRp[pr.newIdx][1] - 0.8 &&
+                     incIntent.maxPressureBar <= post.obsRp[pr.anchorIdx][1] + 0.8)) {
                     votedLowerP = true;
                 }
-                if ((pr.label == PreferenceLabel::NEW_BETTER && post.obsRp[pr.newIdx][1] > post.obsRp[pr.anchorIdx][1] + 0.8) ||
-                    (pr.label == PreferenceLabel::ANCHOR_BETTER && post.obsRp[pr.anchorIdx][1] > post.obsRp[pr.newIdx][1] + 0.8)) {
+                if ((pr.label == PreferenceLabel::NEW_BETTER &&
+                     post.obsRp[pr.newIdx][1] > post.obsRp[pr.anchorIdx][1] + 0.8 &&
+                     incIntent.maxPressureBar >= post.obsRp[pr.newIdx][1] - 0.8) ||
+                    (pr.label == PreferenceLabel::ANCHOR_BETTER &&
+                     post.obsRp[pr.anchorIdx][1] > post.obsRp[pr.newIdx][1] + 0.8 &&
+                     incIntent.maxPressureBar >= post.obsRp[pr.anchorIdx][1] - 0.8)) {
                     votedHigherP = true;
                 }
             }
-            const bool pressedLowPWall = votedLowerP && (pMinSafe > config.pressureMinBar + 0.55) &&
-                                         (incIntent.maxPressureBar <= pMinSafe + 1.15);
-            const bool pressedHighPWall = votedHigherP && (pMaxSafe < config.pressureMaxBar - 1.20) &&
+            const bool pressedLowPWall = votedLowerP &&
+                                         (gridCache.objs[dreamIdx].maxPressureBar <= incIntent.maxPressureBar + 0.50) &&
+                                         (pMinSafe > config.pressureMinBar + 0.55) &&
+                                         (incIntent.maxPressureBar <= pMinSafe + 1.15) &&
+                                         (incIntent.maxPressureBar < config.pressureMaxBar - 1.50);
+            const bool pressedHighPWall = votedHigherP &&
+                                          (gridCache.objs[dreamIdx].maxPressureBar >= incIntent.maxPressureBar - 0.50) &&
+                                          (pMaxSafe < config.pressureMaxBar - 1.20) &&
                                           (incIntent.maxPressureBar >= pMaxSafe - 1.15) &&
                                           (incIntent.maxPressureBar < config.pressureMaxBar - 1.50);
 
@@ -1472,6 +1533,7 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
                     if (materialUnlock &&
                         (targetUnlocked || corridorWidened >= config.corridorUnlockMinPDropBar || hydDefDrop >= 0.12)) {
                         candHw.unlockGain = std::max(0.0, candHw.directGain) + std::max(0.0, bestDreamScore - incDreamScore);
+                        candHw.wantFineUp = wantFineUp;
                         unlockOpt = candHw;
                         hasUnlock = true;
                     }
@@ -1526,6 +1588,7 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
         outProposal.expectedHwGain = hwGainReported;
         outProposal.switchingCost = effCHw;
         outProposal.triggeredCorridorUnlock = triggeredUnlock;
+        outProposal.unlockWantFineUp = triggeredUnlock ? chosenHw.wantFineUp : false;
         outProposal.acquisitionRegime = triggeredUnlock ? "hw_corridor_unlock" : "hw_switching_cost_move";
         outProposal.reason = hwReason;
         outProposal.safetyClamped = chosenHw.safetyClamped;
@@ -1718,6 +1781,25 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
             if (activeLocal.empty()) {
                 for (std::size_t li = 0u; li < cN; ++li) {
                     activeLocal.push_back(li);
+                }
+            }
+
+            // On the immediate shot after a G0-wall corridor unlock, focus EUBO on the newly unlocked
+            // pressure side of `incIntent` so we actually taste the corridor we moved the grinder to unlock.
+            if (memory.pendingPostUnlockIntentProbe && memory.pendingUnlockDirection != 0) {
+                std::vector<std::size_t> dirLocal;
+                dirLocal.reserve(activeLocal.size());
+                const bool wantFineUp = (memory.pendingUnlockDirection > 0);
+                for (std::size_t li : activeLocal) {
+                    const double candP = gridCache.phys[candIndices[li]][1];
+                    const bool ok = wantFineUp ? (candP >= incIntent.maxPressureBar - 0.40)
+                                               : (candP <= incIntent.maxPressureBar + 0.40);
+                    if (ok) {
+                        dirLocal.push_back(li);
+                    }
+                }
+                if (!dirLocal.empty()) {
+                    activeLocal.swap(dirLocal);
                 }
             }
 

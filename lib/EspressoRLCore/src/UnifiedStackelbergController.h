@@ -113,6 +113,10 @@ struct UnifiedShotObservation {
     bool timedOut = false;
     bool abortedOrIgnored = false;
     double temperatureC = 92.5;
+    bool hasAppliedTargetRatio = false;
+    double appliedTargetRatio = 2.0;
+    bool hasAppliedMaxPressureBar = false;
+    double appliedMaxPressureBar = 9.0;
 };
 
 /// One pairwise preference comparison referencing indices in the observation array.
@@ -127,6 +131,7 @@ struct UnifiedComparison {
 struct UnifiedReplayMemory {
     bool lastHwMoveLost = false;
     bool pendingPostUnlockIntentProbe = false;
+    std::int8_t pendingUnlockDirection = 0; // -1 = coarsen (low-P), 0 = none, +1 = fine_up (high-P)
     int postUnlockEuboRemaining = 0;
     int shotsSinceIncumbentChange = 0;
     std::vector<std::array<double, 2>> requestedIntentsAtCurHw; // [ratio, maxP] physical pairs
@@ -220,6 +225,7 @@ struct UnifiedStackelbergProposal {
     double expectedHwGain = 0.0;
     double switchingCost = 0.18;
     bool triggeredCorridorUnlock = false;
+    bool unlockWantFineUp = false;
     const char *acquisitionRegime = "invalid";
     const char *reason = "invalid";
     bool safetyClamped = false;
@@ -257,6 +263,11 @@ void updateUnifiedMemoryOnShot(UnifiedReplayMemory &memory, const UnifiedStackel
 /// (mirroring Python `UnifiedStackelbergController.record_comparison`).
 void updateUnifiedMemoryOnComparison(UnifiedReplayMemory &memory, const UnifiedStackelbergProposal *lastProposal,
                                      PreferenceLabel label, bool newShotIsLatest, bool anchorIsIncumbent);
+
+/// Infer a shot's effective control intent via zero-trust follow-through verification.
+/// Matches Python `UnifiedStackelbergController.verified_intent_for_observation` bit-for-bit.
+UnifiedIntentPoint verifiedUnifiedIntentForObservation(const UnifiedShotObservation &obs,
+                                                       const UnifiedStackelbergConfig &config);
 
 } // namespace EspressoRL
 

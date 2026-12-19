@@ -529,6 +529,10 @@ struct OnBoardEspressoRLPlugin::Workspace {
         float realizedFlowModeFrac = 0.0f;
         float shotTimeS = 28.0f;
         bool timedOut = false;
+        bool hasAppliedTargetRatio = false;
+        float appliedTargetRatio = 2.0f;
+        bool hasAppliedMaxPressureBar = false;
+        float appliedMaxPressureBar = 9.0f;
     };
 
     struct StoredComparison {
@@ -1089,6 +1093,10 @@ bool OnBoardEspressoRLPlugin::onLiveShotStarted(AutoTuning::LiveShotStarted cons
         }
 
         workspace_->activeStylePrior = stylePrior;
+        liveAppliedShotId_ = currentLiveShotId_;
+        liveAppliedTargetRatio_ = std::clamp(liveTargetYieldG_ / std::max(liveDoseG_, 1.0f), 0.4f, 8.0f);
+        liveAppliedMaxPressureBar_ = std::clamp(stylePrior.maxPressureBar, 0.5f, 13.0f);
+        liveAppliedEnvelopeConfirmed_ = false;
         workspace_->actorWs.resetHidden();
         // Zero-trust staged bean history gating:
         // - In Full-Adaptive mode with an explicit unified intent, u=(ratio, max_P) steers stylePrior + tight
@@ -1303,6 +1311,8 @@ bool OnBoardEspressoRLPlugin::onLiveShotEnded(AutoTuning::LiveShotEnded const &)
         }
     }
 
+    liveAppliedEnvelopeConfirmed_ = (leaseDiag.appliedCount > 0u);
+
     AutoTuning::OnBoardRuntimeTelemetry tele = runtimeTelemetry();
     tele.lastLiveActive = false;
     tele.leaseEvaluatedCount = leaseDiag.evaluatedCount;
@@ -1355,6 +1365,14 @@ AutoTuning::ShotSubmissionResult OnBoardEspressoRLPlugin::submitShot(AutoTuning:
     workShot->localOptimizationEnabled = cpboActive;
     workShot->tasteLearningOnly = tasteOnlyActive;
     workShot->excludeFromOptimization = shot.excludeFromLocalOptimization || shot.utility;
+    if (liveAppliedEnvelopeConfirmed_ && !liveAppliedShotId_.empty() && shot.shotId == liveAppliedShotId_) {
+        workShot->hasAppliedTargetRatio = true;
+        workShot->appliedTargetRatio = liveAppliedTargetRatio_;
+        workShot->hasAppliedMaxPressureBar = true;
+        workShot->appliedMaxPressureBar = liveAppliedMaxPressureBar_;
+        liveAppliedEnvelopeConfirmed_ = false;
+        liveAppliedShotId_.clear();
+    }
     workShot->samples.assign(shot.samples.begin(), shot.samples.end());
 
     WorkItem item;
@@ -1941,6 +1959,16 @@ bool OnBoardEspressoRLPlugin::runUnifiedOuterStepAndPublish(const std::string &s
         o.timedOut = pt.timedOut || (o.shotTimeS >= 59.0);
         o.abortedOrIgnored = false;
         o.temperatureC = std::clamp(static_cast<double>(snap->stylePrior.defaultTemperatureC), 70.0, 105.0);
+        if (pt.hasAppliedTargetRatio && std::isfinite(pt.appliedTargetRatio) && pt.appliedTargetRatio >= 0.4f &&
+            pt.appliedTargetRatio <= 8.0f) {
+            o.hasAppliedTargetRatio = true;
+            o.appliedTargetRatio = static_cast<double>(pt.appliedTargetRatio);
+        }
+        if (pt.hasAppliedMaxPressureBar && std::isfinite(pt.appliedMaxPressureBar) &&
+            pt.appliedMaxPressureBar >= 0.5f && pt.appliedMaxPressureBar <= 13.0f) {
+            o.hasAppliedMaxPressureBar = true;
+            o.appliedMaxPressureBar = static_cast<double>(pt.appliedMaxPressureBar);
+        }
         oldToNew[i] = static_cast<int>(uniObs->size());
         uniObs->push_back(o);
     }
@@ -2613,6 +2641,10 @@ void OnBoardEspressoRLPlugin::loadPersistedState() {
                 pt.realizedFlowModeFrac = sp.realizedFlowModeFrac;
                 pt.shotTimeS = sp.shotTimeS;
                 pt.timedOut = sp.timedOut;
+                pt.hasAppliedTargetRatio = sp.hasAppliedTargetRatio;
+                pt.appliedTargetRatio = sp.appliedTargetRatio;
+                pt.hasAppliedMaxPressureBar = sp.hasAppliedMaxPressureBar;
+                pt.appliedMaxPressureBar = sp.appliedMaxPressureBar;
                 workspace_->points.push_back(std::move(pt));
             }
             workspace_->comparisons.clear();
@@ -2636,6 +2668,7 @@ void OnBoardEspressoRLPlugin::loadPersistedState() {
             workspace_->unifiedMemory = EspressoRL::UnifiedReplayMemory{};
             workspace_->unifiedMemory.lastHwMoveLost = st.unifiedLastHwMoveLost;
             workspace_->unifiedMemory.pendingPostUnlockIntentProbe = st.unifiedPendingPostUnlock;
+            workspace_->unifiedMemory.pendingUnlockDirection = st.unifiedPendingUnlockDirection;
             workspace_->unifiedMemory.postUnlockEuboRemaining = st.unifiedPostUnlockEuboRemaining;
             workspace_->unifiedMemory.shotsSinceIncumbentChange = st.unifiedShotsSinceIncumbentChange;
             workspace_->unifiedMemory.requestedIntentsAtCurHw.clear();
@@ -2804,6 +2837,10 @@ bool OnBoardEspressoRLPlugin::savePersistedState() {
             sp.realizedFlowModeFrac = pt.realizedFlowModeFrac;
             sp.shotTimeS = pt.shotTimeS;
             sp.timedOut = pt.timedOut;
+            sp.hasAppliedTargetRatio = pt.hasAppliedTargetRatio;
+            sp.appliedTargetRatio = pt.appliedTargetRatio;
+            sp.hasAppliedMaxPressureBar = pt.hasAppliedMaxPressureBar;
+            sp.appliedMaxPressureBar = pt.appliedMaxPressureBar;
             st.points.push_back(std::move(sp));
         }
         st.comparisons.reserve(workspace_->comparisons.size());
@@ -2824,6 +2861,7 @@ bool OnBoardEspressoRLPlugin::savePersistedState() {
             (workspace_->unifiedLastAxis == EspressoRL::UnifiedDecisionAxis::HardwareGrindDose) ? 0u : 1u;
         st.unifiedLastHwMoveLost = workspace_->unifiedMemory.lastHwMoveLost;
         st.unifiedPendingPostUnlock = workspace_->unifiedMemory.pendingPostUnlockIntentProbe;
+        st.unifiedPendingUnlockDirection = workspace_->unifiedMemory.pendingUnlockDirection;
         st.unifiedPostUnlockEuboRemaining = workspace_->unifiedMemory.postUnlockEuboRemaining;
         st.unifiedShotsSinceIncumbentChange = workspace_->unifiedMemory.shotsSinceIncumbentChange;
         st.unifiedRequestedIntents.clear();
@@ -3122,6 +3160,10 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
                 pt->realizedFlowModeFrac = realizedFlowModeFrac;
                 pt->shotTimeS = realizedShotTimeS;
                 pt->timedOut = realizedTimedOut;
+                pt->hasAppliedTargetRatio = shot.hasAppliedTargetRatio;
+                pt->appliedTargetRatio = shot.appliedTargetRatio;
+                pt->hasAppliedMaxPressureBar = shot.hasAppliedMaxPressureBar;
+                pt->appliedMaxPressureBar = shot.appliedMaxPressureBar;
 
                 if (workspace_->points.size() >= MAX_CPBO_POINTS) {
                     workspace_->points.erase(workspace_->points.begin());

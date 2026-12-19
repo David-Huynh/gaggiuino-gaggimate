@@ -104,6 +104,10 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
         bool tasteLearningOnly = false;
         bool excludeFromOptimization = false;
         bool hydraulicOnly = false;
+        bool hasAppliedTargetRatio = false;
+        float appliedTargetRatio = 2.0f;
+        bool hasAppliedMaxPressureBar = false;
+        float appliedMaxPressureBar = 9.0f;
         std::vector<AutoTuning::ShotSample, PsramStlAllocator<AutoTuning::ShotSample>> samples;
     };
 
@@ -198,6 +202,10 @@ class OnBoardEspressoRLPlugin : public Plugin, public AutoTuning::OnBoardOptimiz
     std::uint32_t liveSampleCount_ = 0;
     float maxLiveWeightG_ = 0.0f;
     std::string currentLiveShotId_;
+    std::string liveAppliedShotId_;
+    float liveAppliedTargetRatio_ = 2.0f;
+    float liveAppliedMaxPressureBar_ = 9.0f;
+    bool liveAppliedEnvelopeConfirmed_ = false;
     std::uint32_t lastStatusPublishMs_ = 0;
 };
 

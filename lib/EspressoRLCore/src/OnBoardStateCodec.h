@@ -14,7 +14,7 @@ namespace OnBoardStateCodec {
 
 constexpr std::uint32_t MAGIC = 0x314C5245u; // "ERL1"
 constexpr std::uint16_t MIN_SUPPORTED_FORMAT_VERSION = 5u;
-constexpr std::uint16_t FORMAT_VERSION = 8u; // V8: persists realized extraction metrics + unified Stackelberg intent/memory
+constexpr std::uint16_t FORMAT_VERSION = 9u; // V9: persists zero-trust applied envelope + directional unlock memory
 constexpr std::size_t HEADER_SIZE = 16;
 constexpr std::size_t MAX_ENCODED_BYTES = 64u * 1024u;
 constexpr std::size_t MAX_POINTS = 40;
@@ -51,6 +51,11 @@ struct PersistedPoint {
     float realizedFlowModeFrac = 0.0f;
     float shotTimeS = 28.0f;
     bool timedOut = false;
+    // V9 zero-trust applied envelope telemetry for UnifiedStackelbergController
+    bool hasAppliedTargetRatio = false;
+    float appliedTargetRatio = 2.0f;
+    bool hasAppliedMaxPressureBar = false;
+    float appliedMaxPressureBar = 9.0f;
 };
 
 struct PersistedComparison {
@@ -130,6 +135,7 @@ struct PersistedState {
     std::uint8_t unifiedLastAxis = 1u; // 0=HardwareGrindDose, 1=ProfileIntent
     bool unifiedLastHwMoveLost = false;
     bool unifiedPendingPostUnlock = false;
+    std::int8_t unifiedPendingUnlockDirection = 0; // V9: -1=coarsen, 0=none, +1=fine_up
     std::int32_t unifiedPostUnlockEuboRemaining = 0;
     std::int32_t unifiedShotsSinceIncumbentChange = 0;
     std::vector<std::array<float, 2>> unifiedRequestedIntents; // [ratio, maxP] at current hardware setting
@@ -267,8 +273,17 @@ inline bool validateState(const PersistedState &st) {
             pt.shotTimeS < 0.0f || pt.shotTimeS > 240.0f) {
             return false;
         }
+        if (pt.hasAppliedTargetRatio &&
+            (!std::isfinite(pt.appliedTargetRatio) || pt.appliedTargetRatio < 0.4f || pt.appliedTargetRatio > 8.0f)) {
+            return false;
+        }
+        if (pt.hasAppliedMaxPressureBar && (!std::isfinite(pt.appliedMaxPressureBar) ||
+                                            pt.appliedMaxPressureBar < 0.5f || pt.appliedMaxPressureBar > 13.0f)) {
+            return false;
+        }
     }
-    if (st.unifiedLastAxis > 1u || st.unifiedPostUnlockEuboRemaining < 0 || st.unifiedPostUnlockEuboRemaining > 16 ||
+    if (st.unifiedLastAxis > 1u || st.unifiedPendingUnlockDirection < -1 || st.unifiedPendingUnlockDirection > 1 ||
+        st.unifiedPostUnlockEuboRemaining < 0 || st.unifiedPostUnlockEuboRemaining > 16 ||
         st.unifiedShotsSinceIncumbentChange < 0 || st.unifiedRequestedIntents.size() > MAX_UNIFIED_REQUESTED_INTENTS) {
         return false;
     }
@@ -402,6 +417,10 @@ inline bool encode(const PersistedState &st, std::vector<std::uint8_t> &outBytes
         detail::appendPod<float>(payload, pt.realizedFlowModeFrac);
         detail::appendPod<float>(payload, pt.shotTimeS);
         detail::appendPod<std::uint8_t>(payload, pt.timedOut ? 1u : 0u);
+        detail::appendPod<std::uint8_t>(payload, pt.hasAppliedTargetRatio ? 1u : 0u);
+        detail::appendPod<float>(payload, pt.appliedTargetRatio);
+        detail::appendPod<std::uint8_t>(payload, pt.hasAppliedMaxPressureBar ? 1u : 0u);
+        detail::appendPod<float>(payload, pt.appliedMaxPressureBar);
     }
 
     detail::appendPod<std::uint16_t>(payload, static_cast<std::uint16_t>(st.comparisons.size()));
@@ -450,6 +469,7 @@ inline bool encode(const PersistedState &st, std::vector<std::uint8_t> &outBytes
         detail::appendPod<float>(payload, req[0]);
         detail::appendPod<float>(payload, req[1]);
     }
+    detail::appendPod<std::int8_t>(payload, st.unifiedPendingUnlockDirection);
 
     if (HEADER_SIZE + payload.size() > MAX_ENCODED_BYTES) {
         return false;
@@ -626,6 +646,24 @@ inline bool decode(const std::uint8_t *data, std::size_t size, PersistedState &o
             pt.shotTimeS = 28.0f;
             pt.timedOut = false;
         }
+        if (version >= 9u) {
+            if (!rd.readPod(bFlag) || bFlag > 1u) {
+                return false;
+            }
+            pt.hasAppliedTargetRatio = (bFlag != 0u);
+            if (!rd.readPod(pt.appliedTargetRatio) || !rd.readPod(bFlag) || bFlag > 1u) {
+                return false;
+            }
+            pt.hasAppliedMaxPressureBar = (bFlag != 0u);
+            if (!rd.readPod(pt.appliedMaxPressureBar)) {
+                return false;
+            }
+        } else {
+            pt.hasAppliedTargetRatio = false;
+            pt.appliedTargetRatio = 2.0f;
+            pt.hasAppliedMaxPressureBar = false;
+            pt.appliedMaxPressureBar = 9.0f;
+        }
     }
 
     std::uint16_t cmpCount = 0;
@@ -687,8 +725,16 @@ inline bool decode(const std::uint8_t *data, std::size_t size, PersistedState &o
                 return false;
             }
         }
+        if (version >= 9u) {
+            if (!rd.readPod(st.unifiedPendingUnlockDirection)) {
+                return false;
+            }
+        } else {
+            st.unifiedPendingUnlockDirection = 0;
+        }
     } else {
         st.hasActiveUnifiedIntent = false;
+        st.unifiedPendingUnlockDirection = 0;
         st.unifiedRequestedIntents.clear();
     }
 
