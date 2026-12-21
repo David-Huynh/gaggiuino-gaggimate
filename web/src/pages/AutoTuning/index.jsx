@@ -422,8 +422,55 @@ function currentRecommendation(settings, activeGrinder) {
   };
 }
 
-function recommendationStatus(recommendation) {
+function unifiedLiveModeLabel(liveAssistPumpMode, unifiedFlowMode) {
+  if (liveAssistPumpMode === 'flow_only') return 'Flow only';
+  if (liveAssistPumpMode === 'pressure_only') return 'Pressure only';
+  return unifiedFlowMode ? 'Flow' : 'Adaptive';
+}
+
+function unifiedRegimeLabel(regime) {
+  const labels = {
+    shot1_baseline: 'Baseline shot',
+    initial_contrast_probe: 'Initial style contrast probe',
+    early_eubo: 'Exploring live style',
+    post_unlock_eubo: 'Exploring unlocked pressure corridor',
+    trust_region_refine: 'Refining around best style',
+    incumbent_lock_in: 'Holding winning live style',
+    hw_corridor_unlock: 'Unlocking pressure corridor',
+    hw_switching_cost_move: 'Adjusting grind / dose',
+    profile_locked_hw_dial_in: 'Dialing grind / dose',
+    profile_locked_hold: 'Recipe converged — holding grind / dose',
+  };
+  return labels[regime] || '';
+}
+
+function optimizerFallbackDescription(reason) {
+  if (reason === 'cpbo_timeout') {
+    return 'The last optimizer step timed out before finishing. Refresh status or pull another shot to retry.';
+  }
+  if (reason === 'cpbo_fit_failed') {
+    return 'The last optimizer step could not compute a valid proposal. Check recipe limits or pull another valid shot.';
+  }
+  if (reason === 'aborted_for_brew') {
+    return 'The last optimizer step was interrupted when a brew or update started.';
+  }
+  return '';
+}
+
+function recommendationStatus(
+  recommendation,
+  { isFullAdaptive = false, hasUnifiedIntent = false, unifiedLastRegime = '', fallbackReason = '' } = {},
+) {
   if (!recommendation) {
+    if (isFullAdaptive && hasUnifiedIntent) {
+      return 'Live style ready';
+    }
+    if (!isFullAdaptive && unifiedLastRegime === 'profile_locked_hold') {
+      return 'Hold recipe';
+    }
+    if (fallbackReason === 'cpbo_timeout' || fallbackReason === 'cpbo_fit_failed') {
+      return 'Step incomplete';
+    }
     return 'Waiting for a valid shot';
   }
   if (recommendation.saved) {
@@ -535,16 +582,23 @@ function RuntimeDetails({ settings }) {
   const localRejected = Number(settings?.rlLocalDeliveryRejectedCount || 0);
   const localDeliveryAttention = localPending + localRetry + localRejected > 0;
   const localDeliveryError = optionalText(settings?.rlLocalDeliveryLastError);
+  const fallbackReason = optionalText(settings?.rlOptimizerFallbackReason);
+  const fallbackNote = optimizerFallbackDescription(fallbackReason);
   return (
     <details className='border-base-300 mt-4 rounded-md border'>
       <summary className='flex cursor-pointer list-none items-center justify-between gap-3 p-3'>
         <span className='min-w-0 text-sm font-medium'>{health.summary}</span>
-        <StatusPill tone={health.tone}>
-          {localDeliveryAttention ? 'Delivery' : settings?.rlRuntimeHealthStatus || 'Status'}
+        <StatusPill tone={fallbackNote ? 'warning' : health.tone}>
+          {localDeliveryAttention
+            ? 'Delivery'
+            : fallbackNote
+              ? 'Attention'
+              : settings?.rlRuntimeHealthStatus || 'Status'}
         </StatusPill>
       </summary>
       <div className='border-base-300 space-y-2 border-t p-3'>
         <InfoRow label='Storage' value={settings?.rlRuntimeHealthStorageBackend || 'Unknown'} />
+        {fallbackNote && <div className='text-warning text-sm'>{fallbackNote}</div>}
         {localDeliveryAttention && (
           <InfoRow
             label='Local delivery'
@@ -893,6 +947,18 @@ export function AutoTuning() {
     settings.rlUnifiedControlMode === 'full_adaptive' ? 'full_adaptive' : 'profile_locked';
   const isFullAdaptive = unifiedControlMode === 'full_adaptive';
   const hasUnifiedIntent = isFullAdaptive && !!settings.rlUnifiedHasActiveIntent;
+  const unifiedLiveModeText = unifiedLiveModeLabel(
+    liveAssistPumpMode,
+    !!settings.rlUnifiedIntentFlowMode,
+  );
+  const unifiedRegimeText = unifiedRegimeLabel(settings.rlUnifiedLastRegime || '');
+  const recommendationStatusText = recommendationStatus(recommendation, {
+    isFullAdaptive,
+    hasUnifiedIntent,
+    unifiedLastRegime: settings.rlUnifiedLastRegime || '',
+    fallbackReason: settings.rlOptimizerFallbackReason || '',
+  });
+  const fallbackNoticeText = optimizerFallbackDescription(settings.rlOptimizerFallbackReason || '');
   const recipeDomain = settings.rlRecipeDomain || DEFAULT_RECIPE_DOMAIN;
   const doseTarget = optionalNumber(doseTargetDraft);
   const doseTargetValid =
@@ -1181,9 +1247,7 @@ export function AutoTuning() {
                 <div className='bg-base-200/70 space-y-1 rounded-md px-3 py-2 text-xs'>
                   <div className='flex items-center justify-between gap-2'>
                     <span className='font-medium'>Next shot live style target</span>
-                    <span className='badge badge-primary badge-xs'>
-                      {settings.rlUnifiedIntentFlowMode ? 'Flow' : 'Adaptive'}
-                    </span>
+                    <span className='badge badge-primary badge-xs'>{unifiedLiveModeText}</span>
                   </div>
                   <div className='opacity-80'>
                     Ratio {formatNumber(settings.rlUnifiedIntentRatio, 2)}x · Max pressure{' '}
@@ -1422,7 +1486,7 @@ export function AutoTuning() {
             />
             <InfoRow label='Taste goal' value={activeTasteGoalSummary} />
             <InfoRow label='Provider' value={providerLabel(settings.rlProviderMode)} />
-            <InfoRow label='Recommendation' value={recommendationStatus(recommendation)} />
+            <InfoRow label='Recommendation' value={recommendationStatusText} />
           </div>
         </div>
 
@@ -1462,9 +1526,7 @@ export function AutoTuning() {
                   ? 'Best recorded recipe'
                   : 'Current Recommendation'}
             </h3>
-            <span className='text-base-content/60 text-sm'>
-              {recommendationStatus(recommendation)}
-            </span>
+            <span className='text-base-content/60 text-sm'>{recommendationStatusText}</span>
           </div>
           {recommendation ? (
             <div className='grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_auto]'>
@@ -1494,6 +1556,38 @@ export function AutoTuning() {
                 </button>
               </div>
             </div>
+          ) : hasUnifiedIntent ? (
+            <div className='space-y-3'>
+              <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4'>
+                <StatCard label='Grind' value='Keep current' />
+                <StatCard
+                  label='Dose'
+                  value={`${formatNumber(settings.rlDoseTargetG, 1, 'g')} (keep)`}
+                />
+                <StatCard
+                  label='Next live ratio'
+                  value={`${formatNumber(settings.rlUnifiedIntentRatio, 2)}x`}
+                  tone='primary'
+                />
+                <StatCard
+                  label='Max pressure'
+                  value={`${formatNumber(settings.rlUnifiedIntentMaxP, 1, 'bar')} · ${unifiedLiveModeText}`}
+                  tone='primary'
+                />
+              </div>
+              <p className='text-sm opacity-75'>
+                No grinder or dose change needed — pull your next shot and Live Assist will
+                automatically apply this style target
+                {unifiedRegimeText ? ` (${unifiedRegimeText})` : ''}.
+              </p>
+            </div>
+          ) : !isFullAdaptive && settings.rlUnifiedLastRegime === 'profile_locked_hold' ? (
+            <div className='bg-base-200/60 rounded-md p-4 text-sm opacity-80'>
+              Keep your current grind and dose — the recipe is dialed in for this profile. Pull
+              another shot or lock it in with <strong>Use best recipe</strong>.
+            </div>
+          ) : fallbackNoticeText ? (
+            <div className='alert alert-warning text-sm'>{fallbackNoticeText}</div>
           ) : (
             <div className='bg-base-200/60 rounded-md p-4 text-sm opacity-70'>
               Pull a valid shot in this context. After each proposed shot, compare it with the

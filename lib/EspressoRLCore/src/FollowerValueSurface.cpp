@@ -44,55 +44,57 @@ inline bool fvReadF32VecLE(const std::uint8_t *buf, std::size_t size, std::size_
     return true;
 }
 
-void linearLayerNormSilu(const double *in, std::size_t inDim, const float *w, const float *b, const float *lnW,
-                         const float *lnB, double *out, std::size_t outDim) {
-    double mean = 0.0;
-    for (std::size_t r = 0; r < outDim; ++r) {
-        double acc = static_cast<double>(b[r]);
+void linearLayerNormSilu(const float *in, std::size_t inDim, const float *w, const float *b, const float *lnW,
+                         const float *lnB, float *out, std::size_t outDim) {
+    float mean = 0.0f;
+    for (std::size_t r = 0u; r < outDim; ++r) {
+        float acc = b[r];
         const float *wRow = w + r * inDim;
-        for (std::size_t c = 0; c < inDim; ++c) {
-            acc += in[c] * static_cast<double>(wRow[c]);
+        for (std::size_t c = 0u; c < inDim; ++c) {
+            acc += in[c] * wRow[c];
         }
         out[r] = acc;
         mean += acc;
     }
-    mean /= static_cast<double>(outDim);
-    double var = 0.0;
-    for (std::size_t r = 0; r < outDim; ++r) {
-        const double d = out[r] - mean;
+    mean /= static_cast<float>(outDim);
+    float var = 0.0f;
+    for (std::size_t r = 0u; r < outDim; ++r) {
+        const float d = out[r] - mean;
         var += d * d;
     }
-    var /= static_cast<double>(outDim);
-    const double invStd = 1.0 / std::sqrt(var + 1e-5);
-    for (std::size_t r = 0; r < outDim; ++r) {
-        const double z = ((out[r] - mean) * invStd) * static_cast<double>(lnW[r]) + static_cast<double>(lnB[r]);
-        const double zc = std::clamp(z, -40.0, 40.0);
-        out[r] = zc / (1.0 + std::exp(-zc));
+    var /= static_cast<float>(outDim);
+    const float invStd = 1.0f / std::sqrt(var + 1e-5f);
+    for (std::size_t r = 0u; r < outDim; ++r) {
+        const float z = ((out[r] - mean) * invStd) * lnW[r] + lnB[r];
+        const float zc = std::clamp(z, -40.0f, 40.0f);
+        out[r] = zc / (1.0f + std::exp(-zc));
     }
 }
 
 void buildFeatures(double logG0, double doseG, const BrewStylePrior &style, double targetYieldHintG,
-                   double temperatureC, std::size_t inputDim, std::vector<float> &outFeat) {
-    outFeat.assign(inputDim, 0.0f);
-    const double lg = std::clamp(logG0, PUCK_LOG_G0_MIN, PUCK_LOG_G0_MAX);
-    const double dose = std::clamp(doseG, 6.0, 30.0);
-    const double yHint = (std::isfinite(targetYieldHintG) && targetYieldHintG > 0.0)
-                             ? std::clamp(targetYieldHintG, 12.0, 120.0)
-                             : std::clamp(dose * static_cast<double>(style.defaultBrewRatio), 15.0, 85.0);
-    const double ratio = std::clamp(yHint / std::max(dose, 1.0), 0.8, 6.0);
-    const double temp = (std::isfinite(temperatureC) && temperatureC > 0.0)
-                            ? std::clamp(temperatureC, 70.0, 105.0)
-                            : static_cast<double>(style.defaultTemperatureC);
+                   double temperatureC, std::size_t inputDim, float *outFeat) {
+    for (std::size_t i = FOLLOWER_VALUE_BASE_FEAT_DIM; i < inputDim; ++i) {
+        outFeat[i] = 0.0f;
+    }
+    const float lg = static_cast<float>(std::clamp(logG0, PUCK_LOG_G0_MIN, PUCK_LOG_G0_MAX));
+    const float dose = static_cast<float>(std::clamp(doseG, 6.0, 30.0));
+    const float yHint = (std::isfinite(targetYieldHintG) && targetYieldHintG > 0.0)
+                            ? static_cast<float>(std::clamp(targetYieldHintG, 12.0, 120.0))
+                            : std::clamp(dose * style.defaultBrewRatio, 15.0f, 85.0f);
+    const float ratio = std::clamp(yHint / std::max(dose, 1.0f), 0.8f, 6.0f);
+    const float temp = (std::isfinite(temperatureC) && temperatureC > 0.0)
+                           ? static_cast<float>(std::clamp(temperatureC, 70.0, 105.0))
+                           : style.defaultTemperatureC;
     const float modeFlag = (style.primaryPumpMode == StylePumpMode::Flow)
                                ? 1.0f
                                : ((style.primaryPumpMode == StylePumpMode::Adaptive) ? 0.5f : 0.0f);
 
-    outFeat[0] = static_cast<float>(lg / 2.0);
-    outFeat[1] = static_cast<float>((dose - 18.0) / 4.0);
-    outFeat[2] = static_cast<float>((ratio - 2.2) / 1.0);
-    outFeat[3] = static_cast<float>((temp - 92.0) / 6.0);
-    outFeat[4] = style.maxPressureBar / 10.0f;
-    outFeat[5] = style.minPressureBar / 10.0f;
+    outFeat[0] = lg * 0.5f;
+    outFeat[1] = (dose - 18.0f) * 0.25f;
+    outFeat[2] = ratio - 2.2f;
+    outFeat[3] = (temp - 92.0f) / 6.0f;
+    outFeat[4] = style.maxPressureBar * 0.1f;
+    outFeat[5] = style.minPressureBar * 0.1f;
     outFeat[6] = style.maxFlowMlS / 6.0f;
     outFeat[7] = modeFlag;
 }
@@ -202,36 +204,48 @@ bool FollowerValueSurface::forwardRaw(const float *features, FollowerValuePredic
     if (!loaded_ || features == nullptr) {
         return false;
     }
-    std::vector<double> x(inputDim_, 0.0);
-    for (std::size_t i = 0; i < inputDim_; ++i) {
+    for (std::size_t i = 0u; i < inputDim_; ++i) {
         if (!std::isfinite(features[i])) {
             return false;
         }
-        x[i] = static_cast<double>(features[i]);
     }
-    std::vector<double> h1(hiddenDim_, 0.0);
-    std::vector<double> h2(hiddenDim_, 0.0);
-    linearLayerNormSilu(x.data(), inputDim_, fc1W_.data(), fc1B_.data(), ln1W_.data(), ln1B_.data(), h1.data(),
-                        hiddenDim_);
-    linearLayerNormSilu(h1.data(), hiddenDim_, fc2W_.data(), fc2B_.data(), ln2W_.data(), ln2B_.data(), h2.data(),
-                        hiddenDim_);
 
-    double raw[4] = {0.0, 0.0, 0.0, 0.0};
-    for (std::size_t r = 0; r < 4u; ++r) {
-        double acc = static_cast<double>(headB_[r]);
+    // Use zero-allocation stack scratch buffers for all typical hidden sizes (<=128, production is 64)
+    // and execute the entire MLP in hardware single-precision float (matching Python float32 predict_batch
+    // and avoiding software-emulated double on ESP32-S3 Xtensa LX7).
+    static constexpr std::size_t kStackHiddenCap = 128u;
+    float h1Stack[kStackHiddenCap];
+    float h2Stack[kStackHiddenCap];
+    std::vector<float> h1Heap;
+    std::vector<float> h2Heap;
+    float *h1 = h1Stack;
+    float *h2 = h2Stack;
+    if (hiddenDim_ > kStackHiddenCap) {
+        h1Heap.resize(hiddenDim_);
+        h2Heap.resize(hiddenDim_);
+        h1 = h1Heap.data();
+        h2 = h2Heap.data();
+    }
+
+    linearLayerNormSilu(features, inputDim_, fc1W_.data(), fc1B_.data(), ln1W_.data(), ln1B_.data(), h1, hiddenDim_);
+    linearLayerNormSilu(h1, hiddenDim_, fc2W_.data(), fc2B_.data(), ln2W_.data(), ln2B_.data(), h2, hiddenDim_);
+
+    float raw[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (std::size_t r = 0u; r < 4u; ++r) {
+        float acc = headB_[r];
         const float *wRow = headW_.data() + r * hiddenDim_;
-        for (std::size_t c = 0; c < hiddenDim_; ++c) {
-            acc += h2[c] * static_cast<double>(wRow[c]);
+        for (std::size_t c = 0u; c < hiddenDim_; ++c) {
+            acc += h2[c] * wRow[c];
         }
         raw[r] = acc;
     }
 
-    const double sp = std::log1p(std::exp(-std::fabs(raw[1]))) + std::max(raw[1], 0.0);
-    const double sig = 1.0 / (1.0 + std::exp(-std::clamp(raw[2], -40.0, 40.0)));
-    outPred.expectedReward = raw[0];
-    outPred.rewardStd = 0.02 + sp;
-    outPred.timeoutProb = sig;
-    outPred.expectedDurationS = std::clamp(30.0 + 25.0 * raw[3], 6.0, 65.0);
+    const float sp = std::log1p(std::exp(-std::fabs(raw[1]))) + std::max(raw[1], 0.0f);
+    const float sig = 1.0f / (1.0f + std::exp(-std::clamp(raw[2], -40.0f, 40.0f)));
+    outPred.expectedReward = static_cast<double>(raw[0]);
+    outPred.rewardStd = static_cast<double>(0.02f + sp);
+    outPred.timeoutProb = static_cast<double>(sig);
+    outPred.expectedDurationS = static_cast<double>(std::clamp(30.0f + 25.0f * raw[3], 6.0f, 65.0f));
     return std::isfinite(outPred.expectedReward) && std::isfinite(outPred.rewardStd) &&
            std::isfinite(outPred.timeoutProb) && std::isfinite(outPred.expectedDurationS);
 }
@@ -239,12 +253,12 @@ bool FollowerValueSurface::forwardRaw(const float *features, FollowerValuePredic
 bool FollowerValueSurface::predict(double logG0, double doseG, const BrewStylePrior &stylePrior,
                                    FollowerValuePrediction &outPred, double targetYieldHintG,
                                    double temperatureC) const {
-    if (!loaded_ || !std::isfinite(logG0) || !std::isfinite(doseG)) {
+    if (!loaded_ || !std::isfinite(logG0) || !std::isfinite(doseG) || inputDim_ > FOLLOWER_VALUE_BASE_FEAT_DIM + 64u) {
         return false;
     }
-    std::vector<float> feat;
+    float feat[FOLLOWER_VALUE_BASE_FEAT_DIM + 64u];
     buildFeatures(logG0, doseG, stylePrior, targetYieldHintG, temperatureC, inputDim_, feat);
-    return forwardRaw(feat.data(), outPred);
+    return forwardRaw(feat, outPred);
 }
 
 bool FollowerValueSurface::expectedValueUnderGaussianLogG0(double meanLogG0, double stdLogG0, double doseG,

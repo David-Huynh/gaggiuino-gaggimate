@@ -1149,6 +1149,95 @@ static void test_unified_stackelberg_zero_trust_aging_safety_and_tight_yield_cor
     TEST_ASSERT_TRUE(cmdWiden.yieldStopG <= 85.0f + 1e-4f);
 }
 
+static void test_unified_stackelberg_live_flow_only_dose_enabled_7pt_6cmp_and_yield_cancel() {
+    FollowerValueSurface fv;
+    TEST_ASSERT_TRUE(loadBundledFollowerValueForTest(fv));
+
+    // Reproduces the exact on-hardware ESP32-S3 session configuration:
+    // Full-Adaptive + flow_only override + allowDoseOptimization=true + 15 um/step higher_is_coarser + 7 shots / 6 pairs.
+    UnifiedStackelbergConfig cfg{};
+    cfg.mode = UnifiedControlMode::FullAdaptive;
+    cfg.controlModeOverride = StylePumpMode::Flow;
+    cfg.higherIsCoarser = true;
+    cfg.grindMin = -10.0;
+    cfg.grindMax = 10.0;
+    cfg.grindResolution = 0.5;
+    cfg.doseMinG = 18.0;
+    cfg.doseMaxG = 22.0;
+    cfg.doseResolutionG = 0.1;
+    cfg.yieldMinG = 27.0;
+    cfg.yieldMaxG = 60.0;
+    cfg.allowDoseOptimization = true;
+
+    const GrinderHydraulicsPrior gPrior = GrinderHydraulicsPrior::fromMicronsPerStep(15.0);
+    KalmanHydraulicsConfig kCfg{};
+    kCfg.referenceDoseG = 18.0;
+
+    std::vector<UnifiedShotObservation> obs(7u);
+    const double grinds[7] = {0.0, 0.0, -0.5, -1.0, -1.0, -1.0, -1.0};
+    const double doses[7] = {18.5, 19.5, 20.0, 20.5, 21.0, 21.3, 21.3};
+    const double lgs[7] = {-0.35, -0.45, -0.55, -0.68, -0.72, -0.75, -0.82};
+    const double ratios[7] = {2.10, 2.05, 1.98, 1.95, 1.90, 1.85, 1.81};
+    const double peaks[7] = {8.8, 9.1, 9.4, 9.8, 10.1, 10.3, 10.6};
+    const double times[7] = {28.0, 30.0, 32.0, 35.0, 37.0, 39.0, 41.8};
+
+    for (std::size_t i = 0u; i < 7u; ++i) {
+        obs[i].timestampS = 1797500000.0 + static_cast<double>(i) * 45000.0;
+        obs[i].actualGrindStep = grinds[i];
+        obs[i].actualDoseG = doses[i];
+        obs[i].hasObservedLogG0 = true;
+        obs[i].observedLogG0 = lgs[i];
+        obs[i].realizedRatio = ratios[i];
+        obs[i].realizedPeakPressureBar = peaks[i];
+        obs[i].realizedFlowModeFrac = (i == 6u) ? 1.0 : 0.25;
+        obs[i].shotTimeS = times[i];
+        obs[i].timedOut = false;
+        obs[i].temperatureC = 93.0;
+    }
+
+    const std::vector<UnifiedComparison> cmps = {
+        {1u, 0u, PreferenceLabel::NEW_BETTER, 1.0},
+        {2u, 1u, PreferenceLabel::NEW_BETTER, 1.0},
+        {3u, 2u, PreferenceLabel::ANCHOR_BETTER, 1.0},
+        {4u, 2u, PreferenceLabel::NEW_BETTER, 1.0},
+        {5u, 4u, PreferenceLabel::ANCHOR_BETTER, 1.0},
+        {6u, 4u, PreferenceLabel::NEW_BETTER, 1.0},
+    };
+
+    const BrewStylePrior equipped = applyControlModeOverride(BrewStylePrior::openAdaptive(), StylePumpMode::Flow);
+    UnifiedReplayMemory mem{};
+    UnifiedStackelbergProposal prop{};
+    TEST_ASSERT_TRUE(runUnifiedStackelbergStep(obs.data(), obs.size(), cmps.data(), cmps.size(), true, 6u, mem, cfg,
+                                               obs[0].actualGrindStep, obs[0].actualDoseG, &equipped, &fv, gPrior, kCfg,
+                                               true, 1797782000.0, prop));
+    TEST_ASSERT_TRUE(prop.valid);
+    TEST_ASSERT_FALSE(prop.cancelled);
+    TEST_ASSERT_TRUE(prop.usedFollowerValue);
+    TEST_ASSERT_TRUE(prop.intent.isValid());
+    TEST_ASSERT_EQUAL_INT(static_cast<int>(StylePumpMode::Flow), static_cast<int>(prop.stylePrior.primaryPumpMode));
+    TEST_ASSERT_TRUE(prop.grindStep >= cfg.grindMin - 1e-6 && prop.grindStep <= cfg.grindMax + 1e-6);
+    TEST_ASSERT_TRUE(prop.doseG >= cfg.doseMinG - 1e-6 && prop.doseG <= cfg.doseMaxG + 1e-6);
+    TEST_ASSERT_TRUE(prop.targetYieldHintG >= cfg.yieldMinG - 1e-6 && prop.targetYieldHintG <= cfg.yieldMaxG + 1e-6);
+    if (prop.axis == UnifiedDecisionAxis::ProfileIntent) {
+        TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.0, prop.grindDeltaSteps);
+        TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.0, prop.doseDeltaG);
+    }
+
+    // Cooperative yield callback returning false MUST abort promptly with cancelled=true.
+    int yieldTicks = 0;
+    auto abortFast = [](void *ctx) -> bool {
+        int *cnt = static_cast<int *>(ctx);
+        ++(*cnt);
+        return (*cnt) < 4;
+    };
+    UnifiedStackelbergProposal aborted{};
+    TEST_ASSERT_FALSE(runUnifiedStackelbergStep(obs.data(), obs.size(), cmps.data(), cmps.size(), true, 6u, mem, cfg,
+                                                obs[0].actualGrindStep, obs[0].actualDoseG, &equipped, &fv, gPrior,
+                                                kCfg, true, 1797782000.0, aborted, abortFast, &yieldTicks));
+    TEST_ASSERT_TRUE(aborted.cancelled);
+    TEST_ASSERT_FALSE(aborted.valid);
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -1174,5 +1263,6 @@ int main(int argc, char **argv) {
     // Group E — Unified Switching-Cost Block-Coordinate Stackelberg (Python Bit-Exact Parity & Zero-Trust)
     RUN_TEST(test_unified_stackelberg_python_bit_exact_parity_with_fv);
     RUN_TEST(test_unified_stackelberg_zero_trust_aging_safety_and_tight_yield_corridor);
+    RUN_TEST(test_unified_stackelberg_live_flow_only_dose_enabled_7pt_6cmp_and_yield_cancel);
     return UNITY_END();
 }

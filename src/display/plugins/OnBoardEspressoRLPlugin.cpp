@@ -43,12 +43,19 @@ constexpr uint32_t LIVE_LEASE_DURATION_MS = 500;
 constexpr uint32_t CPBO_MAX_RUNTIME_MS = 25000;
 constexpr uint32_t CPBO_YIELD_INTERVAL_MS = 20;
 
+enum class YieldAbortReason : std::uint8_t {
+    None = 0u,
+    BrewOrOta = 1u,
+    Timeout = 2u,
+};
+
 struct YieldContext {
     std::atomic<bool> *brewActive = nullptr;
     std::atomic<bool> *otaActive = nullptr;
     uint32_t startedAtMs = 0;
     uint32_t lastYieldMs = 0;
     uint32_t maxRuntimeMs = CPBO_MAX_RUNTIME_MS;
+    YieldAbortReason abortReason = YieldAbortReason::None;
 };
 
 bool cooperativeYieldCallback(void *raw) {
@@ -58,10 +65,12 @@ bool cooperativeYieldCallback(void *raw) {
     }
     if ((ctx->brewActive != nullptr && ctx->brewActive->load(std::memory_order_acquire)) ||
         (ctx->otaActive != nullptr && ctx->otaActive->load(std::memory_order_acquire))) {
+        ctx->abortReason = YieldAbortReason::BrewOrOta;
         return false; // Immediate cooperative abort on brew start or OTA update
     }
     const uint32_t now = millis();
     if (static_cast<uint32_t>(now - ctx->startedAtMs) > ctx->maxRuntimeMs) {
+        ctx->abortReason = YieldAbortReason::Timeout;
         return false;
     }
     if (static_cast<uint32_t>(now - ctx->lastYieldMs) >= CPBO_YIELD_INTERVAL_MS) {
@@ -565,6 +574,8 @@ struct OnBoardEspressoRLPlugin::Workspace {
     uint32_t lastActorTickUs = 0;
     uint32_t lastCpboFitMs = 0;
     bool lastCpboCancelled = false;
+    std::string lastOuterErrorReason;
+    bool backfillAttempted = false;
 
     // Unified Switching-Cost Stackelberg live intent + replay hysteresis memory (persisted in V8).
     bool hasActiveUnifiedIntent = false;
@@ -690,6 +701,9 @@ struct OnBoardEspressoRLPlugin::Workspace {
         unifiedMemory = EspressoRL::UnifiedReplayMemory{};
         hasLastUnifiedProposal = false;
         lastUnifiedProposal = EspressoRL::UnifiedStackelbergProposal{};
+        lastCpboCancelled = false;
+        lastOuterErrorReason.clear();
+        backfillAttempted = false;
     }
 
     void resetContext(const std::string &ctxKey, const std::string &beanId, const std::string &grinderId,
@@ -849,6 +863,10 @@ void OnBoardEspressoRLPlugin::setup(Controller *ctrl, PluginManager *pm) {
     pm->on("rl:settings:changed", [this](Event const &) {
         if (!isOnBoardSelected()) {
             return;
+        }
+        if (workspace_) {
+            std::lock_guard<std::mutex> lock(workspaceMutex_);
+            workspace_->backfillAttempted = false;
         }
         WorkItem work;
         work.kind = WorkKind::RefreshStatus;
@@ -1987,6 +2005,15 @@ bool OnBoardEspressoRLPlugin::runUnifiedOuterStepAndPublish(const std::string &s
         }
     }
 
+    const std::string anchorShotId =
+        (snap->hasBestPoint && snap->bestIdx < snap->pointsCopy.size()) ? snap->pointsCopy[snap->bestIdx].shotId : "";
+
+    // Free snapshot copies before running the outer optimizer to keep internal SRAM headroom generous on ESP32-S3.
+    snap->pointsCopy.clear();
+    snap->pointsCopy.shrink_to_fit();
+    snap->compsCopy.clear();
+    snap->compsCopy.shrink_to_fit();
+
     const int mappedInc = (snap->hasBestPoint && snap->bestIdx < oldToNew.size()) ? oldToNew[snap->bestIdx] : -1;
     const bool hasInc = (mappedInc >= 0);
     const std::size_t incIdx = hasInc ? static_cast<std::size_t>(mappedInc) : 0u;
@@ -2008,10 +2035,23 @@ bool OnBoardEspressoRLPlugin::runUnifiedOuterStepAndPublish(const std::string &s
     const uint32_t fitMs = static_cast<uint32_t>(millis() - yCtx.startedAtMs);
 
     if (!stepOk || !prop->valid || prop->cancelled) {
+        const char *errReason = "cpbo_fit_failed";
+        if (prop->cancelled) {
+            errReason = (yCtx.abortReason == YieldAbortReason::Timeout) ? "cpbo_timeout" : "aborted_for_brew";
+        }
+        ESP_LOGW(LOG_TAG,
+                 "Unified Stackelberg step incomplete (%s, fitMs=%lu, cancelled=%d, valid=%d, obs=%u, cmps=%u, mode=%s)",
+                 errReason, static_cast<unsigned long>(fitMs), prop->cancelled ? 1 : 0, prop->valid ? 1 : 0,
+                 static_cast<unsigned>(uniObs->size()), static_cast<unsigned>(uniCmps->size()),
+                 isFullAdaptive ? "full_adaptive" : "profile_locked");
         std::lock_guard<std::mutex> lock(workspaceMutex_);
         if (workspace_) {
             workspace_->lastCpboFitMs = fitMs;
             workspace_->lastCpboCancelled = prop->cancelled;
+            workspace_->lastOuterErrorReason = errReason;
+            if (onlyIfNoActiveRec && yCtx.abortReason != YieldAbortReason::BrewOrOta) {
+                workspace_->backfillAttempted = true;
+            }
             syncCachedTelemetryLocked();
         }
         publishStatusEvent();
@@ -2036,7 +2076,6 @@ bool OnBoardEspressoRLPlugin::runUnifiedOuterStepAndPublish(const std::string &s
             targetCheck->grindDeltaStepsFromCurrent = static_cast<float>(prop->grindDeltaSteps);
             std::string rejectReason;
             if (AutoTuning::validateRecommendationTargets(*targetCheck, snap->domain, rejectReason)) {
-                const auto &anchorPt = snap->pointsCopy[snap->bestIdx];
                 rec->recommendationId = makeRecommendationId();
                 rec->sourceShotId = snap->resolvedSourceId;
                 rec->installId = "on_board_esp32s3";
@@ -2054,7 +2093,7 @@ bool OnBoardEspressoRLPlugin::runUnifiedOuterStepAndPublish(const std::string &s
                               (prop->acquisitionRegime != nullptr ? prop->acquisitionRegime : "hw_move") +
                               (reasonSuffix != nullptr ? reasonSuffix : "");
                 rec->optimizationRunId = snap->runId;
-                rec->comparisonAnchorShotId = anchorPt.shotId;
+                rec->comparisonAnchorShotId = anchorShotId;
                 rec->comparisonMode = AutoTuning::ComparisonMode::BestIncumbent;
                 rec->preferenceFeedbackRequired = true;
                 rec->grindDeltaStepsFromCurrent = targetCheck->grindDeltaStepsFromCurrent;
@@ -2085,6 +2124,8 @@ bool OnBoardEspressoRLPlugin::runUnifiedOuterStepAndPublish(const std::string &s
         }
         workspace_->lastCpboFitMs = fitMs;
         workspace_->lastCpboCancelled = false;
+        workspace_->lastOuterErrorReason.clear();
+        workspace_->backfillAttempted = false;
         workspace_->unifiedLastAxis = prop->axis;
         workspace_->unifiedLastRegime = (prop->acquisitionRegime != nullptr) ? prop->acquisitionRegime : "";
         workspace_->lastUnifiedProposal = *prop;
@@ -2155,13 +2196,17 @@ void OnBoardEspressoRLPlugin::maybeBackfillInitialRecommendation() {
     if (!workspace_ || controller_ == nullptr || !isOnBoardSelected()) {
         return;
     }
+    const bool isFullAdaptive = (controller_->getSettings().getRLUnifiedControlMode() == 1);
     bool needsBackfill = false;
     std::string sourceShotId;
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
-        needsBackfill = !workspace_->points.empty() && workspace_->comparisons.empty() &&
+        const bool initialEmptyCase = workspace_->comparisons.empty() && workspace_->lastRecommendationId.empty();
+        const bool missingUnifiedIntentCase = isFullAdaptive;
+        needsBackfill = !workspace_->points.empty() && !workspace_->backfillAttempted &&
+                        (initialEmptyCase || missingUnifiedIntentCase) &&
                         !workspace_->hasLatestRecommendation && !workspace_->hasLastUnifiedProposal &&
-                        !workspace_->hasActiveUnifiedIntent && workspace_->lastRecommendationId.empty() &&
+                        !workspace_->hasActiveUnifiedIntent &&
                         workspace_->hasBestPoint && workspace_->bestPointIndex < workspace_->points.size() &&
                         !workspace_->activeContextKey.empty() && workspace_->activeContextKey == activeContextKey();
         if (needsBackfill) {
@@ -2469,6 +2514,7 @@ void OnBoardEspressoRLPlugin::handleClearTasteHistory() {
         workspace_->unifiedMemory = EspressoRL::UnifiedReplayMemory{};
         workspace_->hasLastUnifiedProposal = false;
         workspace_->lastUnifiedProposal = EspressoRL::UnifiedStackelbergProposal{};
+        workspace_->backfillAttempted = false;
         syncCachedTelemetryLocked();
     }
     if (pluginManager_ != nullptr) {
@@ -3183,6 +3229,7 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
                 const std::size_t newIdx = workspace_->points.size();
                 workspace_->points.push_back(*pt);
                 workspace_->localShotCount += 1;
+                workspace_->backfillAttempted = false;
 
                 const EspressoRL::UnifiedStackelbergConfig memCfg = buildUnifiedConfig(
                     domain, controller_->getSettings(), shot.higherIsCoarser, shot.localOptimizationEnabled);
@@ -3302,6 +3349,7 @@ void OnBoardEspressoRLPlugin::handleProcessPreference(AutoTuning::PreferenceFeed
         }
         workspace_->comparisons.push_back(Workspace::StoredComparison{
             static_cast<std::size_t>(newIdx), static_cast<std::size_t>(ancIdx), lbl, isStage2ActorHistory});
+        workspace_->backfillAttempted = false;
 
         const bool anchorIsIncumbent =
             workspace_->hasBestPoint && (static_cast<std::size_t>(ancIdx) == workspace_->bestPointIndex);
@@ -3413,7 +3461,9 @@ void OnBoardEspressoRLPlugin::publishStatusEvent() {
                                     : (cpboOn ? "on_board_dial_in_only_2d" : "on_board_neubay_shadow")));
         ev.setString("optimizer_fallback_reason",
                      !modelsReady ? "models_not_loaded"
-                                  : (workspace_->lastCpboCancelled ? "aborted_for_brew" : ""));
+                                  : (!workspace_->lastOuterErrorReason.empty()
+                                         ? workspace_->lastOuterErrorReason.c_str()
+                                         : (workspace_->lastCpboCancelled ? "aborted_for_brew" : "")));
         const bool isFullAdaptive =
             (controller_ != nullptr && controller_->getSettings().getRLUnifiedControlMode() == 1);
         ev.setString("cpbo_profile_name",

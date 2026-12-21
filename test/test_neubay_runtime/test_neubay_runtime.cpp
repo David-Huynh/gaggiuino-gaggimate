@@ -1598,7 +1598,15 @@ static void test_stackelberg_fvs1_and_candidate_a_golden_parity(void) {
     TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(root.at("fv_bin_bytes").num),
                              static_cast<std::uint32_t>(fvBytes.size()));
 
-    // 2a. Verify FVS1 point + 5-pt Gauss-Hermite predictions across all golden style cases.
+    // 2a. Verify FVS1 point + 5-pt Gauss-Hermite predictions across all golden style cases + invalid-input guards.
+    FollowerValuePrediction badPred{};
+    FollowerValueSurface unloadedFv;
+    TEST_ASSERT_FALSE(unloadedFv.predict(0.0, 18.0, BrewStylePrior::openAdaptive(), badPred));
+    TEST_ASSERT_FALSE(fv.predict(std::numeric_limits<double>::quiet_NaN(), 18.0, BrewStylePrior::openAdaptive(), badPred));
+    TEST_ASSERT_FALSE(fv.predict(0.0, std::numeric_limits<double>::quiet_NaN(), BrewStylePrior::openAdaptive(), badPred));
+    TEST_ASSERT_FALSE(fv.expectedValueUnderGaussianLogG0(0.0, std::numeric_limits<double>::quiet_NaN(), 18.0,
+                                                         BrewStylePrior::openAdaptive(), badPred));
+
     double maxFvDiff = 0.0;
     for (const auto &c : root.at("fv_cases").arr) {
         const BrewStylePrior sp = parseStylePriorFromJson(c.at("style_prior"));
@@ -1630,7 +1638,18 @@ static void test_stackelberg_fvs1_and_candidate_a_golden_parity(void) {
         TEST_ASSERT_DOUBLE_WITHIN(1e-4, expGh.at("timeout_prob").num, ghPred.timeoutProb);
         TEST_ASSERT_DOUBLE_WITHIN(1e-3, expGh.at("expected_duration_s").num, ghPred.expectedDurationS);
     }
-    std::printf("[Parity] FVS1 max_abs_diff vs Python = %.3e\n", maxFvDiff);
+    const auto fvBenchStart = std::chrono::steady_clock::now();
+    const BrewStylePrior benchSp = BrewStylePrior::openAdaptive();
+    double benchSink = 0.0;
+    for (int it = 0; it < 1000; ++it) {
+        FollowerValuePrediction bp{};
+        TEST_ASSERT_TRUE(fv.predict(-0.5 + 0.001 * static_cast<double>(it), 20.0, benchSp, bp));
+        benchSink += bp.expectedReward;
+    }
+    const double fvUsPerCall =
+        std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - fvBenchStart).count() / 1000.0;
+    TEST_ASSERT_TRUE(std::isfinite(benchSink));
+    std::printf("[Parity] FVS1 FP32 max_abs_diff vs Python = %.3e (host %.2f us/call)\n", maxFvDiff, fvUsPerCall);
 
     // 2b. Verify end-to-end Candidate A 2D [grind, dose] scenarios (Kalman + Outlier + Aging + Laplace Residual GP).
     for (const auto &sc : root.at("scenarios").arr) {

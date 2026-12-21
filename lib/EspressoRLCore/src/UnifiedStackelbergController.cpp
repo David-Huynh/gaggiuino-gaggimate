@@ -300,10 +300,13 @@ bool fitAdditiveLaplaceGp(const std::vector<std::array<double, 2>> &hwCoords,
     }
     if (pairs.empty()) {
         outPost.alpha.assign(n, 0.0);
-        outPost.postCov = K;
+        outPost.postCov = std::move(K);
         outPost.fMap = priorMeans;
         return true;
     }
+    // Release K before allocating Laplace Hessian H so peak internal SRAM stays bounded at high N.
+    K.clear();
+    K.shrink_to_fit();
 
     std::vector<double> delta(n, 0.0);
     const double invSig = 1.0 / std::max(0.05, kSqrt2 * cfg.gpNoiseSigma);
@@ -454,12 +457,20 @@ struct HwEvalOption {
 };
 
 struct IntentGridCache {
-    std::vector<UnifiedIntentPoint> objs;
     std::vector<std::array<double, 2>> phys; // [ratio, maxP]
     std::vector<std::array<double, 2>> norm;
     std::vector<BrewStylePrior> styles;
     std::vector<StyleHydSummary> hydSums;
 };
+
+inline UnifiedIntentPoint makeGridIntentPoint(const std::array<double, 2> &rp, const UnifiedStackelbergConfig &cfg) {
+    UnifiedIntentPoint pt{};
+    pt.targetRatio = round3(rp[0]);
+    pt.maxPressureBar = round3(rp[1]);
+    pt.flowModeBias = (rp[1] <= cfg.flowModePressureThresholdBar) ? 0.80 : 0.45;
+    pt.temperatureC = (rp[1] <= cfg.flowModePressureThresholdBar) ? cfg.soupTemperatureC : cfg.defaultTemperatureC;
+    return pt;
+}
 
 bool buildIntentGridCache(const UnifiedStackelbergConfig &cfg, const BrewStylePrior &equippedStyle, double curDose,
                           const FollowerValueSurface *fv, IntentGridCache &outCache, YieldCallback onYield,
@@ -467,7 +478,6 @@ bool buildIntentGridCache(const UnifiedStackelbergConfig &cfg, const BrewStylePr
     const std::size_t nr = cfg.intentGridRatioCount;
     const std::size_t np = cfg.intentGridPressureCount;
     const std::size_t m = nr * np;
-    outCache.objs.resize(m);
     outCache.phys.resize(m);
     outCache.norm.resize(m);
     outCache.styles.resize(m);
@@ -484,19 +494,13 @@ bool buildIntentGridCache(const UnifiedStackelbergConfig &cfg, const BrewStylePr
             const double p = (np > 1u) ? (cfg.pressureMinBar + (cfg.pressureMaxBar - cfg.pressureMinBar) *
                                                                    (static_cast<double>(ip) / static_cast<double>(np - 1u)))
                                        : cfg.pressureMinBar;
-            UnifiedIntentPoint pt{};
-            pt.targetRatio = round3(r);
-            pt.maxPressureBar = round3(p);
-            pt.flowModeBias = (p <= cfg.flowModePressureThresholdBar) ? 0.80 : 0.45;
-            pt.temperatureC = (p <= cfg.flowModePressureThresholdBar) ? cfg.soupTemperatureC : cfg.defaultTemperatureC;
-
-            outCache.objs[idx] = pt;
             outCache.phys[idx] = {r, p};
             outCache.norm[idx] = normIntent(r, p);
 
             if (cfg.mode == UnifiedControlMode::ProfileLocked) {
                 outCache.styles[idx] = equippedStyle;
             } else {
+                const UnifiedIntentPoint pt = makeGridIntentPoint(outCache.phys[idx], cfg);
                 double dummyY = 36.0;
                 outCache.styles[idx] = unifiedIntentToStylePrior(pt, curDose, dummyY, cfg.flowModePressureThresholdBar,
                                                                  cfg.soupTemperatureC, cfg.controlModeOverride, true);
@@ -510,22 +514,23 @@ bool buildIntentGridCache(const UnifiedStackelbergConfig &cfg, const BrewStylePr
 
 bool evalIntentGridAtLogG0(const IntentGridCache &cache, double meanLg, double stdLg, double curDose,
                            const FollowerValueSurface *fv, const UnifiedStackelbergConfig &cfg,
-                           std::vector<double> &outMUni, std::vector<double> &outRawHyd,
-                           std::vector<double> &outVMax, std::vector<double> &outTo, YieldCallback onYield,
-                           void *yieldCtx) {
-    const std::size_t m = cache.objs.size();
-    outMUni.resize(m);
+                           std::vector<double> *outMUni, std::vector<double> &outRawHyd,
+                           std::vector<double> &outTo, YieldCallback onYield, void *yieldCtx) {
+    const std::size_t m = cache.phys.size();
+    if (outMUni != nullptr) {
+        outMUni->resize(m);
+    }
     outRawHyd.resize(m);
-    outVMax.resize(m);
     outTo.resize(m);
     for (std::size_t j = 0u; j < m; ++j) {
         if (onYield != nullptr && (j & 31u) == 0u && !onYield(yieldCtx)) {
             return false;
         }
         const PriorEval pe = evalUnifiedPriorSingle(meanLg, stdLg, curDose, cache.styles[j], cache.hydSums[j], fv, cfg);
-        outMUni[j] = pe.mUni;
+        if (outMUni != nullptr) {
+            (*outMUni)[j] = pe.mUni;
+        }
         outRawHyd[j] = pe.rawHyd;
-        outVMax[j] = cache.hydSums[j].vMax;
         outTo[j] = pe.timeoutProb;
     }
     return true;
@@ -1273,9 +1278,9 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
         outProposal.cancelled = true;
         return false;
     }
-    std::vector<double> mGrid, rawHydGrid, vMaxGrid, toGrid;
-    if (!evalIntentGridAtLogG0(gridCache, curPred.meanLogG0, curPred.epistemicStd, curD, fv, config, mGrid, rawHydGrid,
-                               vMaxGrid, toGrid, onYield, yieldCtx)) {
+    std::vector<double> mGrid, rawHydGrid, toGrid;
+    if (!evalIntentGridAtLogG0(gridCache, curPred.meanLogG0, curPred.epistemicStd, curD, fv, config, &mGrid, rawHydGrid,
+                               toGrid, onYield, yieldCtx)) {
         outProposal.cancelled = true;
         return false;
     }
@@ -1301,7 +1306,7 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
         HwEvalOption unlockOpt{};
         bool hasUnlock = false;
         if (!wPairs.empty() && !lastObs.timedOut && hwDirect.curTo < config.maxAllowedTimeoutProb) {
-            const std::size_t m = gridCache.objs.size();
+            const std::size_t m = gridCache.phys.size();
             std::vector<double> rInGrid(m, 0.0);
             std::vector<double> hydDefGrid(m, 0.0);
             std::size_t dreamIdx = 0u;
@@ -1315,8 +1320,9 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
                            post.alpha[k];
                 }
                 rInGrid[j] = rIn;
-                hydDefGrid[j] = vMaxGrid[j] - rawHydGrid[j];
-                const double ds = rIn + config.populationStylePriorWeight * vMaxGrid[j];
+                const double vMaxJ = gridCache.hydSums[j].vMax;
+                hydDefGrid[j] = vMaxJ - rawHydGrid[j];
+                const double ds = rIn + config.populationStylePriorWeight * vMaxJ;
                 if (ds > bestDreamScore) {
                     bestDreamScore = ds;
                     dreamIdx = j;
@@ -1425,19 +1431,20 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
                     votedHigherP = true;
                 }
             }
+            const UnifiedIntentPoint dreamObj = makeGridIntentPoint(gridCache.phys[dreamIdx], config);
             const bool pressedLowPWall = votedLowerP &&
-                                         (gridCache.objs[dreamIdx].maxPressureBar <= incIntent.maxPressureBar + 0.50) &&
+                                         (dreamObj.maxPressureBar <= incIntent.maxPressureBar + 0.50) &&
                                          (pMinSafe > config.pressureMinBar + 0.55) &&
                                          (incIntent.maxPressureBar <= pMinSafe + 1.15) &&
                                          (incIntent.maxPressureBar < config.pressureMaxBar - 1.50);
             const bool pressedHighPWall = votedHigherP &&
-                                          (gridCache.objs[dreamIdx].maxPressureBar >= incIntent.maxPressureBar - 0.50) &&
+                                          (dreamObj.maxPressureBar >= incIntent.maxPressureBar - 0.50) &&
                                           (pMaxSafe < config.pressureMaxBar - 1.20) &&
                                           (incIntent.maxPressureBar >= pMaxSafe - 1.15) &&
                                           (incIntent.maxPressureBar < config.pressureMaxBar - 1.50);
 
             if (dreamBlocked || pressedLowPWall || pressedHighPWall) {
-                UnifiedIntentPoint targetUnlock = gridCache.objs[dreamIdx];
+                UnifiedIntentPoint targetUnlock = dreamObj;
                 bool wantFineUp = false;
                 std::size_t unlockRefIdx = dreamIdx;
 
@@ -1445,7 +1452,7 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
                     wantFineUp = (dreamToCur <= config.maxAllowedTimeoutProb) &&
                                  (targetUnlock.maxPressureBar > incIntent.maxPressureBar + 0.50) &&
                                  (pMaxSafe < config.pressureMaxBar - 1.00);
-                } else if (pressedLowPWall && (!pressedHighPWall || gridCache.objs[dreamIdx].maxPressureBar <= incIntent.maxPressureBar)) {
+                } else if (pressedLowPWall && (!pressedHighPWall || dreamObj.maxPressureBar <= incIntent.maxPressureBar)) {
                     targetUnlock.targetRatio = round3(std::clamp(std::max(incIntent.targetRatio, 3.0), config.ratioMin, config.ratioMax));
                     targetUnlock.maxPressureBar =
                         round3(std::clamp(std::min(config.flowModePressureThresholdBar - 0.5, pMinSafe - 2.0),
@@ -1491,28 +1498,28 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
                 const bool dirOk = wantFineUp ? (candHw.predLg < curPred.meanLogG0 - 0.05)
                                               : (candHw.predLg > curPred.meanLogG0 + 0.05);
                 if (candHw.valid && std::fabs(candHw.grindStep - curG) >= 0.5 * config.grindResolution && dirOk) {
-                    std::vector<double> mNew, rhNew, vmNew, toNew;
+                    std::vector<double> rhNew, toNew;
                     if (!evalIntentGridAtLogG0(gridCache, candHw.predLg, candHw.predLgStd, candHw.doseG, fv, config,
-                                               mNew, rhNew, vmNew, toNew, onYield, yieldCtx)) {
+                                               nullptr, rhNew, toNew, onYield, yieldCtx)) {
                         outProposal.cancelled = true;
                         return false;
                     }
                     const double refDefCur = hydDefGrid[unlockRefIdx];
-                    const double defNewRef = vmNew[unlockRefIdx] - rhNew[unlockRefIdx];
+                    const double defNewRef = gridCache.hydSums[unlockRefIdx].vMax - rhNew[unlockRefIdx];
                     const double hydDefDrop = refDefCur - defNewRef;
 
                     double pMinNew = std::numeric_limits<double>::infinity();
                     double pMaxNew = -std::numeric_limits<double>::infinity();
                     for (std::size_t j = 0u; j < m; ++j) {
                         if (std::fabs(gridCache.phys[j][0] - incIntent.targetRatio) <= 0.65 &&
-                            toNew[j] <= config.maxAllowedTimeoutProb && (vmNew[j] - rhNew[j]) <= 0.16) {
+                            toNew[j] <= config.maxAllowedTimeoutProb && (gridCache.hydSums[j].vMax - rhNew[j]) <= 0.16) {
                             pMinNew = std::min(pMinNew, gridCache.phys[j][1]);
                             pMaxNew = std::max(pMaxNew, gridCache.phys[j][1]);
                         }
                     }
                     if (!std::isfinite(pMinNew)) {
                         for (std::size_t j = 0u; j < m; ++j) {
-                            if (toNew[j] <= config.maxAllowedTimeoutProb && (vmNew[j] - rhNew[j]) <= 0.16) {
+                            if (toNew[j] <= config.maxAllowedTimeoutProb && (gridCache.hydSums[j].vMax - rhNew[j]) <= 0.16) {
                                 pMinNew = std::min(pMinNew, gridCache.phys[j][1]);
                                 pMaxNew = std::max(pMaxNew, gridCache.phys[j][1]);
                             }
@@ -1598,7 +1605,7 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
     // ------------------------------------------------------------------
     // Strict Single-Axis PROFILE_INTENT: hold (grind, dose) strictly FIXED!
     // ------------------------------------------------------------------
-    const std::size_t m = gridCache.objs.size();
+    const std::size_t m = gridCache.phys.size();
     const UnifiedFeasibilityBounds box = computeG0FeasibleIntentBounds(curPred.meanLogG0, curD);
     std::vector<std::size_t> candIndices;
     candIndices.reserve(m);
@@ -1693,7 +1700,7 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
                 }
             }
         }
-        nextIntent = gridCache.objs[pickGIdx];
+        nextIntent = makeGridIntentPoint(gridCache.phys[pickGIdx], config);
         nextTo = toGrid[pickGIdx];
         regime = "initial_contrast_probe";
         intentReason = "shot2_high_contrast_safe_intent_probe";
@@ -1817,7 +1824,7 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
                 }
             }
             const std::size_t gi = candIndices[pickLi];
-            nextIntent = gridCache.objs[gi];
+            nextIntent = makeGridIntentPoint(gridCache.phys[gi], config);
             nextTo = toGrid[gi];
         } else {
             // Late regime: Shrinking Trust-Region + Low-Beta UCB -> Incumbent Lock-In (ZERO novelty ban!).
@@ -1870,7 +1877,7 @@ bool runUnifiedStackelbergStep(const UnifiedShotObservation *observations, std::
                 regime = "incumbent_lock_in";
                 intentReason = "trust_region_converged_hold_winning_intent";
             } else {
-                nextIntent = gridCache.objs[gi];
+                nextIntent = makeGridIntentPoint(gridCache.phys[gi], config);
                 nextTo = toGrid[gi];
                 regime = "trust_region_refine";
                 intentReason = "trust_region_micro_refinement_around_incumbent";

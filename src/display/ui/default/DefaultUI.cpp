@@ -1913,8 +1913,12 @@ void DefaultUI::updateAutoTuningSettingsModal() {
         }
         if (isFullAdaptive && liveAssistOn) {
             if (rlUnifiedHasActiveIntent) {
-                status += String("\nTarget: ") + String(rlUnifiedIntentRatio, 2) + "x | " +
-                          String(rlUnifiedIntentMaxP, 1) + "b " + (rlUnifiedIntentFlowMode ? "Flow" : "Adapt");
+                const int pumpOverride = settings.getRLLiveAssistPumpMode();
+                const char *modeLabel = (pumpOverride == 2)
+                                            ? "Flow"
+                                            : ((pumpOverride == 1) ? "Press" : (rlUnifiedIntentFlowMode ? "Flow" : "Adapt"));
+                status += String("\nNext: ") + String(rlUnifiedIntentRatio, 2) + "x | " +
+                          String(rlUnifiedIntentMaxP, 1) + "b " + modeLabel;
             } else if (dialInOn) {
                 status += "\nUnified: Grind/Dose + Live Style";
             } else if (tasteLearnOn) {
