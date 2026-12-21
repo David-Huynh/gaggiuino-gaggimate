@@ -16,6 +16,12 @@ import { Spinner } from '../../components/Spinner.jsx';
 import { computed } from '@preact/signals';
 import { ApiServiceContext, machine } from '../../services/ApiService.js';
 import { LIVE_ASSIST_CONFIRM_MESSAGE } from '../../utils/autoTuningModes.js';
+import {
+  formatRecipeValueTransition,
+  formatRecommendationGrindCard,
+  grinderCompactPositionText,
+  grinderSettingValueText,
+} from '../../utils/autoTuningFormatting.js';
 import { formatGrinderSettingTransition } from '../../utils/grinderRecommendation.js';
 import {
   TASTE_LEVEL_LABELS,
@@ -163,7 +169,7 @@ function Drawer({ title, subtitle, onClose, children }) {
   );
 }
 
-function StatCard({ label, value, tone = 'neutral' }) {
+function StatCard({ label, value, sublabel = '', tone = 'neutral' }) {
   const tones = {
     neutral: 'border-base-300 bg-base-200/40',
     primary: 'border-primary/40 bg-primary/10',
@@ -174,9 +180,10 @@ function StatCard({ label, value, tone = 'neutral' }) {
   return (
     <div className={`min-w-0 rounded-md border p-3 ${tones[tone] || tones.neutral}`}>
       <div className='text-base-content/60 text-xs tracking-wide uppercase'>{label}</div>
-      <div className='mt-1 min-h-6 text-base leading-tight font-semibold break-words'>
+      <div className='mt-1 min-h-6 text-base leading-tight font-semibold break-words tabular-nums'>
         {value || 'None'}
       </div>
+      {sublabel && <div className='text-base-content/60 mt-0.5 text-xs tabular-nums'>{sublabel}</div>}
     </div>
   );
 }
@@ -205,11 +212,12 @@ function StatusPill({ tone = 'neutral', children }) {
   );
 }
 
-function IconButton({ icon, label, onClick, tone = 'outline', disabled = false }) {
+function IconButton({ icon, label, onClick, tone = 'outline', size = 'sm', disabled = false }) {
+  const sizeClass = size === 'md' ? 'h-10 w-10 min-h-10' : 'btn-sm';
   return (
     <button
       type='button'
-      className={`btn btn-square btn-sm shrink-0 ${tone === 'primary' ? 'btn-primary' : 'btn-outline'}`}
+      className={`btn btn-square shrink-0 ${sizeClass} ${tone === 'primary' ? 'btn-primary' : 'btn-outline'}`}
       disabled={disabled}
       onClick={onClick}
       aria-label={label}
@@ -353,15 +361,6 @@ function grinderPositionText(context) {
   }
   const relative = optionalNumber(context?.current_relative_step);
   return relative === undefined ? 'Not recorded' : `${signedNumber(relative)} steps from reference`;
-}
-
-function grinderCalibrationText(context) {
-  if (!context || context.grinder_calibration_mode === 'uncalibrated') {
-    return 'Not calibrated';
-  }
-  const adjustment =
-    grinderAdjustmentMode(context.grinder_adjustment_mode) === 'stepless' ? 'Stepless' : 'Stepped';
-  return `${adjustment}, ${formatNumber(context.microns_per_step, 1, ' um/step')}`;
 }
 
 function currentRecommendation(settings, activeGrinder) {
@@ -959,6 +958,29 @@ export function AutoTuning() {
     fallbackReason: settings.rlOptimizerFallbackReason || '',
   });
   const fallbackNoticeText = optimizerFallbackDescription(settings.rlOptimizerFallbackReason || '');
+  const activeProfileLabel =
+    settings.rlOptimizerProfileLabel || settings.rlOptimizerProfileId || 'Waiting for profile';
+  const currentGrindValue = grinderSettingValueText(activeGrinder) || '-';
+  const recGrindCard = formatRecommendationGrindCard(recommendation, activeGrinder);
+  const recDoseCard = recommendation?.saved
+    ? { text: formatNumber(recommendation.nextDoseG, 1, ' g'), changed: false, sublabel: '' }
+    : formatRecipeValueTransition(settings.rlDoseTargetG, recommendation?.nextDoseG, {
+        digits: 1,
+        suffix: ' g',
+        eps: 0.05,
+      });
+  const recYieldCard = recommendation?.saved
+    ? { text: formatNumber(recommendation.targetYieldG, 1, ' g'), changed: false, sublabel: '' }
+    : formatRecipeValueTransition(settings.rlCurrentYieldG, recommendation?.targetYieldG, {
+        digits: 1,
+        suffix: ' g',
+        eps: 0.25,
+      });
+  const estLiveYieldG =
+    optionalNumber(settings.rlDoseTargetG) !== undefined &&
+    optionalNumber(settings.rlUnifiedIntentRatio) !== undefined
+      ? settings.rlDoseTargetG * settings.rlUnifiedIntentRatio
+      : undefined;
   const recipeDomain = settings.rlRecipeDomain || DEFAULT_RECIPE_DOMAIN;
   const doseTarget = optionalNumber(doseTargetDraft);
   const doseTargetValid =
@@ -1349,13 +1371,15 @@ export function AutoTuning() {
         </Modal>
       )}
 
-      <Panel title='Active Session'>
-        <div className='grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4'>
-          <div>
-            <div className='mb-1 text-xs tracking-wide uppercase opacity-60'>Bean context</div>
-            <div className='flex gap-2'>
+      <Panel title='Active Session' subtitle={`Profile: ${activeProfileLabel}`}>
+        <div className='grid grid-cols-1 gap-4 md:grid-cols-2'>
+          <div className='min-w-0'>
+            <div className='text-base-content/60 mb-1.5 text-xs font-medium tracking-wide uppercase'>
+              Bean
+            </div>
+            <div className='flex items-center gap-2'>
               <select
-                className='select select-bordered min-w-0 flex-1'
+                className='select select-bordered h-10 min-h-10 min-w-0 flex-1'
                 value={settings.rlBeanContextId || ''}
                 disabled={busy}
                 onChange={event => run('req:rl:context:switch', { id: event.currentTarget.value })}
@@ -1371,12 +1395,14 @@ export function AutoTuning() {
               </select>
               <IconButton
                 icon={faGear}
+                size='md'
                 label='Manage bean contexts'
                 onClick={openBeanDrawer}
                 disabled={busy}
               />
               <IconButton
                 icon={faPlus}
+                size='md'
                 label='Add bean context'
                 tone='primary'
                 disabled={busy}
@@ -1388,11 +1414,14 @@ export function AutoTuning() {
             </div>
           </div>
 
-          <div>
-            <div className='mb-1 text-xs tracking-wide uppercase opacity-60'>Grinder context</div>
-            <div className='flex gap-2'>
+          <div className='min-w-0'>
+            <div className='text-base-content/60 mb-1.5 flex items-center justify-between gap-2 text-xs font-medium tracking-wide uppercase'>
+              <span>Grinder</span>
+              <span className='normal-case opacity-80'>Position</span>
+            </div>
+            <div className='flex items-center gap-2'>
               <select
-                className='select select-bordered min-w-0 flex-1'
+                className='select select-bordered h-10 min-h-10 min-w-0 flex-1'
                 value={settings.rlGrinderContextId || ''}
                 disabled={busy}
                 onChange={event =>
@@ -1408,14 +1437,27 @@ export function AutoTuning() {
                   </option>
                 ))}
               </select>
+              {activeGrinder && (
+                <button
+                  type='button'
+                  className='border-base-300 bg-base-200/70 hover:bg-base-200 flex h-10 shrink-0 items-center rounded-md border px-3 text-sm font-medium whitespace-nowrap tabular-nums transition-colors'
+                  disabled={busy}
+                  onClick={openGrinderDrawer}
+                  title='Edit grinder setting'
+                >
+                  {grinderCompactPositionText(activeGrinder)}
+                </button>
+              )}
               <IconButton
                 icon={faGear}
+                size='md'
                 label='Manage grinder contexts'
                 onClick={openGrinderDrawer}
                 disabled={busy}
               />
               <IconButton
                 icon={faPlus}
+                size='md'
                 label='Add grinder context'
                 tone='primary'
                 disabled={busy}
@@ -1427,29 +1469,36 @@ export function AutoTuning() {
             </div>
           </div>
 
-          <div>
-            <div className='mb-1 text-xs tracking-wide uppercase opacity-60'>Taste goal</div>
+          <div className='min-w-0'>
+            <div className='text-base-content/60 mb-1.5 text-xs font-medium tracking-wide uppercase'>
+              Taste goal
+            </div>
             <button
               type='button'
-              className='btn btn-outline h-12 w-full min-w-0 justify-between px-3 font-medium normal-case'
+              className='btn btn-outline border-base-content/20 hover:border-base-content/30 bg-base-100 h-10 min-h-10 w-full min-w-0 justify-between px-3 font-medium normal-case'
               disabled={busy || !activeBean || !activeGrinder}
               onClick={openTasteGoalDrawer}
             >
-              <span className='min-w-0 truncate'>{activeTasteGoalSummary}</span>
-              <FontAwesomeIcon icon={faGear} className='shrink-0' />
+              <span className='min-w-0 truncate text-left'>{activeTasteGoalSummary}</span>
+              <FontAwesomeIcon icon={faGear} className='shrink-0 opacity-70' />
             </button>
           </div>
 
-          <div>
-            <div className='mb-1 text-xs tracking-wide uppercase opacity-60'>Dose target</div>
-            <div className='flex gap-2'>
-              <label className='input input-bordered flex h-12 min-w-0 flex-1 items-center gap-2'>
+          <div className='min-w-0'>
+            <div className='text-base-content/60 mb-1.5 flex items-center justify-between gap-2 text-xs font-medium tracking-wide uppercase'>
+              <span>Dose target</span>
+              <span className='normal-case tabular-nums opacity-80'>
+                {formatNumber(recipeDomain.doseMinG, 0)}–{formatNumber(recipeDomain.doseMaxG, 0)} g
+              </span>
+            </div>
+            <div className='flex items-center gap-2'>
+              <label className='input input-bordered flex h-10 min-h-10 min-w-0 flex-1 items-center gap-2'>
                 <input
                   type='number'
                   min={recipeDomain.doseMinG}
                   max={recipeDomain.doseMaxG}
                   step='0.1'
-                  className='min-w-0 flex-1'
+                  className='min-w-0 flex-1 tabular-nums'
                   value={doseTargetDraft}
                   disabled={busy}
                   onInput={event => setDoseTargetDraft(event.currentTarget.value)}
@@ -1459,6 +1508,7 @@ export function AutoTuning() {
               </label>
               <IconButton
                 icon={faSave}
+                size='md'
                 label='Save dose target'
                 tone='primary'
                 disabled={busy || !doseTargetValid}
@@ -1468,56 +1518,9 @@ export function AutoTuning() {
           </div>
         </div>
 
-        <div className='mt-4 grid grid-cols-1 gap-3 md:grid-cols-2'>
-          <div className='bg-base-200/60 rounded-md p-3'>
-            <InfoRow label='Active bean' value={contextLabel(activeBean, 'No bean selected')} />
-            <InfoRow label='Active grinder' value={activeGrinder?.name || 'No grinder selected'} />
-            <InfoRow label='Grinder position' value={grinderPositionText(activeGrinder)} />
-            <InfoRow label='Calibration' value={grinderCalibrationText(activeGrinder)} />
-          </div>
-          <div className='bg-base-200/60 rounded-md p-3'>
-            <InfoRow
-              label='Profile scope'
-              value={
-                settings.rlOptimizerProfileLabel ||
-                settings.rlOptimizerProfileId ||
-                'Waiting for profile'
-              }
-            />
-            <InfoRow label='Taste goal' value={activeTasteGoalSummary} />
-            <InfoRow label='Provider' value={providerLabel(settings.rlProviderMode)} />
-            <InfoRow label='Recommendation' value={recommendationStatusText} />
-          </div>
-        </div>
-
-        <div className='my-5 space-y-3' aria-label='Current recipe'>
-          <h3 className='text-sm font-semibold tracking-wide uppercase'>Current recipe</h3>
-          <div className='grid grid-cols-1 gap-3 sm:grid-cols-3'>
-            <StatCard
-              label='Grinder setting'
-              value={
-                optionalNumber(activeGrinder?.current_absolute_step) !== undefined
-                  ? formatNumber(activeGrinder.current_absolute_step, 1)
-                  : optionalNumber(activeGrinder?.current_relative_step) !== undefined
-                    ? `${signedNumber(activeGrinder.current_relative_step)} from reference`
-                    : '-'
-              }
-            />
-            <StatCard label='Current dose' value={formatNumber(settings.rlDoseTargetG, 1, 'g')} />
-            <StatCard
-              label='Current yield'
-              value={formatNumber(settings.rlCurrentYieldG, 1, 'g')}
-            />
-          </div>
-          <p className='text-sm opacity-70'>
-            Saved on the device after applying a recipe or confirming shot values. Move your grinder
-            manually to the displayed setting.
-          </p>
-        </div>
-
         <RuntimeDetails settings={settings} />
 
-        <div className='mt-5' aria-label='Recommendation recipe'>
+        <div className='border-base-300/70 mt-4 border-t pt-4' aria-label='Recommendation recipe'>
           <div className='mb-3 flex items-center justify-between gap-3'>
             <h3 className='text-sm font-semibold tracking-wide uppercase'>
               {recommendation?.saved
@@ -1529,49 +1532,65 @@ export function AutoTuning() {
             <span className='text-base-content/60 text-sm'>{recommendationStatusText}</span>
           </div>
           {recommendation ? (
-            <div className='grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_auto]'>
-              <div className='space-y-3'>
-                <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4'>
+            <div className='space-y-3'>
+              <div className='grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_auto]'>
+                <div className='grid grid-cols-2 gap-3 xl:grid-cols-4'>
                   <StatCard
                     label='Grind'
-                    value={recommendationGrind(recommendation)}
-                    tone='primary'
+                    value={recGrindCard.text}
+                    sublabel={recGrindCard.sublabel}
+                    tone={recGrindCard.changed ? 'primary' : 'neutral'}
                   />
-                  <StatCard label='Dose' value={formatNumber(recommendation.nextDoseG, 1, 'g')} />
-                  <StatCard label='Yield' value={formatNumber(recommendation.targetYieldG, 1, 'g')} />
-                  <StatCard label='Ratio' value={formatNumber(recommendation.targetRatio, 2)} />
+                  <StatCard
+                    label='Dose'
+                    value={recDoseCard.text}
+                    sublabel={recDoseCard.sublabel}
+                    tone={recDoseCard.changed ? 'primary' : 'neutral'}
+                  />
+                  <StatCard
+                    label='Yield'
+                    value={recYieldCard.text}
+                    sublabel={recYieldCard.sublabel}
+                  />
+                  <StatCard label='Ratio' value={`${formatNumber(recommendation.targetRatio, 2)}x`} />
+                </div>
+                <div className='flex min-w-0 flex-col justify-end gap-2 lg:w-48'>
+                  <button
+                    type='button'
+                    className='btn btn-primary h-10 min-h-10 w-full'
+                    disabled={busy || !recommendationPromptable}
+                    onClick={() =>
+                      run('req:rl:recommendation:use', { recommendation_id: recommendation.id })
+                    }
+                  >
+                    <FontAwesomeIcon icon={faPlay} />
+                    {recommendation.saved ? 'Waiting for EspressoRL' : 'Apply'}
+                  </button>
                 </div>
               </div>
-              <div className='flex min-w-0 flex-col justify-end gap-2 lg:w-56'>
-                <button
-                  type='button'
-                  className='btn btn-primary w-full'
-                  disabled={busy || !recommendationPromptable}
-                  onClick={() =>
-                    run('req:rl:recommendation:use', { recommendation_id: recommendation.id })
-                  }
-                >
-                  <FontAwesomeIcon icon={faPlay} />
-                  {recommendation.saved ? 'Waiting for EspressoRL' : 'Apply'}
-                </button>
-              </div>
+              <p className='text-xs opacity-70'>
+                Move your grinder manually to the target setting after applying.
+              </p>
             </div>
           ) : hasUnifiedIntent ? (
             <div className='space-y-3'>
-              <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4'>
-                <StatCard label='Grind' value='Keep current' />
+              <div className='grid grid-cols-2 gap-3 xl:grid-cols-4'>
+                <StatCard label='Grind' value={currentGrindValue} sublabel='Keep current' />
                 <StatCard
                   label='Dose'
-                  value={`${formatNumber(settings.rlDoseTargetG, 1, 'g')} (keep)`}
+                  value={formatNumber(settings.rlDoseTargetG, 1, ' g')}
+                  sublabel='Keep current'
                 />
                 <StatCard
                   label='Next live ratio'
                   value={`${formatNumber(settings.rlUnifiedIntentRatio, 2)}x`}
+                  sublabel={estLiveYieldG !== undefined ? `~${estLiveYieldG.toFixed(1)} g est.` : ''}
                   tone='primary'
                 />
                 <StatCard
                   label='Max pressure'
-                  value={`${formatNumber(settings.rlUnifiedIntentMaxP, 1, 'bar')} · ${unifiedLiveModeText}`}
+                  value={formatNumber(settings.rlUnifiedIntentMaxP, 1, ' bar')}
+                  sublabel={unifiedLiveModeText}
                   tone='primary'
                 />
               </div>
@@ -1582,9 +1601,19 @@ export function AutoTuning() {
               </p>
             </div>
           ) : !isFullAdaptive && settings.rlUnifiedLastRegime === 'profile_locked_hold' ? (
-            <div className='bg-base-200/60 rounded-md p-4 text-sm opacity-80'>
-              Keep your current grind and dose — the recipe is dialed in for this profile. Pull
-              another shot or lock it in with <strong>Use best recipe</strong>.
+            <div className='space-y-3'>
+              <div className='grid grid-cols-2 gap-3 sm:grid-cols-2'>
+                <StatCard label='Grind' value={currentGrindValue} sublabel='Keep current' />
+                <StatCard
+                  label='Dose'
+                  value={formatNumber(settings.rlDoseTargetG, 1, ' g')}
+                  sublabel='Keep current'
+                />
+              </div>
+              <p className='text-sm opacity-75'>
+                Keep your current grind and dose — the recipe is dialed in for this profile. Pull
+                another shot or lock it in with <strong>Use best recipe</strong>.
+              </p>
             </div>
           ) : fallbackNoticeText ? (
             <div className='alert alert-warning text-sm'>{fallbackNoticeText}</div>
@@ -2114,7 +2143,7 @@ export function AutoTuning() {
                   <div className='min-w-0 flex-1'>
                     <div className='font-medium break-words'>{context.name}</div>
                     <div className='text-base-content/60 text-xs'>
-                      {grinderCalibrationText(context)}
+                      {grinderPositionText(context)}
                     </div>
                   </div>
                   {context.id !== settings.rlGrinderContextId && context.status !== 'retired' && (
