@@ -427,22 +427,6 @@ function unifiedLiveModeLabel(liveAssistPumpMode, unifiedFlowMode) {
   return unifiedFlowMode ? 'Flow' : 'Adaptive';
 }
 
-function unifiedRegimeLabel(regime) {
-  const labels = {
-    shot1_baseline: 'Baseline shot',
-    initial_contrast_probe: 'Initial style contrast probe',
-    early_eubo: 'Exploring live style',
-    post_unlock_eubo: 'Exploring unlocked pressure corridor',
-    trust_region_refine: 'Refining around best style',
-    incumbent_lock_in: 'Holding winning live style',
-    hw_corridor_unlock: 'Unlocking pressure corridor',
-    hw_switching_cost_move: 'Adjusting grind / dose',
-    profile_locked_hw_dial_in: 'Dialing grind / dose',
-    profile_locked_hold: 'Recipe converged — holding grind / dose',
-  };
-  return labels[regime] || '';
-}
-
 function optimizerFallbackDescription(reason) {
   if (reason === 'cpbo_timeout') {
     return 'The last optimizer step timed out before finishing. Refresh status or pull another shot to retry.';
@@ -474,7 +458,7 @@ function recommendationStatus(
   }
   if (recommendation.saved) {
     const date = optionalNumber(recommendation.createdAt);
-    return date > 0 ? `Saved ? ${new Date(date * 1000).toLocaleString()}` : 'Saved on device';
+    return date > 0 ? `Saved · ${new Date(date * 1000).toLocaleString()}` : 'Saved on device';
   }
   const labels = {
     restored: 'Restored',
@@ -583,6 +567,17 @@ function RuntimeDetails({ settings }) {
   const localDeliveryError = optionalText(settings?.rlLocalDeliveryLastError);
   const fallbackReason = optionalText(settings?.rlOptimizerFallbackReason);
   const fallbackNote = optimizerFallbackDescription(fallbackReason);
+  const hasIssue =
+    localDeliveryAttention ||
+    !!fallbackNote ||
+    warnings.length > 0 ||
+    waiting.length > 0 ||
+    health.tone === 'error' ||
+    (health.tone === 'warning' && settings?.rlProviderMode !== 'on_board') ||
+    (settings?.rlProviderMode === 'on_board' && settings?.rlProviderStatus !== 'ready');
+  if (!hasIssue) {
+    return null;
+  }
   return (
     <details className='border-base-300 mt-4 rounded-md border'>
       <summary className='flex cursor-pointer list-none items-center justify-between gap-3 p-3'>
@@ -950,7 +945,6 @@ export function AutoTuning() {
     liveAssistPumpMode,
     !!settings.rlUnifiedIntentFlowMode,
   );
-  const unifiedRegimeText = unifiedRegimeLabel(settings.rlUnifiedLastRegime || '');
   const recommendationStatusText = recommendationStatus(recommendation, {
     isFullAdaptive,
     hasUnifiedIntent,
@@ -1132,9 +1126,9 @@ export function AutoTuning() {
                   <span className='text-xs font-medium tracking-wide uppercase opacity-75'>
                     Optimization scope
                   </span>
-                  <span className='text-xs opacity-65'>
-                    {isFullAdaptive ? 'No Stage 1/2 gate' : 'Equipped profile pinned'}
-                  </span>
+                  {!isFullAdaptive && (
+                    <span className='text-xs opacity-65'>Equipped profile pinned</span>
+                  )}
                 </div>
                 <div
                   className='join grid grid-cols-2'
@@ -1169,15 +1163,15 @@ export function AutoTuning() {
               {dialInOn
                 ? liveAssistOn
                   ? isFullAdaptive
-                    ? 'Full-Adaptive Unified Stackelberg: jointly tunes grind/dose and live pressure, ratio & flow style (including Flow-Mode SOUP) with one axis per shot and no Stage 1/2 gate.'
-                    : 'Profile-Locked Dial-In: tunes grind and dose (2D) for your equipped profile using hydraulic Kalman + follower value surface while Live Assist tracks live puck physics.'
-                  : 'Active (Dial-In Only): asks post-shot taste comparisons and tunes grind and dose (2D) while keeping your profile target yield locked.'
+                    ? 'Tunes grind, dose, and live brew style one change at a time.'
+                    : 'Tunes grind and dose for your equipped profile while Live Assist tracks live physics.'
+                  : 'Tunes grind and dose from post-shot comparisons while keeping your profile yield locked.'
                 : liveAssistOn && activeBean && tasteLearningOn
                   ? isFullAdaptive
-                    ? 'Full-Adaptive (grind locked): Live Assist explores and refines live pressure, ratio & flow style from post-shot comparisons with zero grind/dose prompts.'
+                    ? 'Grind & dose locked; refining live brew style from post-shot comparisons.'
                     : settings.rlCPBOLocallyConverged || settings.rlRestoreBestStatus === 'restored'
-                      ? 'Stage 2 (Recipe Locked): Dial-In is done; Live Assist is learning your per-bean taste with no grind or dose prompts.'
-                      : 'Off (manual grind & dose): Live Assist is learning your per-bean taste from lightweight post-shot comparisons.'
+                      ? 'Recipe locked; Live Assist is learning your per-bean taste.'
+                      : 'Manual grind & dose; Live Assist is learning your per-bean taste.'
                   : activeBean
                     ? 'Off: grind and dose stay manual with no Dial-In prompts.'
                     : 'Select a bean below to enable Dial-In or per-bean taste learning.'}
@@ -1249,21 +1243,21 @@ export function AutoTuning() {
             }
           >
             <div className='space-y-3 text-sm'>
-              <p className='opacity-80'>
-                {liveAssistOn
-                  ? dialInOn
-                    ? isFullAdaptive
-                      ? 'On (Full-Adaptive): executes the live 4 Hz policy toward the active target ratio, pressure cap & flow mode while Unified Stackelberg shifts grind only when needed.'
-                      : 'On (Profile-Locked): runs the 4 Hz policy from live puck physics and your equipped profile while Dial-In tunes grind and dose.'
-                    : tasteLearningOn && activeBean
-                      ? isFullAdaptive
-                        ? 'On (Full-Adaptive · Taste Learning): tunes live pressure, ratio & flow style directly from post-shot comparisons.'
-                        : 'On (Learning Taste): runs the 4 Hz policy and personalizes extraction to your bean from post-shot comparisons.'
-                      : 'On (No Learning): runs the 4 Hz policy from live puck physics with zero post-shot prompts.'
-                  : shadowLoggingOn
-                    ? 'Off: pump follows your profile untouched. Shadow logging is on in the background (configurable in Advanced).'
-                    : 'Off: pump follows your profile untouched (4 Hz controller idle).'}
-              </p>
+              {!(liveAssistOn && dialInOn && isFullAdaptive) && (
+                <p className='opacity-80'>
+                  {liveAssistOn
+                    ? dialInOn
+                      ? 'On (Profile-Locked): runs the 4 Hz policy from live puck physics and your equipped profile while Dial-In tunes grind and dose.'
+                      : tasteLearningOn && activeBean
+                        ? isFullAdaptive
+                          ? 'On (Full-Adaptive · Taste Learning): tunes live pressure, ratio & flow style directly from post-shot comparisons.'
+                          : 'On (Learning Taste): runs the 4 Hz policy and personalizes extraction to your bean from post-shot comparisons.'
+                        : 'On (No Learning): runs the 4 Hz policy from live puck physics with zero post-shot prompts.'
+                    : shadowLoggingOn
+                      ? 'Off: pump follows your profile untouched. Shadow logging is on in the background (configurable in Advanced).'
+                      : 'Off: pump follows your profile untouched (4 Hz controller idle).'}
+                </p>
+              )}
 
               {hasUnifiedIntent && (
                 <div className='bg-base-200/70 space-y-1 rounded-md px-3 py-2 text-xs'>
@@ -1573,32 +1567,25 @@ export function AutoTuning() {
               </p>
             </div>
           ) : hasUnifiedIntent ? (
-            <div className='space-y-3'>
-              <div className='grid grid-cols-2 gap-3 xl:grid-cols-4'>
-                <StatCard label='Grind' value={currentGrindValue} sublabel='Keep current' />
-                <StatCard
-                  label='Dose'
-                  value={formatNumber(settings.rlDoseTargetG, 1, ' g')}
-                  sublabel='Keep current'
-                />
-                <StatCard
-                  label='Next live ratio'
-                  value={`${formatNumber(settings.rlUnifiedIntentRatio, 2)}x`}
-                  sublabel={estLiveYieldG !== undefined ? `~${estLiveYieldG.toFixed(1)} g est.` : ''}
-                  tone='primary'
-                />
-                <StatCard
-                  label='Max pressure'
-                  value={formatNumber(settings.rlUnifiedIntentMaxP, 1, ' bar')}
-                  sublabel={unifiedLiveModeText}
-                  tone='primary'
-                />
-              </div>
-              <p className='text-sm opacity-75'>
-                No grinder or dose change needed — pull your next shot and Live Assist will
-                automatically apply this style target
-                {unifiedRegimeText ? ` (${unifiedRegimeText})` : ''}.
-              </p>
+            <div className='grid grid-cols-2 gap-3 xl:grid-cols-4'>
+              <StatCard label='Grind' value={currentGrindValue} sublabel='Keep current' />
+              <StatCard
+                label='Dose'
+                value={formatNumber(settings.rlDoseTargetG, 1, ' g')}
+                sublabel='Keep current'
+              />
+              <StatCard
+                label='Next live ratio'
+                value={`${formatNumber(settings.rlUnifiedIntentRatio, 2)}x`}
+                sublabel={estLiveYieldG !== undefined ? `~${estLiveYieldG.toFixed(1)} g est.` : ''}
+                tone='primary'
+              />
+              <StatCard
+                label='Max pressure'
+                value={formatNumber(settings.rlUnifiedIntentMaxP, 1, ' bar')}
+                sublabel={unifiedLiveModeText}
+                tone='primary'
+              />
             </div>
           ) : !isFullAdaptive && settings.rlUnifiedLastRegime === 'profile_locked_hold' ? (
             <div className='space-y-3'>
