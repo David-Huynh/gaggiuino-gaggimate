@@ -140,11 +140,14 @@ EspressoRL::UnifiedStackelbergConfig buildUnifiedConfig(const AutoTuning::Recipe
 void extractRealizedUnifiedMetrics(const std::vector<AutoTuning::ShotSample, PsramStlAllocator<AutoTuning::ShotSample>> &samples,
                                    float doseG, float beverageOutG, float shotTimeS, bool hasRewardFeat,
                                    const EspressoRL::RewardShotFeatures22 &rewardFeat22, float &outPeakPressureBar,
-                                   float &outFlowModeFrac, float &outShotTimeS, bool &outTimedOut) {
+                                   float &outFlowModeFrac, float &outFlowCapSaturatedFrac, float &outShotTimeS,
+                                   bool &outTimedOut) {
     float lastSampleS = 0.0f;
     std::vector<float, PsramStlAllocator<float>> activePressures;
     std::vector<float, PsramStlAllocator<float>> allOpenPressures;
     std::size_t flowTicks = 0u;
+    std::size_t flowActiveTicks = 0u;
+    std::size_t flowCapSatTicks = 0u;
     std::size_t openTicks = 0u;
 
     for (const auto &s : samples) {
@@ -161,6 +164,16 @@ void extractRealizedUnifiedMetrics(const std::vector<AutoTuning::ShotSample, Psr
         ++openTicks;
         if (s.pumpTargetMode == AutoTuning::PumpTargetMode::Flow) {
             ++flowTicks;
+            if (s.elapsedMs >= 5000u) {
+                ++flowActiveTicks;
+                const bool pPinned = std::isfinite(s.pressure) && std::isfinite(s.targetPressure) &&
+                                     s.targetPressure > 0.5f && (s.pressure >= s.targetPressure - 0.50f);
+                const bool qShort = std::isfinite(s.pumpFlow) && std::isfinite(s.targetFlow) &&
+                                    (s.targetFlow > s.pumpFlow + 0.50f);
+                if (pPinned && qShort) {
+                    ++flowCapSatTicks;
+                }
+            }
         }
         if (std::isfinite(s.pressure) && s.pressure >= 0.2f && s.pressure <= 13.0f) {
             allOpenPressures.push_back(s.pressure);
@@ -183,6 +196,10 @@ void extractRealizedUnifiedMetrics(const std::vector<AutoTuning::ShotSample, Psr
 
     outFlowModeFrac =
         (openTicks > 0u) ? std::clamp(static_cast<float>(flowTicks) / static_cast<float>(openTicks), 0.0f, 1.0f) : 0.0f;
+    outFlowCapSaturatedFrac =
+        (flowActiveTicks >= 4u)
+            ? std::clamp(static_cast<float>(flowCapSatTicks) / static_cast<float>(flowActiveTicks), 0.0f, 1.0f)
+            : 0.0f;
     const float rawTimeS = (std::isfinite(shotTimeS) && shotTimeS >= 1.0f)
                                ? shotTimeS
                                : (lastSampleS >= 1.0f ? lastSampleS : 28.0f);
@@ -536,6 +553,7 @@ struct OnBoardEspressoRLPlugin::Workspace {
         std::array<float, OnBoardStateCodec::A3_PHYS_DIM> a3Phys8d{};
         float realizedPeakPressureBar = 9.0f;
         float realizedFlowModeFrac = 0.0f;
+        float flowCapSaturatedFrac = 0.0f;
         float shotTimeS = 28.0f;
         bool timedOut = false;
         bool hasAppliedTargetRatio = false;
@@ -1161,13 +1179,8 @@ bool OnBoardEspressoRLPlugin::onLiveShotSample(AutoTuning::LiveShotSample const 
     if ((smp.systemInfo & SYSTEM_INFO_EXTENDED_RECORDING) != 0) {
         return true;
     }
-    if (std::isfinite(smp.weight)) {
-        if (smp.weight + 1.0f < maxLiveWeightG_) {
-            return true;
-        }
-        if (smp.weight > maxLiveWeightG_) {
-            maxLiveWeightG_ = smp.weight;
-        }
+    if (shouldSkipLiveSampleForCupRemoval(smp.weight, maxLiveWeightG_)) {
+        return true;
     }
 
     // Step only once brew valve opens (`valve_open: 0 -> 1`).
@@ -1972,6 +1985,9 @@ bool OnBoardEspressoRLPlugin::runUnifiedOuterStepAndPublish(const std::string &s
         o.realizedFlowModeFrac =
             std::clamp(static_cast<double>(std::isfinite(pt.realizedFlowModeFrac) ? pt.realizedFlowModeFrac : 0.0f), 0.0,
                        1.0);
+        o.flowCapSaturatedFrac =
+            std::clamp(static_cast<double>(std::isfinite(pt.flowCapSaturatedFrac) ? pt.flowCapSaturatedFrac : 0.0f), 0.0,
+                       1.0);
         o.shotTimeS =
             std::clamp(static_cast<double>(std::isfinite(pt.shotTimeS) ? pt.shotTimeS : 28.0f), 1.0, 180.0);
         o.timedOut = pt.timedOut || (o.shotTimeS >= 59.0);
@@ -2685,6 +2701,7 @@ void OnBoardEspressoRLPlugin::loadPersistedState() {
                 pt.observedLogG0 = sp.observedLogG0;
                 pt.realizedPeakPressureBar = sp.realizedPeakPressureBar;
                 pt.realizedFlowModeFrac = sp.realizedFlowModeFrac;
+                pt.flowCapSaturatedFrac = sp.flowCapSaturatedFrac;
                 pt.shotTimeS = sp.shotTimeS;
                 pt.timedOut = sp.timedOut;
                 pt.hasAppliedTargetRatio = sp.hasAppliedTargetRatio;
@@ -2881,6 +2898,7 @@ bool OnBoardEspressoRLPlugin::savePersistedState() {
             sp.observedLogG0 = pt.observedLogG0;
             sp.realizedPeakPressureBar = pt.realizedPeakPressureBar;
             sp.realizedFlowModeFrac = pt.realizedFlowModeFrac;
+            sp.flowCapSaturatedFrac = pt.flowCapSaturatedFrac;
             sp.shotTimeS = pt.shotTimeS;
             sp.timedOut = pt.timedOut;
             sp.hasAppliedTargetRatio = pt.hasAppliedTargetRatio;
@@ -3099,6 +3117,7 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
     bool hasObsLogG0 = false;
     float realizedPeakPressureBar = 9.0f;
     float realizedFlowModeFrac = 0.0f;
+    float realizedFlowCapSaturatedFrac = 0.0f;
     float realizedShotTimeS = 28.0f;
     bool realizedTimedOut = false;
     if (shot.samples.size() >= 2u && !shot.excludeFromOptimization) {
@@ -3139,8 +3158,8 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
         }
     }
     extractRealizedUnifiedMetrics(shot.samples, shot.doseG, shot.beverageOutG, shot.shotTimeS, hasRewardFeat,
-                                  rewardFeat22, realizedPeakPressureBar, realizedFlowModeFrac, realizedShotTimeS,
-                                  realizedTimedOut);
+                                  rewardFeat22, realizedPeakPressureBar, realizedFlowModeFrac,
+                                  realizedFlowCapSaturatedFrac, realizedShotTimeS, realizedTimedOut);
 
     {
         std::lock_guard<std::mutex> lock(workspaceMutex_);
@@ -3204,6 +3223,7 @@ void OnBoardEspressoRLPlugin::handleIngestShot(PendingShotWork const &shot) {
                 }
                 pt->realizedPeakPressureBar = realizedPeakPressureBar;
                 pt->realizedFlowModeFrac = realizedFlowModeFrac;
+                pt->flowCapSaturatedFrac = realizedFlowCapSaturatedFrac;
                 pt->shotTimeS = realizedShotTimeS;
                 pt->timedOut = realizedTimedOut;
                 pt->hasAppliedTargetRatio = shot.hasAppliedTargetRatio;

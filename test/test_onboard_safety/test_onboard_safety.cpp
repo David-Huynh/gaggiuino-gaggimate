@@ -172,8 +172,9 @@ static void test_live_lease_full_envelope_adaptive_mode_and_deadman_fallback() {
     TEST_ASSERT_FALSE(lease.isFullEnvelopeActive());
     TEST_ASSERT_EQUAL_UINT32(1u, lease.diagnostics().shadowCount);
 
-    // 3. Live full-envelope mode on [RL] Adaptive Espresso allows PRESSURE->FLOW switching with hard bounds + slew.
-    // Base is PRESSURE (2.0 bar, 3.0 mL/s). First 250ms tick slew: P <= 2.0 + 0.75 = 2.75 bar, Q <= 3.0 + 1.0 = 4.0 mL/s.
+    // 3. Live full-envelope mode on [RL] Adaptive Espresso allows PRESSURE->FLOW switching with hard bounds + slew:
+    //    Active channel (FLOW) is slew-limited (3.0 + 1.0 = 4.0 mL/s); inactive pressure ceiling is hard-bounded
+    //    directly to [0.5, 10.5] (9.0 bar) so Flow-Only shots are never pinched down to basePressureBar on start/resume.
     TEST_ASSERT_TRUE(
         lease.submit(cmd, LiveLeasePumpMode::PRESSURE, 2.0f, 3.0f, 1000u, /*forceShadowMode=*/false, /*allowFullEnvelope=*/true));
     TEST_ASSERT_TRUE(lease.isActive());
@@ -183,17 +184,26 @@ static void test_live_lease_full_envelope_adaptive_mode_and_deadman_fallback() {
     float outP = 0.0f, outQ = 0.0f;
     TEST_ASSERT_TRUE(lease.resolve(1100u, LiveLeasePumpMode::PRESSURE, 2.0f, 3.0f, outMode, outP, outQ));
     TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(LiveLeasePumpMode::FLOW), static_cast<uint8_t>(outMode));
-    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 2.75f, outP);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 9.00f, outP);
     TEST_ASSERT_FLOAT_WITHIN(1e-4f, 4.00f, outQ);
 
-    // 4. Subsequent ticks ramp smoothly and clamp strictly to [0.5, 10.5] bar and [0.4, 8.0] mL/s.
+    // 3b. Switching FLOW -> PRESSURE must NOT inherit FLOW's 9.0 bar open ceiling into active pressure slew:
+    //     First PRESSURE tick slews cleanly up from basePressureBar (2.0 + 0.75 = 2.75 bar), while inactive flow ceiling
+    //     clamps directly to hard bound 8.0 mL/s (12.0 -> 8.0).
     cmd.mode = LiveLeasePumpMode::PRESSURE;
     cmd.pressureTargetBar = 15.0f; // above 10.5 hard cap
     cmd.flowTargetMlS = 12.0f;     // above 8.0 hard cap
-    for (uint32_t t = 1250u; t <= 4250u; t += 250u) {
+    TEST_ASSERT_TRUE(lease.submit(cmd, LiveLeasePumpMode::FLOW, 2.0f, 3.0f, 1250u, false, true));
+    TEST_ASSERT_TRUE(lease.resolve(1300u, LiveLeasePumpMode::FLOW, 2.0f, 3.0f, outMode, outP, outQ));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(LiveLeasePumpMode::PRESSURE), static_cast<uint8_t>(outMode));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 2.75f, outP);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 8.00f, outQ);
+
+    // 4. Subsequent ticks ramp smoothly and clamp strictly to [0.5, 10.5] bar and [0.4, 8.0] mL/s.
+    for (uint32_t t = 1500u; t <= 4500u; t += 250u) {
         TEST_ASSERT_TRUE(lease.submit(cmd, LiveLeasePumpMode::FLOW, 2.0f, 3.0f, t, false, true));
     }
-    TEST_ASSERT_TRUE(lease.resolve(4350u, LiveLeasePumpMode::FLOW, 2.0f, 3.0f, outMode, outP, outQ));
+    TEST_ASSERT_TRUE(lease.resolve(4600u, LiveLeasePumpMode::FLOW, 2.0f, 3.0f, outMode, outP, outQ));
     TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(LiveLeasePumpMode::PRESSURE), static_cast<uint8_t>(outMode));
     TEST_ASSERT_FLOAT_WITHIN(1e-4f, 10.5f, outP);
     TEST_ASSERT_FLOAT_WITHIN(1e-4f, 8.0f, outQ);
@@ -205,10 +215,10 @@ static void test_live_lease_full_envelope_adaptive_mode_and_deadman_fallback() {
 
     // 6. Non-finite target rejected in full-envelope mode.
     cmd.pressureTargetBar = std::numeric_limits<float>::quiet_NaN();
-    TEST_ASSERT_FALSE(lease.submit(cmd, LiveLeasePumpMode::PRESSURE, 2.0f, 3.0f, 4500u, false, true));
+    TEST_ASSERT_FALSE(lease.submit(cmd, LiveLeasePumpMode::PRESSURE, 2.0f, 3.0f, 4700u, false, true));
 
-    // 7. 500 ms deadman expiry reverts cleanly back to the untouched base fallback curve.
-    TEST_ASSERT_FALSE(lease.resolve(4250u + 501u, LiveLeasePumpMode::PRESSURE, 6.0f, 2.5f, outMode, outP, outQ));
+    // 7. 500 ms deadman expiry reverts cleanly back to the untouched base fallback curve and resets slew history.
+    TEST_ASSERT_FALSE(lease.resolve(4500u + 501u, LiveLeasePumpMode::PRESSURE, 6.0f, 2.5f, outMode, outP, outQ));
     TEST_ASSERT_FALSE(lease.isActive());
     TEST_ASSERT_FALSE(lease.isFullEnvelopeActive());
     TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(LiveLeasePumpMode::PRESSURE), static_cast<uint8_t>(outMode));
@@ -720,18 +730,31 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
         TEST_ASSERT_FALSE(OnBoardStateCodec::decode(badFlagBytes.data(), badFlagBytes.size(), dst));
     }
 
-    // 7. Backward compatibility: valid V5, V6, V7, & V8 binary states WITH points decode cleanly under V9 codec!
+    // 7. Backward compatibility: valid V5, V6, V7, V8, & V9 binary states WITH points decode cleanly under V10 codec!
     {
         OnBoardStateCodec::PersistedState onePt = src;
         onePt.points.resize(1);
         onePt.points[0].hasA3Embedding = false;
+        onePt.points[0].flowCapSaturatedFrac = 0.68f;
         onePt.comparisons.clear();
         onePt.bestPointIndex = 0u;
         onePt.hasLatestRecommendation = false;
         onePt.hasActiveUnifiedIntent = false;
         onePt.unifiedRequestedIntents.clear();
-        std::vector<std::uint8_t> v9Bytes;
-        TEST_ASSERT_TRUE(OnBoardStateCodec::encode(onePt, v9Bytes));
+        std::vector<std::uint8_t> v10Bytes;
+        TEST_ASSERT_TRUE(OnBoardStateCodec::encode(onePt, v10Bytes));
+        OnBoardStateCodec::PersistedState v10Dst;
+        TEST_ASSERT_TRUE(OnBoardStateCodec::decode(v10Bytes.data(), v10Bytes.size(), v10Dst));
+        TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.68f, v10Dst.points[0].flowCapSaturatedFrac);
+
+        // Zero-trust invalid flowCapSaturatedFrac rejected on encode.
+        auto badCap = onePt;
+        badCap.points[0].flowCapSaturatedFrac = 1.25f;
+        std::vector<std::uint8_t> tmpBad;
+        TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badCap, tmpBad));
+        badCap.points[0].flowCapSaturatedFrac = std::numeric_limits<float>::quiet_NaN();
+        TEST_ASSERT_FALSE(OnBoardStateCodec::encode(badCap, tmpBad));
+
         auto reheader = [](std::vector<std::uint8_t> b, std::uint16_t ver) {
             const std::uint32_t plen = static_cast<std::uint32_t>(b.size() - OnBoardStateCodec::HEADER_SIZE);
             const std::uint32_t crc = OnBoardStateCodec::crc32(b.data() + OnBoardStateCodec::HEADER_SIZE, plen);
@@ -740,6 +763,15 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
             std::memcpy(b.data() + 12, &crc, sizeof(crc));
             return b;
         };
+        // Strip 4-byte V10 point suffix [flowCapSaturatedFrac(4)] immediately before [cmpCount(2), hasRec(1), v8Tail(38), v9Dir(1)] -> exact V9!
+        std::vector<std::uint8_t> v9Bytes = v10Bytes;
+        v9Bytes.erase(v9Bytes.end() - 46, v9Bytes.end() - 42);
+        v9Bytes = reheader(v9Bytes, 9u);
+        OnBoardStateCodec::PersistedState v9Dst;
+        TEST_ASSERT_TRUE(OnBoardStateCodec::decode(v9Bytes.data(), v9Bytes.size(), v9Dst));
+        TEST_ASSERT_EQUAL_UINT32(1u, static_cast<uint32_t>(v9Dst.points.size()));
+        TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.0f, v9Dst.points[0].flowCapSaturatedFrac);
+
         // Strip 1-byte V9 unlockDir tail AND 10-byte V9 point suffix [hasAppR(1), appR(4), hasAppP(1), appP(4)]
         // immediately before [cmpCount(2), hasRec(1), v8Tail(38)] to produce an exact legacy V8 buffer!
         std::vector<std::uint8_t> v8Bytes = v9Bytes;
@@ -750,6 +782,7 @@ static void test_onboard_state_codec_roundtrip_and_zero_trust_corruption() {
         TEST_ASSERT_TRUE(OnBoardStateCodec::decode(v8Bytes.data(), v8Bytes.size(), v8Dst));
         TEST_ASSERT_EQUAL_UINT32(1u, static_cast<uint32_t>(v8Dst.points.size()));
         TEST_ASSERT_FALSE(v8Dst.points[0].hasAppliedMaxPressureBar);
+        TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.0f, v8Dst.points[0].flowCapSaturatedFrac);
         TEST_ASSERT_EQUAL_INT8(0, v8Dst.unifiedPendingUnlockDirection);
 
         // Strip the 38-byte V8 state tail AND the 13-byte V8 point suffix [peakP(4), flowFrac(4), shotTime(4), timedOut(1)]
@@ -1100,9 +1133,9 @@ static void test_live_lease_yield_stop_persistence_ratio_replacement_and_phase_c
     enum class MockType { VOL, RATIO, PRESS, PUMPED };
     enum class MockOp { LTE, GTE };
     struct MockTarget {
-        MockType type = MockType::VOL;
-        MockOp operator_ = MockOp::GTE;
-        float value = 0.0f;
+        MockType type;
+        MockOp operator_;
+        float value;
     };
 
     // Case A: Ratio + Pressure + duplicate Volumetric -> collapsed to single VOL >= 53.0g + untouched PRESS.
@@ -1202,6 +1235,75 @@ static void test_volumetric_rate_calculator_responsive_window_wraparound_and_inv
     TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.0, badCalc.getOvershootAdjustMillis(36.0, std::numeric_limits<double>::quiet_NaN()));
 }
 
+static void test_scale_vibration_and_cup_removal_guard_plus_flow_resume_ceiling() {
+    // 1. Pump startup negative scale vibration (-4.7 g .. -1.2 g .. 0.0 g .. 2.8 g) must NEVER skip RL ticks.
+    float maxWeightG = 0.0f;
+    TEST_ASSERT_FALSE(shouldSkipLiveSampleForCupRemoval(-1.2f, maxWeightG));
+    TEST_ASSERT_FALSE(shouldSkipLiveSampleForCupRemoval(-4.7f, maxWeightG));
+    TEST_ASSERT_FALSE(shouldSkipLiveSampleForCupRemoval(-19.5f, maxWeightG));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.0f, maxWeightG);
+    TEST_ASSERT_FALSE(shouldSkipLiveSampleForCupRemoval(2.5f, maxWeightG));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 2.5f, maxWeightG);
+    TEST_ASSERT_FALSE(shouldSkipLiveSampleForCupRemoval(-1.5f, maxWeightG)); // Still < 3 g threshold
+
+    // 2. Non-finite weights leave maxWeightG untouched and do not trip cup removal.
+    TEST_ASSERT_FALSE(shouldSkipLiveSampleForCupRemoval(std::numeric_limits<float>::quiet_NaN(), maxWeightG));
+    TEST_ASSERT_FALSE(shouldSkipLiveSampleForCupRemoval(std::numeric_limits<float>::infinity(), maxWeightG));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 2.5f, maxWeightG);
+
+    // 3. Severe pre-flow cup removal off tared scale (< -20 g) triggers guard cleanly.
+    float preFlowMax = 0.0f;
+    TEST_ASSERT_TRUE(shouldSkipLiveSampleForCupRemoval(-85.0f, preFlowMax));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.0f, preFlowMax);
+
+    // 4. Once beverage accumulates (>= 3 g), normal +/-1.5 g jitter stays alive while true cup lift skips.
+    TEST_ASSERT_FALSE(shouldSkipLiveSampleForCupRemoval(15.0f, maxWeightG));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 15.0f, maxWeightG);
+    TEST_ASSERT_FALSE(shouldSkipLiveSampleForCupRemoval(13.5f, maxWeightG)); // 1.5 g vibration jitter OK
+    TEST_ASSERT_TRUE(shouldSkipLiveSampleForCupRemoval(12.5f, maxWeightG));  // > 2.0 g drop -> cup removed
+    TEST_ASSERT_TRUE(shouldSkipLiveSampleForCupRemoval(0.0f, maxWeightG));   // cup lifted off scale
+    TEST_ASSERT_TRUE(shouldSkipLiveSampleForCupRemoval(-120.0f, maxWeightG));
+
+    // 5. Corrupted negative/NaN maxLiveWeightG self-heals.
+    float badMax = -5.0f;
+    TEST_ASSERT_FALSE(shouldSkipLiveSampleForCupRemoval(-2.0f, badMax));
+    TEST_ASSERT_FLOAT_WITHIN(1e-5f, 0.0f, badMax);
+
+    // 6. Full-envelope FLOW lease start & post-expiry resume must hold open bounded ceiling (10.2 bar)
+    //    immediately without slewing upward from basePressureBar (0.9 bar), while hard-clamping >10.5 bar.
+    LiveBrewLease lease;
+    LiveBrewLeaseCommand flowCmd;
+    flowCmd.mode = LiveLeasePumpMode::FLOW;
+    flowCmd.pressureTargetBar = 10.2f;
+    flowCmd.flowTargetMlS = 2.2f;
+    flowCmd.leaseDurationMs = 500u;
+    flowCmd.shadowOnly = false;
+    flowCmd.fullEnvelopeMode = true;
+
+    TEST_ASSERT_TRUE(lease.submit(flowCmd, LiveLeasePumpMode::PRESSURE, 0.9f, 2.0f, 1000u, false, true));
+    LiveLeasePumpMode outMode = LiveLeasePumpMode::SIMPLE;
+    float outP = 0.0f, outQ = 0.0f;
+    TEST_ASSERT_TRUE(lease.resolve(1100u, LiveLeasePumpMode::PRESSURE, 0.9f, 2.0f, outMode, outP, outQ));
+    TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(LiveLeasePumpMode::FLOW), static_cast<uint8_t>(outMode));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 10.2f, outP);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 2.2f, outQ);
+
+    // Over-limit pressure ceiling in FLOW mode is still hard-clamped to 10.5 bar.
+    flowCmd.pressureTargetBar = 14.0f;
+    TEST_ASSERT_TRUE(lease.submit(flowCmd, LiveLeasePumpMode::PRESSURE, 0.9f, 2.0f, 1250u, false, true));
+    TEST_ASSERT_TRUE(lease.resolve(1300u, LiveLeasePumpMode::PRESSURE, 0.9f, 2.0f, outMode, outP, outQ));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 10.5f, outP);
+
+    // Expire lease cleanly, then resume in FLOW mode: pressure cap must NOT pinch down to 0.9 + 0.75 = 1.65 bar.
+    TEST_ASSERT_FALSE(lease.resolve(1800u, LiveLeasePumpMode::PRESSURE, 0.9f, 2.0f, outMode, outP, outQ));
+    flowCmd.pressureTargetBar = 10.2f;
+    flowCmd.flowTargetMlS = 6.0f;
+    TEST_ASSERT_TRUE(lease.submit(flowCmd, LiveLeasePumpMode::PRESSURE, 0.9f, 2.0f, 2500u, false, true));
+    TEST_ASSERT_TRUE(lease.resolve(2600u, LiveLeasePumpMode::PRESSURE, 0.9f, 2.0f, outMode, outP, outQ));
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 10.2f, outP);
+    TEST_ASSERT_FLOAT_WITHIN(1e-4f, 3.0f, outQ); // Active flow slews fresh from base 2.0 + 1.0 = 3.0 mL/s!
+}
+
 void setUp(void) {}
 void tearDown(void) {}
 
@@ -1223,5 +1325,6 @@ int main(int argc, char **argv) {
     RUN_TEST(test_pumped_water_tracker_protects_descale_from_stale_pre_tare_samples);
     RUN_TEST(test_live_lease_yield_stop_persistence_ratio_replacement_and_phase_carryover);
     RUN_TEST(test_volumetric_rate_calculator_responsive_window_wraparound_and_invalid_inputs);
+    RUN_TEST(test_scale_vibration_and_cup_removal_guard_plus_flow_resume_ceiling);
     return UNITY_END();
 }

@@ -14,7 +14,7 @@ namespace OnBoardStateCodec {
 
 constexpr std::uint32_t MAGIC = 0x314C5245u; // "ERL1"
 constexpr std::uint16_t MIN_SUPPORTED_FORMAT_VERSION = 5u;
-constexpr std::uint16_t FORMAT_VERSION = 9u; // V9: persists zero-trust applied envelope + directional unlock memory
+constexpr std::uint16_t FORMAT_VERSION = 10u; // V10: persists flowCapSaturatedFrac per shot for Flow-Mode cap feedback
 constexpr std::size_t HEADER_SIZE = 16;
 constexpr std::size_t MAX_ENCODED_BYTES = 64u * 1024u;
 constexpr std::size_t MAX_POINTS = 40;
@@ -56,6 +56,8 @@ struct PersistedPoint {
     float appliedTargetRatio = 2.0f;
     bool hasAppliedMaxPressureBar = false;
     float appliedMaxPressureBar = 9.0f;
+    // V10 Flow-Mode pressure-cap saturation telemetry
+    float flowCapSaturatedFrac = 0.0f;
 };
 
 struct PersistedComparison {
@@ -269,7 +271,8 @@ inline bool validateState(const PersistedState &st) {
         }
         if (!std::isfinite(pt.realizedPeakPressureBar) || pt.realizedPeakPressureBar < 0.0f ||
             pt.realizedPeakPressureBar > 14.0f || !std::isfinite(pt.realizedFlowModeFrac) ||
-            pt.realizedFlowModeFrac < 0.0f || pt.realizedFlowModeFrac > 1.0f || !std::isfinite(pt.shotTimeS) ||
+            pt.realizedFlowModeFrac < 0.0f || pt.realizedFlowModeFrac > 1.0f || !std::isfinite(pt.flowCapSaturatedFrac) ||
+            pt.flowCapSaturatedFrac < 0.0f || pt.flowCapSaturatedFrac > 1.0f || !std::isfinite(pt.shotTimeS) ||
             pt.shotTimeS < 0.0f || pt.shotTimeS > 240.0f) {
             return false;
         }
@@ -421,6 +424,7 @@ inline bool encode(const PersistedState &st, std::vector<std::uint8_t> &outBytes
         detail::appendPod<float>(payload, pt.appliedTargetRatio);
         detail::appendPod<std::uint8_t>(payload, pt.hasAppliedMaxPressureBar ? 1u : 0u);
         detail::appendPod<float>(payload, pt.appliedMaxPressureBar);
+        detail::appendPod<float>(payload, pt.flowCapSaturatedFrac);
     }
 
     detail::appendPod<std::uint16_t>(payload, static_cast<std::uint16_t>(st.comparisons.size()));
@@ -663,6 +667,13 @@ inline bool decode(const std::uint8_t *data, std::size_t size, PersistedState &o
             pt.appliedTargetRatio = 2.0f;
             pt.hasAppliedMaxPressureBar = false;
             pt.appliedMaxPressureBar = 9.0f;
+        }
+        if (version >= 10u) {
+            if (!rd.readPod(pt.flowCapSaturatedFrac)) {
+                return false;
+            }
+        } else {
+            pt.flowCapSaturatedFrac = 0.0f;
         }
     }
 

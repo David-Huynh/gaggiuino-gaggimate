@@ -66,6 +66,37 @@ inline void replaceVolumetricOrRatioTargets(std::vector<TargetT> &targets, TypeE
     targets = std::move(nextTargets);
 }
 
+/// Guard against cup removal mid-shot without falsely dropping the live RL lease on early
+/// negative scale vibration transients (e.g. -0.5 to -5 g when the pump primes at t = 1..2 s).
+///
+/// Rules (zero-trust):
+/// 1. Non-finite weights leave `maxLiveWeightG` unchanged and do not drop the lease (caller
+///    sanitizes telemetry weight to 0.0 g).
+/// 2. Small negative transients (down to -20 g) before meaningful beverage mass accumulates
+///    (`maxLiveWeightG < 3 g`) are treated as scale vibration / tare drift and keep the lease alive.
+/// 3. Severe negative weight (< -20 g) indicates physical cup removal off a tared scale -> skip.
+/// 4. Once meaningful beverage mass has accumulated (`maxLiveWeightG >= 3 g`), a drop of > 2 g
+///    below peak (`max(0, weightG) + 2.0f < maxLiveWeightG`) indicates cup removal -> skip.
+inline bool shouldSkipLiveSampleForCupRemoval(float weightG, float &maxLiveWeightG) {
+    if (!std::isfinite(weightG)) {
+        return false;
+    }
+    if (!std::isfinite(maxLiveWeightG) || maxLiveWeightG < 0.0f) {
+        maxLiveWeightG = 0.0f;
+    }
+    if (weightG < -20.0f) {
+        return true;
+    }
+    const float safeWeightG = std::max(0.0f, weightG);
+    if (maxLiveWeightG >= 3.0f && safeWeightG + 2.0f < maxLiveWeightG) {
+        return true;
+    }
+    if (safeWeightG > maxLiveWeightG) {
+        maxLiveWeightG = safeWeightG;
+    }
+    return false;
+}
+
 struct LiveBrewLeaseConfig {
     uint32_t maxLeaseMs = 1000;
     uint32_t hardLeaseCapMs = 1500;
@@ -132,7 +163,8 @@ class LiveBrewLease {
         hasLeasedYieldStop_ = false;
         leasedYieldStopG_ = 0.0f;
         hasPrevTarget_ = false;
-        hasPrevDual_ = false;
+        hasPrevDualPressure_ = false;
+        hasPrevDualFlow_ = false;
         diag_.currentlyActive = false;
     }
 
@@ -171,21 +203,34 @@ class LiveBrewLease {
             const float minQ = std::max(cfg_.minFlowMlS, cfg_.fullEnvelopeMinFlowMlS);
             const float maxQ = std::min(cfg_.maxFlowMlS, cfg_.fullEnvelopeMaxFlowMlS);
 
-            float dtS = 0.25f;
-            float prevP = std::clamp(basePressureBar, minP, maxP);
-            float prevQ = std::clamp(baseFlowMlS > 0.0f ? baseFlowMlS : 4.0f, minQ, maxQ);
-            if (hasPrevDual_) {
-                const uint32_t elapsedMs = static_cast<uint32_t>(nowMs - lastUpdateMs_);
-                dtS = std::clamp(static_cast<float>(elapsedMs) / 1000.0f, 0.05f, 1.0f);
-                prevP = prevDualPressure_;
-                prevQ = prevDualFlow_;
-            }
-            const float maxDp = cfg_.maxPressureSlewBarS * dtS;
-            const float maxDq = cfg_.maxFlowSlewMlS2 * dtS;
-            const float clampedP = std::clamp(std::clamp(cmd.pressureTargetBar, prevP - maxDp, prevP + maxDp), minP, maxP);
-            const float clampedQ = std::clamp(std::clamp(cmd.flowTargetMlS, prevQ - maxDq, prevQ + maxDq), minQ, maxQ);
-
             const bool isPressure = (cmd.mode == LiveLeasePumpMode::PRESSURE);
+            // Active controlled channel enforces hard bounds + slew rate; inactive upper safety ceiling
+            // enforces hard bounds immediately without artificially pinching down to basePressureBar/baseFlowMlS
+            // on lease start or deadman resume, and never contaminates the active channel's slew history.
+            float clampedP = std::clamp(cmd.pressureTargetBar, minP, maxP);
+            float clampedQ = std::clamp(cmd.flowTargetMlS, minQ, maxQ);
+            if (isPressure) {
+                float dtS = 0.25f;
+                float prevP = std::clamp(basePressureBar, minP, maxP);
+                if (hasPrevDualPressure_) {
+                    const uint32_t elapsedMs = static_cast<uint32_t>(nowMs - lastDualPressureUpdateMs_);
+                    dtS = std::clamp(static_cast<float>(elapsedMs) / 1000.0f, 0.05f, 1.0f);
+                    prevP = prevDualPressure_;
+                }
+                const float maxDp = cfg_.maxPressureSlewBarS * dtS;
+                clampedP = std::clamp(std::clamp(cmd.pressureTargetBar, prevP - maxDp, prevP + maxDp), minP, maxP);
+            } else {
+                float dtS = 0.25f;
+                float prevQ = std::clamp(baseFlowMlS > 0.0f ? baseFlowMlS : 4.0f, minQ, maxQ);
+                if (hasPrevDualFlow_) {
+                    const uint32_t elapsedMs = static_cast<uint32_t>(nowMs - lastDualFlowUpdateMs_);
+                    dtS = std::clamp(static_cast<float>(elapsedMs) / 1000.0f, 0.05f, 1.0f);
+                    prevQ = prevDualFlow_;
+                }
+                const float maxDq = cfg_.maxFlowSlewMlS2 * dtS;
+                clampedQ = std::clamp(std::clamp(cmd.flowTargetMlS, prevQ - maxDq, prevQ + maxDq), minQ, maxQ);
+            }
+
             diag_.lastMode = cmd.mode;
             diag_.lastBaseTarget = isPressure ? basePressureBar : baseFlowMlS;
             diag_.lastProposedTarget = isPressure ? cmd.pressureTargetBar : cmd.flowTargetMlS;
@@ -215,9 +260,15 @@ class LiveBrewLease {
                 leasedYieldStopG_ = clampFullEnvelopeYieldStopG(cmd.yieldStopTargetG);
                 hasLeasedYieldStop_ = true;
             }
-            prevDualPressure_ = clampedP;
-            prevDualFlow_ = clampedQ;
-            hasPrevDual_ = true;
+            if (isPressure) {
+                prevDualPressure_ = clampedP;
+                lastDualPressureUpdateMs_ = nowMs;
+                hasPrevDualPressure_ = true;
+            } else {
+                prevDualFlow_ = clampedQ;
+                lastDualFlowUpdateMs_ = nowMs;
+                hasPrevDualFlow_ = true;
+            }
             leasedFullEnvelope_ = true;
             active_ = true;
             diag_.currentlyActive = true;
@@ -315,6 +366,9 @@ class LiveBrewLease {
             leasedFullEnvelope_ = false;
             hasLeasedYieldStop_ = false;
             leasedYieldStopG_ = 0.0f;
+            hasPrevTarget_ = false;
+            hasPrevDualPressure_ = false;
+            hasPrevDualFlow_ = false;
             diag_.currentlyActive = false;
             ++diag_.expiredCount;
             return false;
@@ -380,6 +434,9 @@ class LiveBrewLease {
             leasedFullEnvelope_ = false;
             hasLeasedYieldStop_ = false;
             leasedYieldStopG_ = 0.0f;
+            hasPrevTarget_ = false;
+            hasPrevDualPressure_ = false;
+            hasPrevDualFlow_ = false;
             diag_.currentlyActive = false;
             ++diag_.expiredCount;
             return false;
@@ -416,7 +473,10 @@ class LiveBrewLease {
     bool hasPrevTarget_ = false;
     LiveLeasePumpMode prevMode_ = LiveLeasePumpMode::SIMPLE;
     float prevTarget_ = 0.0f;
-    bool hasPrevDual_ = false;
+    bool hasPrevDualPressure_ = false;
+    bool hasPrevDualFlow_ = false;
+    uint32_t lastDualPressureUpdateMs_ = 0;
+    uint32_t lastDualFlowUpdateMs_ = 0;
     float prevDualPressure_ = 0.0f;
     float prevDualFlow_ = 4.0f;
     LiveBrewLeaseDiagnostics diag_{};

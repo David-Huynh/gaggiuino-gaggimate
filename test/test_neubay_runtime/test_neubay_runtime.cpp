@@ -632,7 +632,11 @@ void test_v9_single_production_actor_full_pipeline_parity() {
                              static_cast<std::uint32_t>(actor.actionDim()));
     TEST_ASSERT_TRUE(actor.dualLimit());
     TEST_ASSERT_TRUE(actor.skipBeanContext());
-    TEST_ASSERT_EQUAL(static_cast<int>(HistoryEncodingMode::DeepSetsAttention),
+    const HistoryEncodingMode expectedHistMode =
+        (meta.has("history_encoding_mode") && meta.at("history_encoding_mode").str == "deepsets_deconfounded")
+            ? HistoryEncodingMode::DeepSetsDeconfounded
+            : HistoryEncodingMode::DeepSetsAttention;
+    TEST_ASSERT_EQUAL(static_cast<int>(expectedHistMode),
                       static_cast<int>(actor.historyEncodingMode()));
     TEST_ASSERT_EQUAL_UINT32(static_cast<std::uint32_t>(meta.at("history_set_hidden_dim").num),
                              static_cast<std::uint32_t>(actor.historySetHiddenDim()));

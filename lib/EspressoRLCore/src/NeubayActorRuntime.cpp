@@ -44,9 +44,23 @@ inline bool actorReadF32VecLE(const std::uint8_t *buf, std::size_t size, std::si
     return true;
 }
 
+inline void computePairDeltaLogG0(const std::array<float, HISTORY_PHYS_SUMMARY_DIM> &wPhys,
+                                  const std::array<float, HISTORY_PHYS_SUMMARY_DIM> &lPhys, float &outDelta,
+                                  float &outAbsDelta) {
+    const double gW = std::max(static_cast<double>(wPhys[6]) * 2.0, HISTORY_DECONFOUND_MIN_G);
+    const double gL = std::max(static_cast<double>(lPhys[6]) * 2.0, HISTORY_DECONFOUND_MIN_G);
+    const double dLg = std::clamp(std::log(gW) - std::log(gL), -HISTORY_DECONFOUND_MAX_ABS_DLG,
+                                  HISTORY_DECONFOUND_MAX_ABS_DLG);
+    outDelta = static_cast<float>(dLg);
+    outAbsDelta = static_cast<float>(std::fabs(dLg));
+}
+
 inline std::size_t expectedPairFeatureDim(std::size_t h3EmbDim, HistoryEncodingMode mode) {
     if (mode == HistoryEncodingMode::DeepSetsH3Only) {
         return 2u * h3EmbDim + 1u;
+    }
+    if (mode == HistoryEncodingMode::DeepSetsDeconfounded) {
+        return 2u * h3EmbDim + 2u * HISTORY_PHYS_SUMMARY_DIM + 3u;
     }
     return 2u * h3EmbDim + 2u * HISTORY_PHYS_SUMMARY_DIM + 1u;
 }
@@ -62,6 +76,7 @@ inline std::size_t expectedBeanContextDim(std::size_t h3EmbDim, bool hasStylePri
     case HistoryEncodingMode::WinnerSummary:
         return metaDim + 3u * h3EmbDim + HISTORY_WINNER_SUMMARY_EXTRA_DIM;
     case HistoryEncodingMode::DeepSetsAttention:
+    case HistoryEncodingMode::DeepSetsDeconfounded:
         return metaDim + 3u * h3EmbDim + HISTORY_WINNER_SUMMARY_EXTRA_DIM + historySetOutDim;
     }
     return 0u;
@@ -725,7 +740,8 @@ bool NeubayActorRuntime::loadFromBinary(const std::uint8_t *data, std::size_t si
     }
     const std::uint32_t knownFlags = BIN_FLAG_SIGNED | ACTOR_FLAG_SKIP_BEAN_CONTEXT | ACTOR_FLAG_DUAL_LIMIT |
                                      ACTOR_FLAG_WINNER_SUMMARY | ACTOR_FLAG_DEEPSETS | ACTOR_FLAG_DEEPSETS_H3_ONLY |
-                                     ACTOR_FLAG_INT8_PER_CHANNEL | ACTOR_FLAG_ENCODER_SEQUENCE_A3;
+                                     ACTOR_FLAG_INT8_PER_CHANNEL | ACTOR_FLAG_ENCODER_SEQUENCE_A3 |
+                                     ACTOR_FLAG_DEEPSETS_DECONFOUNDED;
     if ((flags & ~knownFlags) != 0u) {
         return false;
     }
@@ -735,7 +751,8 @@ bool NeubayActorRuntime::loadFromBinary(const std::uint8_t *data, std::size_t si
                                            : HistoryEncoderType::H3V2;
     const int histFlagCount = ((flags & ACTOR_FLAG_WINNER_SUMMARY) ? 1 : 0) +
                               ((flags & ACTOR_FLAG_DEEPSETS) ? 1 : 0) +
-                              ((flags & ACTOR_FLAG_DEEPSETS_H3_ONLY) ? 1 : 0);
+                              ((flags & ACTOR_FLAG_DEEPSETS_H3_ONLY) ? 1 : 0) +
+                              ((flags & ACTOR_FLAG_DEEPSETS_DECONFOUNDED) ? 1 : 0);
     if (histFlagCount > 1) {
         return false;
     }
@@ -766,7 +783,9 @@ bool NeubayActorRuntime::loadFromBinary(const std::uint8_t *data, std::size_t si
     }
 
     HistoryEncodingMode histMode = HistoryEncodingMode::LegacyMeanDiff;
-    if ((flags & ACTOR_FLAG_DEEPSETS_H3_ONLY) != 0u) {
+    if ((flags & ACTOR_FLAG_DEEPSETS_DECONFOUNDED) != 0u) {
+        histMode = HistoryEncodingMode::DeepSetsDeconfounded;
+    } else if ((flags & ACTOR_FLAG_DEEPSETS_H3_ONLY) != 0u) {
         histMode = HistoryEncodingMode::DeepSetsH3Only;
     } else if ((flags & ACTOR_FLAG_DEEPSETS) != 0u) {
         histMode = HistoryEncodingMode::DeepSetsAttention;
@@ -837,7 +856,8 @@ bool NeubayActorRuntime::loadFromBinary(const std::uint8_t *data, std::size_t si
     std::size_t setO = 0u;
     std::size_t pairD = 0u;
     const bool hasSet =
-        (histMode == HistoryEncodingMode::DeepSetsAttention || histMode == HistoryEncodingMode::DeepSetsH3Only);
+        (histMode == HistoryEncodingMode::DeepSetsAttention || histMode == HistoryEncodingMode::DeepSetsH3Only ||
+         histMode == HistoryEncodingMode::DeepSetsDeconfounded);
     if (hasSet) {
         std::uint32_t rawSetH = 0u, rawSetO = 0u;
         if (!actorReadU32LE(payload, payloadBytes, off, rawSetH) ||
@@ -1051,13 +1071,36 @@ bool NeubayActorRuntime::buildRuntimeBeanContext(const PreferenceH3Encoder &h3, 
         return false;
     }
 
+    const bool isDeconf = (historyEncodingMode_ == HistoryEncodingMode::DeepSetsDeconfounded);
+    const bool needPhys = (historyEncodingMode_ == HistoryEncodingMode::WinnerSummary ||
+                           historyEncodingMode_ == HistoryEncodingMode::DeepSetsAttention || isDeconf);
+    std::vector<std::array<float, HISTORY_PHYS_SUMMARY_DIM>> wPhysVec(nRecent);
+    std::vector<std::array<float, HISTORY_PHYS_SUMMARY_DIM>> lPhysVec(nRecent);
+    std::vector<float> dLgVec(nRecent, 0.0f);
+    std::vector<float> absDLgVec(nRecent, 0.0f);
+    std::vector<double> effConfVec(nRecent, 0.0);
+
     double confSum = 0.0;
-    for (std::size_t p = startIdx; p < history.comparisons.size(); ++p) {
-        const float c = history.comparisons[p].confidence;
+    for (std::size_t idx = 0u; idx < nRecent; ++idx) {
+        const auto &obs = history.comparisons[startIdx + idx];
+        const float c = obs.confidence;
         if (!std::isfinite(c) || c <= 0.0f || c > 5.0f) {
             return false;
         }
-        confSum += static_cast<double>(c);
+        double ec = static_cast<double>(c);
+        if (needPhys) {
+            if (!extractShotPhysicalSummary8d(obs.winner, wPhysVec[idx]) ||
+                !extractShotPhysicalSummary8d(obs.loser, lPhysVec[idx])) {
+                return false;
+            }
+            if (isDeconf) {
+                computePairDeltaLogG0(wPhysVec[idx], lPhysVec[idx], dLgVec[idx], absDLgVec[idx]);
+                const double z = static_cast<double>(absDLgVec[idx]) / HISTORY_DECONFOUND_SIGMA_LOG_G0;
+                ec *= HISTORY_DECONFOUND_MIN_WEIGHT + (1.0 - HISTORY_DECONFOUND_MIN_WEIGHT) * std::exp(-0.5 * z * z);
+            }
+        }
+        effConfVec[idx] = ec;
+        confSum += ec;
     }
     const double invConfSum = 1.0 / std::max(confSum, 1e-6);
 
@@ -1079,11 +1122,10 @@ bool NeubayActorRuntime::buildRuntimeBeanContext(const PreferenceH3Encoder &h3, 
 
     std::array<double, REWARD_FEATURE_DIM> wStd{}, lStd{}, wRel{}, lRel{};
     std::vector<double> wEmb, lEmb;
-    std::array<float, HISTORY_PHYS_SUMMARY_DIM> wPhys{}, lPhys{};
 
-    for (std::size_t p = startIdx; p < history.comparisons.size(); ++p) {
-        const auto &obs = history.comparisons[p];
-        const double cw = static_cast<double>(obs.confidence) * invConfSum;
+    for (std::size_t idx = 0u; idx < nRecent; ++idx) {
+        const auto &obs = history.comparisons[startIdx + idx];
+        const double cw = effConfVec[idx] * invConfSum;
 
         if (!h3.standardize(obs.winner, wStd) || !h3.standardize(obs.loser, lStd)) {
             return false;
@@ -1104,19 +1146,16 @@ bool NeubayActorRuntime::buildRuntimeBeanContext(const PreferenceH3Encoder &h3, 
             embNeg[e] += std::max(0.0, -diff) * cw;
         }
 
-        const bool needPhys = (historyEncodingMode_ == HistoryEncodingMode::WinnerSummary ||
-                               historyEncodingMode_ == HistoryEncodingMode::DeepSetsAttention);
         if (needPhys) {
-            if (!extractShotPhysicalSummary8d(obs.winner, wPhys) || !extractShotPhysicalSummary8d(obs.loser, lPhys)) {
-                return false;
-            }
+            const auto &wPhys = wPhysVec[idx];
+            const auto &lPhys = lPhysVec[idx];
             for (std::size_t k = 0; k < HISTORY_PHYS_SUMMARY_DIM; ++k) {
                 winPhysMean[k] += static_cast<double>(wPhys[k]) * cw;
             }
             for (std::size_t m = 0; m < HISTORY_SPLIT_MARGIN_DIM; ++m) {
-                const std::size_t idx = kSplitMarginPhysIdx[m];
-                const double wk = static_cast<double>(wPhys[idx]);
-                const double lk = static_cast<double>(lPhys[idx]);
+                const std::size_t kIdx = kSplitMarginPhysIdx[m];
+                const double wk = static_cast<double>(wPhys[kIdx]);
+                const double lk = static_cast<double>(lPhys[kIdx]);
                 physRepelLow[m] += std::max(0.0, wk - lk) * cw;
                 physRepelHigh[m] += std::max(0.0, lk - wk) * cw;
             }
@@ -1131,13 +1170,17 @@ bool NeubayActorRuntime::buildRuntimeBeanContext(const PreferenceH3Encoder &h3, 
             for (std::size_t e = 0; e < E; ++e) {
                 pairFeatsFlat.push_back(static_cast<float>(std::clamp(lEmb[e], -6.0, 6.0)));
             }
-            if (historyEncodingMode_ == HistoryEncodingMode::DeepSetsAttention) {
-                for (float v : wPhys) {
+            if (historyEncodingMode_ == HistoryEncodingMode::DeepSetsAttention || isDeconf) {
+                for (float v : wPhysVec[idx]) {
                     pairFeatsFlat.push_back(v);
                 }
-                for (float v : lPhys) {
+                for (float v : lPhysVec[idx]) {
                     pairFeatsFlat.push_back(v);
                 }
+            }
+            if (isDeconf) {
+                pairFeatsFlat.push_back(dLgVec[idx]);
+                pairFeatsFlat.push_back(absDLgVec[idx]);
             }
             pairFeatsFlat.push_back(logC);
             pairLogConf.push_back(logC);
@@ -1246,17 +1289,35 @@ bool NeubayActorRuntime::buildRuntimeBeanContextSequence(const SequenceRbRLEncod
         return false;
     }
 
+    const bool isDeconf = (historyEncodingMode_ == HistoryEncodingMode::DeepSetsDeconfounded);
+    const bool needPhys = (historyEncodingMode_ == HistoryEncodingMode::WinnerSummary ||
+                           historyEncodingMode_ == HistoryEncodingMode::DeepSetsAttention || isDeconf);
+    const std::size_t E = h3EmbDim_;
+    std::vector<float> dLgVec(nRecent, 0.0f);
+    std::vector<float> absDLgVec(nRecent, 0.0f);
+    std::vector<double> effConfVec(nRecent, 0.0);
+
     double confSum = 0.0;
-    for (std::size_t p = startIdx; p < history.comparisons.size(); ++p) {
-        const float c = history.comparisons[p].confidence;
+    for (std::size_t idx = 0u; idx < nRecent; ++idx) {
+        const auto &obs = history.comparisons[startIdx + idx];
+        if (!obs.winner.isValid(E) || !obs.loser.isValid(E)) {
+            return false;
+        }
+        const float c = obs.confidence;
         if (!std::isfinite(c) || c <= 0.0f || c > 5.0f) {
             return false;
         }
-        confSum += static_cast<double>(c);
+        double ec = static_cast<double>(c);
+        if (isDeconf) {
+            computePairDeltaLogG0(obs.winner.phys8d, obs.loser.phys8d, dLgVec[idx], absDLgVec[idx]);
+            const double z = static_cast<double>(absDLgVec[idx]) / HISTORY_DECONFOUND_SIGMA_LOG_G0;
+            ec *= HISTORY_DECONFOUND_MIN_WEIGHT + (1.0 - HISTORY_DECONFOUND_MIN_WEIGHT) * std::exp(-0.5 * z * z);
+        }
+        effConfVec[idx] = ec;
+        confSum += ec;
     }
     const double invConfSum = 1.0 / std::max(confSum, 1e-6);
 
-    const std::size_t E = h3EmbDim_;
     std::vector<double> meanWinEmb(E, 0.0);
     std::vector<double> tasteDirEmb(E, 0.0);
     std::vector<double> embPos(E, 0.0);
@@ -1273,12 +1334,9 @@ bool NeubayActorRuntime::buildRuntimeBeanContextSequence(const SequenceRbRLEncod
     }
 
     std::vector<double> wEmb, lEmb;
-    for (std::size_t p = startIdx; p < history.comparisons.size(); ++p) {
-        const auto &obs = history.comparisons[p];
-        if (!obs.winner.isValid(E) || !obs.loser.isValid(E)) {
-            return false;
-        }
-        const double cw = static_cast<double>(obs.confidence) * invConfSum;
+    for (std::size_t idx = 0u; idx < nRecent; ++idx) {
+        const auto &obs = history.comparisons[startIdx + idx];
+        const double cw = effConfVec[idx] * invConfSum;
 
         if (!a3.encodePhiFromBase(obs.winner.baseEmb.data(), hasMean ? eMean.data() : nullptr, wEmb) ||
             !a3.encodePhiFromBase(obs.loser.baseEmb.data(), hasMean ? eMean.data() : nullptr, lEmb)) {
@@ -1293,16 +1351,14 @@ bool NeubayActorRuntime::buildRuntimeBeanContextSequence(const SequenceRbRLEncod
             embNeg[e] += std::max(0.0, -diff) * cw;
         }
 
-        const bool needPhys = (historyEncodingMode_ == HistoryEncodingMode::WinnerSummary ||
-                               historyEncodingMode_ == HistoryEncodingMode::DeepSetsAttention);
         if (needPhys) {
             for (std::size_t k = 0; k < HISTORY_PHYS_SUMMARY_DIM; ++k) {
                 winPhysMean[k] += static_cast<double>(obs.winner.phys8d[k]) * cw;
             }
             for (std::size_t m = 0; m < HISTORY_SPLIT_MARGIN_DIM; ++m) {
-                const std::size_t idx = kSplitMarginPhysIdx[m];
-                const double wk = static_cast<double>(obs.winner.phys8d[idx]);
-                const double lk = static_cast<double>(obs.loser.phys8d[idx]);
+                const std::size_t kIdx = kSplitMarginPhysIdx[m];
+                const double wk = static_cast<double>(obs.winner.phys8d[kIdx]);
+                const double lk = static_cast<double>(obs.loser.phys8d[kIdx]);
                 physRepelLow[m] += std::max(0.0, wk - lk) * cw;
                 physRepelHigh[m] += std::max(0.0, lk - wk) * cw;
             }
@@ -1316,13 +1372,17 @@ bool NeubayActorRuntime::buildRuntimeBeanContextSequence(const SequenceRbRLEncod
             for (std::size_t e = 0; e < E; ++e) {
                 pairFeatsFlat.push_back(static_cast<float>(std::clamp(lEmb[e], -6.0, 6.0)));
             }
-            if (historyEncodingMode_ == HistoryEncodingMode::DeepSetsAttention) {
+            if (historyEncodingMode_ == HistoryEncodingMode::DeepSetsAttention || isDeconf) {
                 for (float v : obs.winner.phys8d) {
                     pairFeatsFlat.push_back(v);
                 }
                 for (float v : obs.loser.phys8d) {
                     pairFeatsFlat.push_back(v);
                 }
+            }
+            if (isDeconf) {
+                pairFeatsFlat.push_back(dLgVec[idx]);
+                pairFeatsFlat.push_back(absDLgVec[idx]);
             }
             pairFeatsFlat.push_back(logC);
             pairLogConf.push_back(logC);

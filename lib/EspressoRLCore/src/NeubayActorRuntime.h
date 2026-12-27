@@ -20,6 +20,11 @@ constexpr std::uint32_t ACTOR_FLAG_DEEPSETS = 0x0010u;
 constexpr std::uint32_t ACTOR_FLAG_DEEPSETS_H3_ONLY = 0x0020u;
 constexpr std::uint32_t ACTOR_FLAG_INT8_PER_CHANNEL = 0x0040u;
 constexpr std::uint32_t ACTOR_FLAG_ENCODER_SEQUENCE_A3 = 0x0080u;
+constexpr std::uint32_t ACTOR_FLAG_DEEPSETS_DECONFOUNDED = 0x0100u;
+constexpr double HISTORY_DECONFOUND_SIGMA_LOG_G0 = 0.50;
+constexpr double HISTORY_DECONFOUND_MIN_WEIGHT = 0.05;
+constexpr double HISTORY_DECONFOUND_MIN_G = 0.05;
+constexpr double HISTORY_DECONFOUND_MAX_ABS_DLG = 3.0;
 constexpr float MAX_INT8_ROW_SCALE = 1.0e6f;
 constexpr std::size_t MAX_ACTOR_BIN_BYTES = 2u * 1024u * 1024u;
 
@@ -39,6 +44,7 @@ enum class HistoryEncodingMode : std::uint8_t {
     WinnerSummary = 1,
     DeepSetsAttention = 2,
     DeepSetsH3Only = 3,
+    DeepSetsDeconfounded = 4,
 };
 
 enum class HistoryEncoderType : std::uint8_t {
@@ -231,7 +237,8 @@ class NeubayActorRuntime {
     std::size_t historySetOutDim() const { return historySetOutDim_; }
     bool hasHistorySetEncoder() const {
         return historyEncodingMode_ == HistoryEncodingMode::DeepSetsAttention ||
-               historyEncodingMode_ == HistoryEncodingMode::DeepSetsH3Only;
+               historyEncodingMode_ == HistoryEncodingMode::DeepSetsH3Only ||
+               historyEncodingMode_ == HistoryEncodingMode::DeepSetsDeconfounded;
     }
     const PolicySafetyConfig &safetyConfig() const { return safetyConfig_; }
 

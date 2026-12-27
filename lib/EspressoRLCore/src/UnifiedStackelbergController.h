@@ -109,6 +109,7 @@ struct UnifiedShotObservation {
     double realizedRatio = 2.0;
     double realizedPeakPressureBar = 9.0;
     double realizedFlowModeFrac = 0.0;
+    double flowCapSaturatedFrac = 0.0;
     double shotTimeS = 28.0;
     bool timedOut = false;
     bool abortedOrIgnored = false;
